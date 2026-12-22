@@ -4,6 +4,32 @@ import Foundation
 @main
 enum LayoutTests {
     static func main() {
+        let phone = CGSize(width: 440, height: 860)
+        let landscape = CGSize(width: 832, height: 420)
+        precondition(DesktopSize.matching(window: phone, separate: false, limit: 1920)
+            == DesktopSize(width: 984, height: 1920))
+        precondition(DesktopSize.matching(window: phone, separate: true, limit: 1920)
+            == DesktopSize(width: 1608, height: 1920))
+        precondition(DesktopSize.matching(window: landscape, separate: true, limit: 1920)
+            == DesktopSize(width: 1920, height: 1360))
+        precondition(DesktopSize.matching(window: CGSize(width: 0, height: 0), separate: true, limit: 1920) == nil)
+        let video = CGSize(width: 1920, height: 1080)
+        let before = TypingViewport(zoom: 1, pan: CGPoint(x: 0, y: 0), picture: CGSize(width: 592, height: 333))
+        let input = CGSize(width: 592, height: 174)
+        for end in [0.0, 0.1, 0.5, 0.8, 1.0] {
+            let focused = before.focused(in: input, video: video, anchor: CGPoint(x: end, y: end))
+            let scale = 174 / video.height * focused.zoom
+            precondition(abs(video.width * scale - 888) < 0.01)
+            let x = input.width / 2 + (end - 0.5) * video.width * scale + focused.pan.x
+            let y = input.height / 2 + (end - 0.5) * video.height * scale + focused.pan.y
+            precondition(x >= -0.01 && x <= input.width + 0.01)
+            precondition(y >= -0.01 && y <= input.height + 0.01)
+        }
+        let manual = TypingViewport(zoom: 2, pan: CGPoint(x: 50, y: 25), picture: before.picture)
+        let enlarged = manual.focused(in: input, video: video, anchor: CGPoint(x: 0.7, y: 0.4))
+        precondition(enlarged.zoom > 3.8 && enlarged.pan.x < 0 && enlarged.pan.y > 0)
+        print("Verified adaptive sizes and keyboard focus")
+
         let cases: [(Int, Int, Bool, Bool, Int)] = [
             (320, 540, true, false, 1), (390, 730, true, false, 1),
             (744, 298, true, false, 2), (834, 1090, true, false, 1),

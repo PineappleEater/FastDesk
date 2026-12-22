@@ -704,3 +704,6 @@ object SecurePasswordStore {
 
 internal fun isWindowsDesktop(os: String): Boolean =
     os.contains("win", ignoreCase = true) && !os.contains("darwin", ignoreCase = true)
+
+internal fun DisplayModeOption.isVirtualMode() =
+    this == DisplayModeOption.SUPER_SCREEN || this == DisplayModeOption.VIRTUAL_EXTENDED

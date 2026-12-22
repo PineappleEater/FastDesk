@@ -28,6 +28,7 @@ internal fun HomePreferences() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var touch by remember { mutableStateOf(prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)) }
+    var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", false)) }
     var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
     val modes = TouchControlMode.entries
     val modeLabels = modes.map { when (it) {
@@ -64,10 +65,23 @@ internal fun HomePreferences() {
         val current = StreamPreset.entries.firstOrNull { it.name == quality } ?: StreamPreset.BALANCED
         val settings = StreamSessionOptions().withPreset(current)
         SelectionRow(Icons.Outlined.Tune, R.string.stream_quality, StreamPreset.entries.map { it.label },
-            current.ordinal, "${settings.width} × ${settings.height} · ${settings.fps} Hz") {
+            current.ordinal, if (fit) stringResource(R.string.mobile_adaptive) else "${settings.width} × ${settings.height} · ${settings.fps} Hz") {
             quality = StreamPreset.entries[it].name
             prefs.edit().putString("remote.quality", quality).apply()
         }
+        FitWindowRow(fit) {
+            fit = it
+            prefs.edit().putBoolean("remote.fitWindow", it).apply()
+        }
+    }
+}
+
+@Composable
+internal fun FitWindowRow(fit: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.mobile_fit_window), Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall)
+        Switch(checked = fit, onCheckedChange = onChange)
     }
 }
 

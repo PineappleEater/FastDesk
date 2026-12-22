@@ -1594,6 +1594,9 @@ impl CoreClientSession {
             .await
             .map_err(|e| format!("open core input stream: {e}"))?;
 
+        // A bulk clipboard upload must not take priority over pointer/keyboard traffic.
+        let _ = input_send.set_priority(8);
+
         let (video_tx, video_rx) = mpsc::channel(128);
         let (audio_tx, audio_rx) = mpsc::channel(64);
         let (control_tx, control_rx) = mpsc::channel(64);
@@ -2170,6 +2173,7 @@ struct CoreManager {
     display_state: Mutex<CoreDisplaysSnapshot>,
     display_switch: tokio::sync::Mutex<()>,
     display_update: tokio::sync::Notify,
+    resized: tokio::sync::Notify,
 }
 
 impl CoreManager {
@@ -2179,6 +2183,7 @@ impl CoreManager {
             display_state: Mutex::new(CoreDisplaysSnapshot::default()),
             display_switch: tokio::sync::Mutex::new(()),
             display_update: tokio::sync::Notify::new(),
+            resized: tokio::sync::Notify::new(),
         }
     }
 }
@@ -2585,6 +2590,7 @@ async fn establish_core_session(
                         }
                     }
                     manager().display_update.notify_waiters();
+                    manager().resized.notify_waiters();
                     stream_engine::update_core_display(
                         my_gen,
                         width,
@@ -2671,6 +2677,7 @@ async fn establish_core_session(
             {
                 break;
             }
+            let batch = drain_ready_input(batch, &mut input_rx);
             if sess_in.send_input_batch(&batch).await.is_err() {
                 break;
             }
@@ -2946,6 +2953,65 @@ pub async fn core_switch_display(session_gen: u64, id: &str) -> Result<(), Strin
     .map_err(|_| "display switch was not confirmed")?
 }
 
+// A resize is distinct from a monitor selection. Sending the active monitor ID
+// takes the host's capture-only path, which cannot resize a virtual desktop.
+fn virtual_resize_request(ds: &CoreDisplaysSnapshot, width: u32, height: u32) -> Result<ControlMessage, String> {
+    let selected = ds.displays.iter().find(|d| d.id == ds.active_display_id);
+    if !ds.active || !ds.display_mode.uses_virtual_display()
+        || !ds.supports_virtual_display
+        || selected.is_some_and(|d| !d.is_virtual || !d.enabled)
+        || (ds.display_mode == DisplayMode::VirtualExtended && selected.is_none())
+    {
+        return Err("active display is not virtual".into());
+    }
+    if !(640..=4096).contains(&width) || !(480..=4096).contains(&height)
+        || width % 2 != 0 || height % 2 != 0
+    {
+        return Err("invalid desktop size".into());
+    }
+    Ok(ControlMessage::SetDisplay {
+        width,
+        height,
+        fps: ds.fps,
+        virtual_display: true,
+        dpi_percent: ds.dpi_percent,
+        display_mode: Some(ds.display_mode),
+        target_display_id: None,
+    })
+}
+
+pub async fn resize_virtual_display(session_gen: u64, width: u32, height: u32) -> Result<(), String> {
+    let mgr = manager();
+    // Serialize rapid rotations with display switching. The generation check
+    // happens after acquiring the lock, so a stale task cannot resize a new host.
+    let _guard = mgr.display_switch.lock().await;
+    let handle = active_handle()?;
+    if session_gen == 0 || handle.session_gen != session_gen {
+        return Err("remote session changed".into());
+    }
+    let request = {
+        let ds = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner());
+        let request = virtual_resize_request(&ds, width, height)?;
+        if (ds.width, ds.height) == (width, height) {
+            return Ok(());
+        }
+        request
+    };
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let ack = mgr.resized.notified();
+        handle.session.send_control(request).await?;
+        ack.await;
+        if active_handle()?.session_gen != session_gen {
+            return Err("remote session changed".to_string());
+        }
+        let ds = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner());
+        if (ds.width, ds.height) != (width, height) || !ds.display_mode.uses_virtual_display() {
+            return Err("host selected another resolution".into());
+        }
+        Ok(())
+    }).await.map_err(|_| "virtual resize was not confirmed")?
+}
+
 pub async fn core_set_display_enabled(display_id: &str, enabled: bool) -> Result<(), String> {
     let id = display_id.trim();
     if id.is_empty() {
@@ -3010,6 +3076,22 @@ pub fn core_get_displays() -> CoreDisplaysSnapshot {
     snap
 }
 
+// Do not start a batching timer. If the sender fell behind, pack only events
+// already in the channel into one write. Keep the full path of every drag and
+// all key/button transitions in wire order (relative motion is not additive
+// on a host with pointer acceleration).
+fn drain_ready_input(
+    mut batch: Vec<CoreInputEvent>,
+    pending: &mut mpsc::Receiver<Vec<CoreInputEvent>>,
+) -> Vec<CoreInputEvent> {
+    let waiting = pending.len();
+    for _ in 0..waiting {
+        let Ok(events) = pending.try_recv() else { break };
+        batch.extend(events);
+    }
+    batch
+}
+
 pub(crate) fn send_moonlight_input_events(events: &[MoonlightInputEvent]) -> usize {
     let Ok(h) = active_handle() else {
         return 0;
@@ -3054,6 +3136,28 @@ pub(crate) fn stop_core_session_internal(lock_host: bool) {
             old.session.close(lock_host).await;
             old.endpoint.close().await;
         });
+    }
+}
+
+#[cfg(test)]
+mod interactive_tests {
+    use super::*;
+
+    #[test]
+    fn ready_input_keeps_drag_and_release_in_order_without_waiting() {
+        let (tx, mut rx) = mpsc::channel(256);
+        let down = CoreInputEvent::MouseButton { button: 1, down: true };
+        let up = CoreInputEvent::MouseButton { button: 1, down: false };
+        let mut expected = vec![down];
+        for dx in -60..60 {
+            let ev = CoreInputEvent::MouseMoveRel { dx, dy: 3 };
+            tx.try_send(vec![ev]).unwrap();
+            expected.push(ev);
+        }
+        tx.try_send(vec![up]).unwrap();
+        expected.push(up);
+        assert_eq!(drain_ready_input(vec![down], &mut rx), expected);
+        assert_eq!(drain_ready_input(vec![up], &mut rx), [up]);
     }
 }
 

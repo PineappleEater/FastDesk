@@ -12,6 +12,7 @@ final class HardwareSampleVideoDecoder {
     private var lastConfigSignature: Int = 0
     private var resetGeneration: UInt64 = 0
     private var recovering = false
+    private var lastRecoveryRequest: CFTimeInterval = 0
 
     // Obtain the renderer on the UI thread once. iOS 17+ supports submitting
     // samples directly on the ordered video callback instead of the UI queue.
@@ -46,6 +47,7 @@ final class HardwareSampleVideoDecoder {
         lastConfigSignature = 0
         resetGeneration &+= 1
         recovering = false
+        lastRecoveryRequest = 0
         stateLock.unlock()
     }
 
@@ -114,7 +116,7 @@ final class HardwareSampleVideoDecoder {
 
     /// Wraps an AVCC/HVCC length-prefixed access unit into a zero-delay `CMSampleBuffer`
     /// and enqueues it onto `AVSampleBufferDisplayLayer`.
-    func enqueueAccessUnit(_ bytes: UnsafePointer<UInt8>, length: Int, to displayLayer: AVSampleBufferDisplayLayer) {
+    func enqueueAccessUnit(_ bytes: UnsafePointer<UInt8>, length: Int, keyframe: Bool, to displayLayer: AVSampleBufferDisplayLayer) {
         stateLock.lock()
         let fmt = _formatDescription
         let expectedGen = resetGeneration
@@ -170,8 +172,12 @@ final class HardwareSampleVideoDecoder {
                 stateLock.unlock()
                 return
             }
-            let submitted = renderSample(sampleBuffer)
-            let needsKeyframe = !submitted && !recovering
+            // If the renderer rejected a reference, dependent pictures are
+            // unusable. Resume on the next IDR instead of feeding a broken chain.
+            let submitted = (!recovering || keyframe) && renderSample(sampleBuffer)
+            let now = CACurrentMediaTime()
+            let needsKeyframe = !submitted && (!recovering || now - lastRecoveryRequest >= 0.25)
+            if needsKeyframe { lastRecoveryRequest = now }
             recovering = !submitted
             stateLock.unlock()
             // Never call the backend recursively from a frame callback.
@@ -229,7 +235,8 @@ final class HardwareSampleVideoDecoder {
                 _ = updateFormatDescription(parameterSets: paramSets, isHEVC: isHEVC)
             }
         } else {
-            enqueueAccessUnit(dataPtr, length: length, to: displayLayer)
+            enqueueAccessUnit(dataPtr, length: length,
+                              keyframe: flags & UInt8(FD_FRAME_FLAG_IDR) != 0, to: displayLayer)
         }
     }
 
@@ -339,6 +346,10 @@ final class VideoCanvasUIView: UIView {
     private var focus = VoiceFocus()
     private var focusTimer: Timer?
     private var focusActive = false
+    private var typingView: TypingViewport?
+    private var savedForRestore: TypingViewport?
+    private var typingLayoutChanged = false
+    private var applyingTypingView = false
     private var changingFocus = false
     private var heldButtons = Set<UInt8>()
     var focusScale: Double? {
@@ -493,7 +504,7 @@ final class VideoCanvasUIView: UIView {
 
     private var padLayout: TrackpadLayout {
         TrackpadLayout(in: bounds.size, video: streamSize, zoom: currentZoom,
-                       enabled: touchMode == .trackpadRelative, landscape: landscapeControls)
+                       enabled: touchMode == .trackpadRelative, landscape: landscapeControls, typing: typingView != nil)
     }
 
     // Keep the full input view alive across the edge of the video and pad.
@@ -510,9 +521,47 @@ final class VideoCanvasUIView: UIView {
         CATransaction.commit()
     }
 
+    // Snapshot before UIKit begins reporting intermediate keyboard heights.
+    // Always derive the crop from the full window, never from a previous crop.
+    func setTypingWindow(_ size: CGSize?) {
+        if let size, typingView == nil {
+            let original = TrackpadLayout(in: size, video: streamSize, zoom: currentZoom,
+                enabled: touchMode == .trackpadRelative, landscape: landscapeControls)
+            let view = TypingViewport(zoom: focusActive ? 1 : currentZoom,
+                                      pan: focusActive ? .zero : currentPan,
+                                      picture: fittedVideoSize(in: original.viewport))
+            relinquishFocus()
+            savedForRestore = nil
+            typingView = view
+        } else if size == nil, let view = typingView {
+            typingView = nil
+            savedForRestore = view
+        } else { return }
+        typingLayoutChanged = true
+        setNeedsLayout()
+    }
+
+    private func adjustTypingView(in area: CGSize) {
+        guard !applyingTypingView, area.width > 1, area.height > 1 else { return }
+        let target: (zoom: CGFloat, pan: CGPoint)
+        if let view = typingView {
+            target = view.focused(in: area, video: streamSize, anchor: focus.pointer)
+        } else if let saved = savedForRestore {
+            savedForRestore = nil
+            target = (saved.zoom, saved.pan)
+        } else { return }
+        applyingTypingView = true
+        defer { applyingTypingView = false }
+        if let event = translator.pinch(scale: target.zoom / currentZoom,
+                                       dx: target.pan.x - currentPan.x, dy: target.pan.y - currentPan.y) {
+            changeFocus(event)
+        }
+    }
+
     private func updateViewportIfNeeded() {
         let eff = effectiveCanvasSize
-        guard eff != lastViewportViewSize || streamSize != lastViewportStreamSize else { return }
+        guard typingLayoutChanged || eff != lastViewportViewSize || streamSize != lastViewportStreamSize else { return }
+        typingLayoutChanged = false
         lastViewportViewSize = eff
         lastViewportStreamSize = streamSize
         translator.setViewport(viewSize: eff, streamSize: streamSize)
@@ -523,6 +572,7 @@ final class VideoCanvasUIView: UIView {
         let maxPanY = currentZoom > 1 ? fit.height * currentZoom * 0.5 : 0
         currentPan.x = min(max(currentPan.x, -maxPanX), maxPanX)
         currentPan.y = min(max(currentPan.y, -maxPanY), maxPanY)
+        adjustTypingView(in: eff)
         layoutDisplayLayer()
     }
 
@@ -766,7 +816,7 @@ final class VideoCanvasUIView: UIView {
     }
 
     func focusActivity(absolute: Bool = false) {
-        guard let scale = focusScale, currentZoom == 1 || focusActive else { return }
+        guard typingView == nil, let scale = focusScale, currentZoom == 1 || focusActive else { return }
         guard heldButtons.isEmpty, indirectButtonMap.isEmpty, touchIds.count < 2 else { return }
         let fit = fittedVideoSize(in: effectiveCanvasSize)
         // Preserve the hit point under a physical pointer. While hovering,
@@ -807,6 +857,7 @@ final class VideoCanvasUIView: UIView {
             let animation = CABasicAnimation(keyPath: "transform")
             animation.fromValue = NSValue(caTransform3D: from)
             animation.duration = 0.18
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
             animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
             displayLayer.add(animation, forKey: "focus")
         }
@@ -993,7 +1044,13 @@ final class VideoCanvasUIView: UIView {
                 CATransaction.commit()
                 if changed {
                     updateViewportIfNeeded()
-                    onZoomChanged?(currentZoom)
+                    if applyingTypingView {
+                        DispatchQueue.main.async { [weak self] in
+                            if let self { self.onZoomChanged?(self.currentZoom) }
+                        }
+                    } else {
+                        onZoomChanged?(currentZoom)
+                    }
                 }
             } else {
                 forwarded.append(ev)
@@ -1092,6 +1149,7 @@ final class VideoCanvasUIView: UIView {
 
 struct MetalVideoCanvas: UIViewRepresentable {
     var landscape: Bool
+    var typingWindow: CGSize?
     var touchMode: TouchControlMode
     var streamSize: CGSize
     var dragLock: Bool
@@ -1116,6 +1174,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.touchMode = touchMode
         v.streamSize = streamSize
         v.focusScale = focusScale
+        v.setTypingWindow(typingWindow)
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
@@ -1129,6 +1188,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
         uiView.focusScale = focusScale
+        uiView.setTypingWindow(typingWindow)
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap

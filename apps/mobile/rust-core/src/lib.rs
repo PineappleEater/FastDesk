@@ -1597,6 +1597,19 @@ mod tests {
                                     uni.finish().unwrap();
                                 }
                             }
+                            if let ControlMessage::SetDisplay {
+                                width: 984, height: 1920, target_display_id: None, fps,
+                                display_mode: Some(DisplayMode::SuperScreen), virtual_display: true, ..
+                            } = &msg {
+                                write_json_frame(&mut *ctrl_send.lock().await,
+                                    &ControlMessage::DisplayChanged {
+                                        width: 984, height: 1920, fps: *fps, virtual_display: true,
+                                        display_mode: DisplayMode::SuperScreen, dpi_percent: Some(125),
+                                        active_display_id: "\\\\.\\DISPLAY2".into(),
+                                        displays: reply.displays.clone(),
+                                    }).await.unwrap();
+                                continue;
+                            }
                             let is_set_disp = matches!(msg, ControlMessage::SetDisplay { .. });
                             rc.lock().unwrap().push(msg);
                             if is_set_disp {
@@ -1720,6 +1733,10 @@ mod tests {
             clipboard_ack_ready.notify_one();
             assert_eq!(clipboard_send.await, Ok(true));
 
+            assert!(core_client::resize_virtual_display(session_gen + 1, 984, 1920).await.is_err());
+            core_client::resize_virtual_display(session_gen, 984, 1920).await.unwrap();
+            let portrait = core_get_displays();
+            assert_eq!((portrait.width, portrait.height), (984, 1920));
             // A display switch must wait for the target named by the host.
             let target = r"\\.\DISPLAY1";
             assert!(core_client::core_switch_display(session_gen + 1, target).await.is_err());
@@ -1742,6 +1759,7 @@ mod tests {
             assert!(disp.active);
             assert_eq!(disp.active_display_id, "\\\\.\\DISPLAY1");
             assert_eq!(disp.display_mode, DisplayMode::Physical);
+            assert!(core_client::resize_virtual_display(session_gen, 984, 1920).await.is_err());
             assert_eq!(disp.width, 2560);
             assert_eq!(disp.height, 1600);
 

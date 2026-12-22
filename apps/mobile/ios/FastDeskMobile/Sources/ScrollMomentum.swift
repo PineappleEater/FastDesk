@@ -58,6 +58,7 @@ final class ScrollMomentum: NSObject {
         pending = projection
         lastTime = CACurrentMediaTime()
         let next = CADisplayLink(target: self, selector: #selector(step(_:)))
+        next.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link = next
         next.add(to: .main, forMode: .common)
     }

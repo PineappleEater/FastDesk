@@ -1215,6 +1215,18 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_resize_virtual_display(
+    session_gen: u64,
+    width: u32,
+    height: u32,
+) -> *mut c_char {
+    match shared_runtime().block_on(crate::core_client::resize_virtual_display(session_gen, width, height)) {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_core_switch_display(
     session_gen: u64,
     display_id: *const c_char,
