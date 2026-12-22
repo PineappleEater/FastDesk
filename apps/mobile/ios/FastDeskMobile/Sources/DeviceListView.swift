@@ -220,7 +220,7 @@ struct DeviceListView: View {
             }
             .onChange(of: scenePhase) { phase in
                 if phase == .active { previewEpoch += 1 }
-                else { clearPreviews() }
+                else { pendingConnection?.backdrop = nil; clearPreviews() }
             }
             .task(id: config) {
                 await refreshPeers()
@@ -755,7 +755,7 @@ struct DeviceListView: View {
     private func connect(to peer: PeerDevice) async {
         guard connectingId == nil, unlockingId == nil, peer.online else { return }
         connectingId = peer.id
-        let trace = ConnectionTrace(peer.hostname)
+        let trace = ConnectionTrace(peer.hostname, backdrop: previews[peer.id])
         pendingConnection = trace
         defer { connectingId = nil; pendingConnection = nil }
         do {

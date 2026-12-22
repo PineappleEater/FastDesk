@@ -515,6 +515,7 @@ fun StreamScreen(
                 Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
+                    trace.backdrop = null
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
                     releaseKeyboard()
@@ -830,6 +831,7 @@ fun StreamScreen(
                         }
                         pictureReady = action == VideoReadiness.Action.READY
                         if (pictureReady) {
+                            if (trace.backdrop != null) trace.backdrop = null
                             if (!inputDispatcher.enabled && usingCompatibleVideo) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()

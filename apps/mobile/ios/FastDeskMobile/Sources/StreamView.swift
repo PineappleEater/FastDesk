@@ -1792,6 +1792,7 @@ struct StreamView: View {
         }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
+            if phase != .active { trace.backdrop = nil }
             if phase == .background { voice.fullAccess = false }
             if phase == .background || (phase == .inactive && voice.phase != .permission) { cancelVoice() }
             if phase == .active {
@@ -2651,6 +2652,7 @@ struct StreamView: View {
             // This also detects a connection that delivered frames between two polls.
             if isCore && hasFrames { sawCoreVideo = true }
             if healthy {
+                if trace.backdrop != nil { trace.backdrop = nil }
                 if !inputSession.acceptsInput {
                     releaseInputState()
                     inputSession.acceptsInput = true

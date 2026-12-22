@@ -103,16 +103,17 @@ fun DeviceListScreen(
     var foreground by remember { mutableStateOf(false) }
     var previewEpoch by remember { mutableIntStateOf(0) }
     val slots = remember { Semaphore(2) }
+    var pendingConnection by remember(discoveryScope) { mutableStateOf<ConnectionTrace?>(null) }
     LifecycleResumeEffect(discoveryScope) {
         foreground = true
         onPauseOrDispose {
             foreground = false
+            pendingConnection?.backdrop = null
             previewEpoch++
             previews = emptyMap()
         }
     }
     val refreshing = discoveryScope.refreshing
-    var pendingConnection by remember(discoveryScope) { mutableStateOf<ConnectionTrace?>(null) }
     var connectingId by remember { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -131,7 +132,7 @@ fun DeviceListScreen(
     fun openPeer(peer: PeerDevice, target: PeerTarget) {
         if (connectingId != null || unlocking || !peer.online) return
         connectingId = peer.discoveryId
-        val trace = if (target == PeerTarget.DESKTOP) ConnectionTrace(peer.hostname) else null
+        val trace = if (target == PeerTarget.DESKTOP) ConnectionTrace(peer.hostname, previews[peer.discoveryId]) else null
         pendingConnection = trace
         errorMsg = null
         scope.launch {

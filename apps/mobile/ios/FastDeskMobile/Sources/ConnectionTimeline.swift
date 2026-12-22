@@ -33,13 +33,15 @@ struct ConnectionEvent: Codable, Equatable {
 // Only display-safe protocol marks are retained, never transport payloads.
 final class ConnectionTrace: ObservableObject {
     let name: String
+    @Published var backdrop: UIImage?
     @Published private(set) var events: [ConnectionEvent] = []
     private(set) var route = ""
     private var start = ProcessInfo.processInfo.systemUptime
     private var base: UInt64?
     private var consumed = 0
 
-    init(_ name: String) {
+    init(_ name: String, backdrop: UIImage? = nil) {
+        self.backdrop = backdrop
         self.name = name
         events = [.init(ms: 0, kind: "probe", detail: "")]
     }
@@ -54,6 +56,7 @@ final class ConnectionTrace: ObservableObject {
 
     func beginStream() {
         if base != nil {
+            backdrop = nil
             start = ProcessInfo.processInfo.systemUptime
             events = []
         }
@@ -71,6 +74,7 @@ final class ConnectionTrace: ObservableObject {
     }
 
     func failed() {
+        backdrop = nil
         if events.last?.kind != "failed" {
             events.append(.init(ms: ms, kind: "failed", detail: ""))
         }
@@ -98,7 +102,7 @@ private struct ConnectionRow: View {
         HStack(spacing: 8) {
             Text(String(format: "%.3f", Double(event.ms) / 1000))
                 .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-            Text(icon).foregroundStyle(history ? Color.accentColor : Color(red: 0.52, green: 0.77, blue: 1))
+            Text(icon).foregroundStyle(Color.accentColor)
                 .frame(width: 13)
             Text(text).font(.subheadline).layoutPriority(1)
             Spacer(minLength: 0)
@@ -113,6 +117,7 @@ private struct ConnectionRow: View {
 struct ConnectionTimeline: View {
     @ObservedObject var trace: ConnectionTrace
     var route = ""
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var line: CGFloat = 35
 
@@ -120,28 +125,24 @@ struct ConnectionTimeline: View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 420
             let height = min(line, compact ? 34 : 46)
-            let count = min(proxy.size.width < 560 ? 4 : 5, max(1, Int((proxy.size.height - (compact ? 152 : 220)) / height)))
-            VStack(alignment: .leading, spacing: compact ? 5 : 10) {
+            let limit = proxy.size.width >= 640 && !compact ? 5 : 4
+            let count = min(limit, max(1, Int((proxy.size.height - 144) / height)))
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 10) {
-                    Image(systemName: "desktopcomputer")
-                    Text(trace.name).lineLimit(1).truncationMode(.middle)
-                    Spacer()
+                    if reduceMotion {
+                        Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
+                    } else {
+                        ProgressView().controlSize(.small).tint(.accentColor)
+                    }
+                    Text(trace.title).font(.headline)
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                        .accessibilityAddTraits(.updatesFrequently)
+                    Spacer(minLength: 0)
                     TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                        Text(String(format: "%.2f s", trace.elapsed)).monospacedDigit()
+                        Text(String(format: "%.2f s", trace.elapsed))
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     }.layoutPriority(1)
                 }
-                .font(.subheadline).foregroundStyle(.secondary)
-                .padding(.bottom, compact ? 0 : 14)
-                Text(trace.title).font(compact ? .headline : .title2.weight(.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.78)
-                    .accessibilityAddTraits(.updatesFrequently)
-                let link = route.isEmpty ? trace.route : route
-                HStack(spacing: 8) {
-                    Circle().fill(link.isEmpty ? Color.blue : .green).frame(width: 6, height: 6)
-                    Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
-                        .font(.footnote).monospacedDigit().lineLimit(1)
-                }.foregroundStyle(.secondary)
-                Divider()
                 let events = trace.events
                 let end = events.count
                 ZStack(alignment: .bottom) {
@@ -158,15 +159,36 @@ struct ConnectionTimeline: View {
                 .frame(maxWidth: .infinity, minHeight: height * CGFloat(count), alignment: .bottom)
                 .clipped()
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: end)
+                Divider()
+                let link = route.isEmpty ? trace.route : route
+                HStack(spacing: 7) {
+                    Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
+                    Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
+                        .monospacedDigit().layoutPriority(1)
+                    Spacer(minLength: 0)
+                    Text(trace.name).truncationMode(.middle)
+                }
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(maxWidth: 560).padding(.horizontal, 22)
+            .padding(.horizontal, proxy.size.width < 360 ? 12 : 18)
+            .padding(.vertical, compact ? 12 : 16)
+            .frame(maxWidth: limit == 5 ? 460 : 420)
+            .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-        .background(LinearGradient(colors: [Color(red: 0.04, green: 0.08, blue: 0.14),
-                                           Color(red: 0.08, green: 0.14, blue: 0.22)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea())
+        .background {
+            ZStack {
+                Color(uiColor: .secondarySystemGroupedBackground)
+                if !opaque, let image = trace.backdrop {
+                    GeometryReader { proxy in
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .clipped().blur(radius: 12, opaque: true).opacity(0.72)
+                    }
+                }
+            }.ignoresSafeArea()
+        }
     }
 }
 

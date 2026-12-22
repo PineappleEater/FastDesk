@@ -10,6 +10,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   RefreshCw,
+  History,
   SlidersHorizontal,
   Settings,
   Sun,
@@ -988,6 +989,7 @@ export default function ConsoleView({
   const [connectionEvents, setConnectionEvents] = useState<ConnectStageEvent[]>([]);
   const connectProbe = connectionEvents.at(-1);
   const connectStarted = useRef(0);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const [probeVisible, setProbeVisible] = useState(false);
   const probeHideTimer = useRef<number | null>(null);
 
@@ -3868,7 +3870,11 @@ export default function ConsoleView({
                         }`}
                       >
                         {!showingConnection && connectProbe?.host_name === currentDevice.name && (
-                          <ConnectionHistory compact events={connectionEvents} />
+                          <button className="fd-preview-refresh fd-trace-recall" type="button"
+                            title={tr("连接记录", "Connection log")} aria-label={tr("连接记录", "Connection log")}
+                            onClick={() => historyDialog.current?.showModal()}>
+                            <History size={15} />
+                          </button>
                         )}
                         <button
                           className="fd-preview-refresh"
@@ -3917,95 +3923,95 @@ export default function ConsoleView({
                         onClick={(e) => e.stopPropagation()}
                       >
                         {showingConnection && (
-                          <ConnectionRoutes peer={currentDevice} events={connectionEvents} />
+                          <ConnectionRoutes peer={currentDevice} events={connectionEvents}
+                            onHistory={() => historyDialog.current?.showModal()}>
+                            {connectProbe?.status === "error" ? (() => {
+                              const errLine =
+                                connectProbe.protocol_line || tr("连接远端桌面失败", "Failed to connect remote desktop");
+                              const isCertMismatch = errLine.includes("CERT_PIN_MISMATCH");
+                              const isPeerUnreachable =
+                                !currentDevice.online ||
+                                /离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(
+                                  errLine
+                                );
+                              return (
+                                <div className="fd-c-error-box">
+                                  <p className="fd-c-error-text">
+                                    {errLine.replace(/^CERT_PIN_MISMATCH:\s*/, "")}
+                                  </p>
+                                  <div className="fd-c-error-actions">
+                                    {isCertMismatch ? (
+                                      <button
+                                        className="fd-btn-sm primary"
+                                        onClick={async () => {
+                                          try {
+                                            await invoke("reset_peer_pinned_cert", {
+                                              ip: currentDevice.ip,
+                                              mediaPort: currentDevice.media_port,
+                                              extraIps: (currentDevice.routes || [])
+                                                .map((r) => r.target)
+                                                .filter(Boolean),
+                                            });
+                                            setProbeVisible(false);
+                                            showToast(tr("已清除旧证书指纹，正在重新连接配对...", "Cleared pinned cert, reconnecting..."));
+                                            await launchDesktop(currentDevice);
+                                          } catch (e) {
+                                            showToast(tr(`重置证书失败: ${String(e)}`, `Reset cert failed: ${String(e)}`));
+                                          }
+                                        }}
+                                      >
+                                        {tr("重置信任并重新配对", "Reset Trust & Re-Pair")}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        className="fd-btn-sm primary"
+                                        onClick={() => launchDesktop(currentDevice)}
+                                      >
+                                        {tr("重试连接", "Retry")}
+                                      </button>
+                                    )}
+                                    {!isCertMismatch && !isPeerUnreachable && (
+                                      <button
+                                        className="fd-btn-sm"
+                                        onClick={() => {
+                                          setProbeVisible(false);
+                                          setDrawer("files");
+                                          loadRemoteDir("::desktop");
+                                        }}
+                                      >
+                                        <FolderUp size={12.5} />
+                                        <span>{tr("使用文件传输", "File Transfer")}</span>
+                                      </button>
+                                    )}
+                                    {!isCertMismatch && (
+                                      <button
+                                        className="fd-btn-sm"
+                                        onClick={() => {
+                                          setProbeVisible(false);
+                                          openSettings("network");
+                                        }}
+                                      >
+                                        <span>{tr("检查网络设置", "Network Settings")}</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      className="fd-btn-sm"
+                                      onClick={() => setProbeVisible(false)}
+                                    >
+                                      {tr("关闭", "Close")}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })() : null}
+                          </ConnectionRoutes>
                         )}
-                        {showingConnection && connectProbe?.status === "error" ? (() => {
-                          const errLine =
-                            connectProbe.protocol_line || tr("连接远端桌面失败", "Failed to connect remote desktop");
-                          const isCertMismatch = errLine.includes("CERT_PIN_MISMATCH");
-                          const isPeerUnreachable =
-                            !currentDevice.online ||
-                            /离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(
-                              errLine
-                            );
-                          return (
-                            <div className="fd-c-error-box">
-                              <p className="fd-c-error-text">
-                                {errLine.replace(/^CERT_PIN_MISMATCH:\s*/, "")}
-                              </p>
-                              <div className="fd-c-error-actions">
-                                {isCertMismatch ? (
-                                  <button
-                                    className="fd-btn-sm primary"
-                                    onClick={async () => {
-                                      try {
-                                        await invoke("reset_peer_pinned_cert", {
-                                          ip: currentDevice.ip,
-                                          mediaPort: currentDevice.media_port,
-                                          extraIps: (currentDevice.routes || [])
-                                            .map((r) => r.target)
-                                            .filter(Boolean),
-                                        });
-                                        setProbeVisible(false);
-                                        showToast(tr("已清除旧证书指纹，正在重新连接配对...", "Cleared pinned cert, reconnecting..."));
-                                        await launchDesktop(currentDevice);
-                                      } catch (e) {
-                                        showToast(tr(`重置证书失败: ${String(e)}`, `Reset cert failed: ${String(e)}`));
-                                      }
-                                    }}
-                                  >
-                                    {tr("重置信任并重新配对", "Reset Trust & Re-Pair")}
-                                  </button>
-                                ) : (
-                                  <button
-                                    className="fd-btn-sm primary"
-                                    onClick={() => launchDesktop(currentDevice)}
-                                  >
-                                    {tr("重试连接", "Retry")}
-                                  </button>
-                                )}
-                                {!isCertMismatch && !isPeerUnreachable && (
-                                  <button
-                                    className="fd-btn-sm"
-                                    onClick={() => {
-                                      setProbeVisible(false);
-                                      setDrawer("files");
-                                      loadRemoteDir("::desktop");
-                                    }}
-                                  >
-                                    <FolderUp size={12.5} />
-                                    <span>{tr("使用文件传输", "File Transfer")}</span>
-                                  </button>
-                                )}
-                                {!isCertMismatch && (
-                                  <button
-                                    className="fd-btn-sm"
-                                    onClick={() => {
-                                      setProbeVisible(false);
-                                      openSettings("network");
-                                    }}
-                                  >
-                                    <span>{tr("检查网络设置", "Network Settings")}</span>
-                                  </button>
-                                )}
-                                <button
-                                  className="fd-btn-sm"
-                                  onClick={() => setProbeVisible(false)}
-                                >
-                                  {tr("关闭", "Close")}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })() : null}
                       </div>
+                      <ConnectionHistory dialog={historyDialog} events={connectionEvents} />
                     </div>
 
-                    {/* Keep the tools in place while showing the connection record. */}
                     <div
-                      className={`fd-action-strip ${
-                        showingConnection ? "dock-active" : ""
-                      }`}
+                      className="fd-action-strip"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div className="fd-action-tools-layer">
@@ -4013,7 +4019,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             drawer === "files" ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             currentDevice.online
                               ? tr("浏览与互传远端文件", "Browse & transfer remote files")
@@ -4033,7 +4039,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             terminalPopover ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             !currentDevice.online
                               ? tr("设备离线，上线后可用", "Available when device is online")
@@ -4057,6 +4063,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             drawer === "clipboard" ? "active" : ""
                           }`}
+                          disabled={showingConnection}
                           onClick={() => {
                             setTerminalPopover(false);
                             setDrawer("clipboard");
@@ -4071,7 +4078,7 @@ export default function ConsoleView({
                           className={`fd-action-btn ${
                             drawer === "ports" ? "active" : ""
                           }`}
-                          disabled={!currentDevice.online}
+                          disabled={showingConnection || !currentDevice.online}
                           title={
                             currentDevice.online
                               ? tr("映射远端服务端口至本机", "Forward remote service ports locally")
@@ -4086,14 +4093,6 @@ export default function ConsoleView({
                           <Network size={14.5} strokeWidth={1.7} />
                           <span>{tr("端口转发", "Ports")}</span>
                         </button>
-                      </div>
-
-                      <div className="fd-dock-status-layer">
-                        <span className="fd-dock-msg">
-                          {currentDevice.preferred_route && currentDevice.preferred_route !== "auto"
-                            ? tr("指定线路", "Pinned route") : tr("自动选择", "Automatic")}
-                        </span>
-                        {showingConnection && <ConnectionHistory events={connectionEvents} />}
                       </div>
 
                       {terminalPopover && !(connecting || probeVisible) && (

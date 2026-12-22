@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { History, X } from "lucide-react";
+import { CircleAlert, CircleCheck, History, LoaderCircle, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { ConnectStageEvent, PeerDevice } from "../types";
 
@@ -90,25 +90,26 @@ function Rows({ rows, all = false }: { rows: Row[]; all?: boolean }) {
   </div>;
 }
 
-export function ConnectionHistory({ events, compact = false }: { events: ConnectStageEvent[]; compact?: boolean }) {
+export function ConnectionHistory({ events, dialog }: {
+  events: ConnectStageEvent[];
+  dialog: React.RefObject<HTMLDialogElement | null>;
+}) {
   const { tr } = useI18n();
-  const dialog = useRef<HTMLDialogElement>(null);
   const title = tr("连接记录", "Connection log");
-  return <>
-    <button type="button" className={compact ? "fd-preview-refresh fd-trace-recall" : "fd-trace-history"}
-      title={title} aria-label={title} onClick={() => dialog.current?.showModal()}>
-      <History size={15} />{!compact && title}
-    </button>
-    <dialog className="fd-trace-dialog" ref={dialog} aria-label={title}>
-      <div><strong>{title}</strong>
-        <button className="fd-circle-btn" aria-label={tr("关闭", "Close")} onClick={() => dialog.current?.close()}><X size={16}/></button>
-      </div>
-      <Rows all rows={rowsFor(events, tr)} />
-    </dialog>
-  </>;
+  return <dialog className="fd-trace-dialog" ref={dialog} aria-label={title}>
+    <div><strong>{title}</strong>
+      <button className="fd-circle-btn" aria-label={tr("关闭", "Close")} onClick={() => dialog.current?.close()}><X size={16}/></button>
+    </div>
+    <Rows all rows={rowsFor(events, tr)} />
+  </dialog>;
 }
 
-export default function ConnectionRoutes({ peer, events }: { peer: PeerDevice; events: ConnectStageEvent[] }) {
+export default function ConnectionRoutes({ peer, events, children, onHistory }: {
+  peer: PeerDevice;
+  events: ConnectStageEvent[];
+  children: React.ReactNode;
+  onHistory: () => void;
+}) {
   const { tr, loc } = useI18n();
   const stage = events.at(-1)!;
   const selected = stage.steps[0]?.state === "done";
@@ -132,10 +133,18 @@ export default function ConnectionRoutes({ peer, events }: { peer: PeerDevice; e
     : stage.milestone === "reached" ? route(stage, tr) + tr(" · 确认中", " · Checking")
     : samples.join("   /   ") || (pinned === "auto" ? tr("自动选择", "Automatic") : tr("指定线路", "Pinned route"));
   return <div className="fd-trace">
-    <div className="fd-trace-head"><strong role="status">{title}</strong>
+    <div className={`fd-trace-head ${stage.status}`}>
+      {stage.status === "error" ? <CircleAlert size={17} /> : stage.status === "done"
+        ? <CircleCheck size={17} /> : <LoaderCircle className="fd-spin" size={17} />}
+      <strong role="status">{title}</strong>
       <Clock key={stage.session_seq} stage={stage} />
     </div>
-    <div className="fd-trace-lane" data-selected={selected}>{line}</div>
-    <Rows rows={rowsFor(events, tr)} />
+    {children ?? <Rows rows={rowsFor(events, tr)} />}
+    <div className="fd-trace-foot">
+      <div className="fd-trace-lane" data-selected={selected}><span title={line}>{line}</span></div>
+      <button type="button" className="fd-trace-history" onClick={onHistory}>
+        <History size={14} />{tr("连接记录", "Connection log")}
+      </button>
+    </div>
   </div>;
 }
