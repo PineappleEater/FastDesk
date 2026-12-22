@@ -2841,16 +2841,27 @@ select {
   }
 }
 
-.topbar-icon-btn.fd-stop-agent {
+.fd-agent-name,
+.fd-agent-command {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-icon-btn.fd-agent-turn {
   display: inline-flex;
   width: auto;
   flex: none;
   gap: 4px;
   padding: 0 8px;
-  color: var(--danger);
-  background: var(--danger-soft);
+  color: var(--accent);
+  background: var(--accent-soft);
   font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
+}
+
+.topbar-icon-btn.fd-agent-turn.waiting {
+  color: var(--text-2);
 }
 
 .cc-menu.cc-voice-picker {

@@ -42,6 +42,12 @@ pub(super) struct Text {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Connect {
+    pub device: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -49,6 +55,8 @@ pub(super) struct Text {
     deny_unknown_fields
 )]
 pub(super) enum Request {
+    Devices {},
+    Connect(Connect),
     Screenshot {},
     Mouse(Mouse),
     TypeText(Text),

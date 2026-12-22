@@ -59,7 +59,7 @@
   </picture>
 </p>
 
-For agent-assisted remote control on Mac, see [Local Agent and MCP setup](docs/local-agent.md).
+To let Codex, Claude Code or another AI app on your Mac use your other computers, see [AI and MCP setup](docs/local-agent.md).
 
 ## Download
 

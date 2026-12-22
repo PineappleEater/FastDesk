@@ -77,6 +77,7 @@ import ConnectionRoutes, { addStage, ConnectionHistory } from "./components/Conn
 import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
+import { AgentSettings } from "./AgentSettings";
 import { ReleaseNotes } from "./ReleaseNotes";
 import { JoinRequestDialog } from "./JoinRequestDialog";
 import { PortForwardPanel, activeCount, type ForwardView } from "./PortForwardPanel";
@@ -123,7 +124,7 @@ interface ConsoleViewProps {
 }
 
 type DrawerKind = null | "settings" | "files" | "clipboard" | "ports" | "workspace" | "update";
-type SettingsTab = "stream" | "appearance" | "input" | "host" | "network";
+type SettingsTab = "stream" | "appearance" | "input" | "host" | "network" | "ai";
 type ChromaSubsampling = "444" | "420";
 type ColorBitDepth = "auto" | "10" | "8";
 
@@ -2251,6 +2252,16 @@ export default function ConsoleView({
     const [w, h] = resOption.split("x").map(Number);
     return [w || 2560, h || 1600];
   }
+
+  // An AI app asked for a computer the user allowed. Open it the way the user would.
+  const launchDesktopRef = useRef(launchDesktop);
+  launchDesktopRef.current = launchDesktop;
+  useEffect(() => {
+    const unlisten = listen<PeerDevice>("fastdesk-agent-connect", ({ payload }) => {
+      void launchDesktopRef.current(payload).finally(() => invoke("agent_attempt_ended").catch(() => {}));
+    });
+    return () => { void unlisten.then(off => off()); };
+  }, []);
 
   async function launchDesktop(dev: PeerDevice, guestUri?: string) {
     if (dev.is_self) {
@@ -4559,6 +4570,7 @@ export default function ConsoleView({
                     { id: "input", label: tr("操控", "Input") },
                     { id: "host", label: tr("本机", "Host") },
                     { id: "network", label: tr("网络", "Network") },
+                    ...(hostStatus?.os === "macos" ? [{ id: "ai", label: "AI" }] : []),
                   ]}
                   onSelect={(id) => {
                     const next = id as SettingsTab;
@@ -5754,6 +5766,10 @@ export default function ConsoleView({
                         </div>
                       </div>
                     </>
+                  )}
+
+                  {settingsTab === "ai" && (
+                    <AgentSettings tr={tr} devices={devices} nameOf={getDeviceDisplayName} onToast={showToast} />
                   )}
 
                   {settingsTab === "network" && (() => {

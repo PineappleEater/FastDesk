@@ -289,7 +289,7 @@ pub(super) fn control(app: AppHandle, state: &AppState, operation: &str) -> Resu
         }
         return Ok(());
     }
-    core.agent.stop();
+    core.agent.interrupt();
     let token = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::channel(32);
     {

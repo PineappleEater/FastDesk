@@ -482,7 +482,7 @@ struct ActiveCoreSession {
     #[cfg(target_os = "macos")]
     voice: Arc<mac_voice::VoiceGuard>,
     #[cfg(target_os = "macos")]
-    agent: Arc<mac_agent::Grant>,
+    agent: Arc<mac_agent::Turn>,
     client: Arc<fastdesk_core_proto::session::CoreClientSession>,
     host_ep_id: String,
     owned_relay_ep: Mutex<Option<fastdesk_p2p::iroh::Endpoint>>,
@@ -2763,6 +2763,8 @@ async fn remove_device(
         cfg.trusted_endpoint_ids
             .retain(|id| !id.eq_ignore_ascii_case(ep));
         cfg.peer_aliases.remove(&ep.to_ascii_lowercase());
+        #[cfg(target_os = "macos")]
+        mac_agent::access::set(ep, false)?;
     }
     if !clean_id.is_empty() {
         cfg.peer_aliases.remove(&clean_id.to_ascii_lowercase());
@@ -6717,7 +6719,7 @@ async fn reconnect_active_core_session(
     #[cfg(target_os = "macos")]
     core_sess.voice.set_normal(false);
     #[cfg(target_os = "macos")]
-    core_sess.agent.stop();
+    core_sess.agent.interrupt();
     let _reset_guard = ReconnectFlagReset(&core_sess.reconnecting);
 
     let unlock_pw = core_sess
@@ -8856,7 +8858,7 @@ async fn open_stream_window(
                                                                 let normal = matches!(desktop_state, fastdesk_core_proto::control::DesktopState::Normal);
                                                                 active_core_c.voice.set_normal(normal);
                                                                 if !normal {
-                                                                    active_core_c.agent.stop();
+                                                                    active_core_c.agent.interrupt();
                                                                 }
                                                             }
                                                             match desktop_state {
@@ -10325,7 +10327,7 @@ fn display_shortcut_hook(
 impl ActiveCoreSession {
     async fn switch_display(&self, display_id: String) -> Result<Value, String> {
         #[cfg(target_os = "macos")]
-        self.agent.stop();
+        self.agent.interrupt();
         let spec = self
             .spec
             .lock()
@@ -10938,20 +10940,49 @@ fn windows_text_paste(
 #[tauri::command]
 fn control_local_agent(
     window: tauri::Window,
-    app: AppHandle,
     state: State<'_, AppState>,
     operation: String,
-) -> Result<bool, String> {
+) -> Result<Value, String> {
     if window.label() != "orb" {
         return Err("Agent requires the remote toolbar".into());
     }
     #[cfg(target_os = "macos")]
-    return mac_agent::control(app, &state, &operation);
+    return mac_agent::control(&state, &operation).map(|status| json!(status));
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, state, operation);
+        let _ = (state, operation);
         Err("Agent unavailable".into())
     }
+}
+
+/// Endpoint IDs of the computers AI apps on this Mac may use, after an optional change.
+#[tauri::command]
+fn agent_access(
+    window: tauri::Window,
+    endpoint: Option<String>,
+    allow: Option<bool>,
+) -> Result<Vec<String>, String> {
+    if window.label() != "main" {
+        return Err("AI access requires the main window".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let (Some(endpoint), Some(allow)) = (endpoint, allow) {
+            mac_agent::access::set(&endpoint, allow)?;
+        }
+        Ok(mac_agent::access::list())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (endpoint, allow);
+        Err("Agent unavailable".into())
+    }
+}
+
+#[tauri::command]
+fn agent_attempt_ended() {
+    #[cfg(target_os = "macos")]
+    mac_agent::attempt_ended();
 }
 
 #[tauri::command]
@@ -12821,6 +12852,8 @@ fn main() {
                 device_group_ui::watch(group_app).await;
             });
             tauri::async_runtime::spawn(port_forward::watch(app.handle().clone()));
+            #[cfg(target_os = "macos")]
+            tauri::async_runtime::spawn(mac_agent::listen(app.handle().clone()));
             // 5. Measure every route of every online peer once per second in the background
             spawn_route_latency_monitor(app.handle().clone());
             Ok(())
@@ -12909,6 +12942,8 @@ fn main() {
             control_voice,
             windows_text_paste,
             control_local_agent,
+            agent_access,
+            agent_attempt_ended,
             set_topbar_hover,
             set_hud_prefs,
             set_display_filter,

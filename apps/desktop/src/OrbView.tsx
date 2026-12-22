@@ -8,7 +8,8 @@ import {
   Pin,
   AudioLines,
   Bot,
-  CircleStop,
+  Pause,
+  Play,
   Cloud,
   Laptop,
   ShieldCheck,
@@ -39,6 +40,7 @@ import {
   Power,
 } from "lucide-react";
 import type {
+  AgentStatus,
   BetterRouteEvent,
   DisplayMode,
   KeymapMode,
@@ -67,6 +69,8 @@ import {
   snapFilterStrength,
   snapHudOpacity,
 } from "./displayFilter";
+
+const NO_AGENT: AgentStatus = { available: false, allowed: false, activity: "idle" };
 
 type SubmenuKey =
   | null
@@ -160,10 +164,10 @@ export default function OrbView() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [voicePicker, setVoicePicker] = useState(false);
   const [agentPicker, setAgentPicker] = useState(false);
-  const [agentActive, setAgentActive] = useState(false);
-  const [pasteLongText, setPasteLongText] = useState(false);
+  const [agent, setAgent] = useState<AgentStatus>(NO_AGENT);
   const sharing = useRef(false);
-  sharing.current = agentActive;
+  sharing.current = agent.activity !== "idle";
+  const [pasteLongText, setPasteLongText] = useState(false);
   const [submenu, setSubmenu] = useState<SubmenuKey>(null);
   const [submenuTop, setSubmenuTop] = useState(0);
   const [submenuSide, setSubmenuSide] = useState<"left" | "right">("left");
@@ -961,7 +965,7 @@ export default function OrbView() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (sharing.current && e.key === "Escape") {
         e.preventDefault();
-        void changeAgent(false);
+        void changeAgent("pause");
         return;
       }
       if (listening.current && e.key === "Escape") {
@@ -1818,8 +1822,8 @@ export default function OrbView() {
     !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
 
   useEffect(() => {
-    if ((voicePicker || agentPicker) && (!canSpeak || switchingDisplayId)) setControlCenter(false);
-  }, [voicePicker, agentPicker, canSpeak, switchingDisplayId]);
+    if (voicePicker && (!canSpeak || switchingDisplayId)) setControlCenter(false);
+  }, [voicePicker, canSpeak, switchingDisplayId]);
 
   useEffect(() => {
     if (canSpeak && isWindowsHost) {
@@ -1829,42 +1833,41 @@ export default function OrbView() {
     }
   }, [canSpeak, isWindowsHost]);
 
-  async function changeAgent(enable: boolean) {
-    if (enable && (!canSpeak || switchingDisplayId)) return;
+  async function changeAgent(operation: "allow" | "forbid" | "pause" | "resume") {
     setControlCenter(false);
     try {
-      setAgentActive(await invoke<boolean>("control_local_agent", { operation: enable ? "start" : "stop" }));
+      setAgent(await invoke<AgentStatus>("control_local_agent", { operation }));
+      if (operation === "allow") flashNotice(tr("已允许，以后一直有效", "Allowed until you turn it off"));
     } catch {
-      flashNotice(tr("本地 Agent 暂不可用", "Local Agent unavailable"));
+      flashNotice(tr("没有成功，请重试", "That did not work. Try again."));
     }
   }
+  const agentBusy = agent.activity !== "idle";
 
   useEffect(() => {
     if (!isMacClient || !tel?.active) return;
     let mounted = true;
     const refresh = () => {
-      void invoke<boolean>("control_local_agent", { operation: "status" })
-        .then(active => { if (mounted) setAgentActive(!!active); })
-        .catch(() => { if (mounted) setAgentActive(false); });
+      void invoke<AgentStatus>("control_local_agent", { operation: "status" })
+        .then(status => { if (mounted) setAgent(status); })
+        .catch(() => { if (mounted) setAgent(NO_AGENT); });
     };
-    const subscription = listen("fastdesk-agent-ended", refresh);
+    const subscription = listen("fastdesk-agent-state", refresh);
     refresh();
+    // Waiting and idle follow from elapsed time, so there is no event for them.
+    const timer = agentBusy ? window.setInterval(refresh, 1000) : 0;
     return () => {
       mounted = false;
+      window.clearInterval(timer);
       void subscription.then(off => off());
-      if (sharing.current) void invoke("control_local_agent", { operation: "stop" }).catch(() => {});
     };
-  }, [isMacClient, tel?.active]);
+  }, [isMacClient, tel?.active, agentBusy, menuOpen]);
 
   useEffect(() => {
-    if (!agentActive) return;
-    if (!canSpeak || switchingDisplayId) {
-      void changeAgent(false);
-      return;
-    }
+    if (!agentBusy) return;
     syncFsTopbarHover(true);
     return () => syncFsTopbarHover();
-  }, [agentActive, canSpeak, switchingDisplayId, syncFsTopbarHover]);
+  }, [agentBusy, syncFsTopbarHover]);
 
   function startVoice(cloud: boolean) {
     if (!canSpeak || switchingDisplayId) return;
@@ -2256,13 +2259,15 @@ export default function OrbView() {
             <MonitorSpeaker size={15} strokeWidth={1.75} />
           </button>
 
-          {agentActive ? (
-            <button type="button" className="topbar-icon-btn fd-stop-agent" data-testid="agent-stop"
-              title={tr("停止 Agent 控制", "Stop Agent control")}
-              aria-label={tr("停止 Agent 控制", "Stop Agent control")}
-              onClick={() => void changeAgent(false)}>
-              <CircleStop size={16} />
-              <span>Agent</span>
+          {agentBusy ? (
+            <button type="button" className={`topbar-icon-btn fd-agent-turn ${agent.activity}`} data-testid="agent-turn"
+              title={agent.activity === "paused" ? tr("让 AI 继续", "Let AI continue")
+                : agent.activity === "waiting" ? tr("你停手后 AI 会继续。点击暂停", "AI continues when you stop. Click to pause.")
+                : tr("AI 正在操作。点击暂停", "AI is working. Click to pause.")}
+              onClick={() => void changeAgent(agent.activity === "paused" ? "resume" : "pause")}>
+              {agent.activity === "paused" ? <Play size={15} /> : <Pause size={15} />}
+              <span>{agent.activity === "paused" ? tr("让 AI 继续", "Resume AI")
+                : agent.activity === "waiting" ? tr("AI 等待中", "AI waiting") : tr("AI 操作中", "AI working")}</span>
             </button>
           ) : canSpeak && (
             <button type="button" data-testid="topbar-voice-btn"
@@ -3491,7 +3496,7 @@ export default function OrbView() {
                 {canSpeak && isWindowsHost && (
                   <>
                     <div className="cc-divider" />
-                    <div className="cc-section-label">{tr("语音与本地 Agent", "Voice & Local Agent")}</div>
+                    <div className="cc-section-label">{tr("语音与 AI", "Voice & AI")}</div>
                     <button type="button" className="cc-item" data-testid="agent-text-paste"
                       aria-pressed={pasteLongText}
                       title={tr("临时使用 Windows 剪贴板，内容可能进入剪贴板历史", "Temporarily uses the Windows clipboard. Text may enter clipboard history.")}
@@ -3521,10 +3526,10 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="tools"
               >
-                {canSpeak && (
-                  <button type="button" className="cc-item" data-testid="agent-menu"
+                {isMacClient && isCoreEngine && agent.available && (
+                  <button type="button" className="cc-item" data-testid="agent-menu" aria-pressed={agent.allowed}
                     onClick={() => {
-                      if (agentActive) void changeAgent(false);
+                      if (agent.allowed) void changeAgent("forbid");
                       else {
                         cancelHoverIntent();
                         setSubmenu(null);
@@ -3533,8 +3538,9 @@ export default function OrbView() {
                     }}>
                     <span className="cc-item-left">
                       <Bot size={14.5} strokeWidth={1.7} />
-                      <span>{agentActive ? tr("停止 Agent 控制", "Stop Agent control") : tr("本地 Agent (MCP)", "Local Agent (MCP)")}</span>
+                      <span>{tr("允许 AI 使用", "Allow AI")}</span>
                     </span>
+                    {agent.allowed && <Check size={13.5} />}
                   </button>
                 )}
                 {isWindowsHost && (
@@ -3642,12 +3648,12 @@ export default function OrbView() {
             )}
 
             {agentPicker ? (
-              <div className="cc-menu cc-voice-picker" role="dialog" aria-label={tr("本地 Agent", "Local Agent")} ref={menuRef}>
-                <button type="button" data-testid="agent-start" onClick={() => void changeAgent(true)}>
+              <div className="cc-menu cc-voice-picker" role="dialog" aria-label={tr("允许 AI 使用", "Allow AI")} ref={menuRef}>
+                <button type="button" data-testid="agent-allow" onClick={() => void changeAgent("allow")}>
                   <Bot size={17} />
                   <span>
-                    <strong>{tr("允许控制本次远程桌面", "Share this remote desktop")}</strong>
-                    <small>{tr("本机首个接入的 MCP 客户端可查看画面、输入文字和操作键鼠。画面可能发给它的模型。手动点击远端即可接管。", "The first local MCP client can see, click and type. It may send images to its model. Click the remote desktop to take over.")}</small>
+                    <strong>{tr("允许 AI 使用这台电脑", "Let AI use this computer")}</strong>
+                    <small>{tr("允许一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。可在设置里关闭。", "Stays on until you turn it off in Settings. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider.")}</small>
                   </span>
                 </button>
                 <div className="cc-divider" />
