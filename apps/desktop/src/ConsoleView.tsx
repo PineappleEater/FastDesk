@@ -52,7 +52,6 @@ import type {
   KeymapMode,
   MouseMode,
   PeerDevice,
-  PortForwardInfo,
   PreviewResponse,
   QualityPreset,
   RemoteDirListing,
@@ -78,6 +77,7 @@ import GlassSettings, { useGlassSettings } from "./components/GlassSettings";
 import HelpTip from "./components/HelpTip";
 import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
 import { JoinRequestDialog } from "./JoinRequestDialog";
+import { PortForwardPanel, activeCount, type ForwardView } from "./PortForwardPanel";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
 import {
@@ -922,10 +922,12 @@ export default function ConsoleView({
   const drawerRef = useRef<DrawerKind>(null);
 
   // Port forward drawer state
-  const [forwards, setForwards] = useState<PortForwardInfo[]>([]);
-  const [pfRemotePort, setPfRemotePort] = useState("8888");
-  const [pfLocalPort, setPfLocalPort] = useState("18888");
-  const [pfStarting, setPfStarting] = useState(false);
+  const [forwards, setForwards] = useState<ForwardView[]>([]);
+  useEffect(() => {
+    void loadPortForwards();
+    const unlisten = listen<ForwardView[]>("fastdesk-port-forwards", ({ payload }) => setForwards(payload));
+    return () => void unlisten.then(stop => stop());
+  }, []);
 
   // Zero-Knowledge Workspace & QR state
   const [wsConfig, setWsConfig] = useState<WorkspaceConfig>({
@@ -2548,41 +2550,11 @@ export default function ConsoleView({
   // ---- Port Forward Actions ----
   async function loadPortForwards() {
     try {
-      const list = await invoke<PortForwardInfo[]>("list_port_forwards");
+      const list = await invoke<ForwardView[]>("list_port_forwards");
       setForwards(list);
     } catch {
       // ignore
     }
-  }
-
-  async function handleStartForward(remoteP?: number, localP?: number) {
-    if (!currentDevice || pfStarting) return;
-    const rPort = remoteP ?? Number(pfRemotePort);
-    const lPort = localP ?? Number(pfLocalPort);
-    if (!rPort || !lPort) {
-      showToast(tr("请输入有效的端口号 (1-65535)", "Enter valid port numbers (1-65535)"));
-      return;
-    }
-    setPfStarting(true);
-    try {
-      await invoke("start_port_forward", {
-        ip: currentDevice.ip,
-        remotePort: rPort,
-        localPort: lPort,
-      });
-      showToast(tr(`已映射 127.0.0.1:${lPort} → 远端:${rPort}`, `Forwarded 127.0.0.1:${lPort} -> remote:${rPort}`));
-      loadPortForwards();
-    } catch (e) {
-      showToast(String(e));
-    } finally {
-      setPfStarting(false);
-    }
-  }
-
-  async function handleStopForward(localPort: number) {
-    await invoke("stop_port_forward", { localPort });
-    loadPortForwards();
-    showToast(tr(`已关闭本地端口 ${localPort}`, `Stopped local port ${localPort}`));
   }
 
   async function openTerminalShell(shell: "powershell" | "wsl2" | "ssh") {
@@ -2962,8 +2934,8 @@ export default function ConsoleView({
                       <Network size={13.5} />
                     </span>
                     <span className="fd-device-label">{tr("端口转发", "Port Forwarding")}</span>
-                    {forwards.length > 0 && (
-                      <span className="fd-rtt-chip">{forwards.length}</span>
+                    {activeCount(forwards) > 0 && (
+                      <span className="fd-rtt-chip">{activeCount(forwards)}</span>
                     )}
                   </button>
                   <button
@@ -4200,8 +4172,8 @@ export default function ConsoleView({
                       >
                         <span className="fd-quick-head">{tr("端口转发", "Port Forwarding")}</span>
                         <span className="fd-quick-sub">
-                          {forwards.length > 0
-                            ? tr(`已转发 ${forwards.length} 个端口`, `${forwards.length} active`)
+                          {activeCount(forwards, currentDevice) > 0
+                            ? tr(`已转发 ${activeCount(forwards, currentDevice)} 个端口`, `${activeCount(forwards, currentDevice)} active`)
                             : tr("未转发", "No active forwards")}
                         </span>
                       </button>
@@ -4591,6 +4563,8 @@ export default function ConsoleView({
                 ? "wide"
                 : renderedDrawer === "clipboard"
                 ? "clip-drawer"
+                : renderedDrawer === "ports"
+                ? "ports-drawer"
                 : ""
             }`}
             onClick={(e) => e.stopPropagation()}
@@ -6868,109 +6842,21 @@ export default function ConsoleView({
             {renderedDrawer === "ports" && currentDevice && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">
-                    {tr("端口转发", "Port Forwarding")} · {getDeviceDisplayName(currentDevice)}
-                  </span>
-                  <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
+                  <span className="fd-drawer-title">{tr("端口转发", "Port Forwarding")}</span>
+                  <button className="fd-btn-sm" aria-label={tr("关闭", "Close")} onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
                 </div>
-
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr) auto",
-                    gap: 6,
-                    alignItems: "center",
-                  }}
-                >
-                  <input
-                    className="fd-input fd-mono"
-                    value={pfRemotePort}
-                    onChange={(e) => setPfRemotePort(e.target.value)}
-                    placeholder={tr("远端端口", "Remote port")}
-                  />
-                  <input
-                    className="fd-input fd-mono"
-                    value={pfLocalPort}
-                    onChange={(e) => setPfLocalPort(e.target.value)}
-                    placeholder={tr("本机端口", "Local port")}
-                  />
-                  <button
-                    className="fd-btn-primary"
-                    disabled={pfStarting}
-                    onClick={() => handleStartForward()}
-                  >
-                    {pfStarting ? tr("建立中", "Starting") : tr("映射", "Forward")}
-                  </button>
-                </div>
-
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button
-                    className="fd-btn-sm"
-                    onClick={() => handleStartForward(8888, 18888)}
-                  >
-                    Jupyter (8888→18888)
-                  </button>
-                  <button
-                    className="fd-btn-sm"
-                    onClick={() => handleStartForward(6006, 16006)}
-                  >
-                    TensorBoard (6006)
-                  </button>
-                </div>
-
-                <div className="fd-list-col">
-                  {forwards.length === 0 ? (
-                    <span
-                      style={{
-                        fontSize: "var(--fs-sm)",
-                        color: "var(--text-3)",
-                        padding: "10px 4px",
-                      }}
-                    >
-                      {tr(
-                        "暂无转发。可以把远端端口转发到本机 127.0.0.1。",
-                        "No active tunnels. Map any remote port to 127.0.0.1."
-                      )}
-                    </span>
-                  ) : (
-                    forwards.map((f) => {
-                      const peerLabel =
-                        devices.find((d) => d.ip === f.host_ip)?.name || f.host_ip;
-                      return (
-                        <div key={f.id} className="fd-file-row">
-                          <span
-                            className="fd-num fd-file-name"
-                            style={{ fontSize: "var(--fs-sm)", minWidth: 0, flex: 1 }}
-                            title={`127.0.0.1:${f.local_port} → ${f.host_ip}:${f.remote_port}`}
-                          >
-                            :{f.local_port} → {peerLabel}:{f.remote_port}
-                          </span>
-                          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                            <button
-                              className="fd-btn-sm"
-                              onClick={() =>
-                                invoke("open_external_url", {
-                                  url: `http://127.0.0.1:${f.local_port}`,
-                                })
-                              }
-                            >
-                              <ExternalLink size={12} />
-                              {tr("打开", "Open")}
-                            </button>
-                            <button
-                              className="fd-btn-sm"
-                              onClick={() => handleStopForward(f.local_port)}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
+                <PortForwardPanel
+                  tr={tr}
+                  devices={devices.filter((d) => !d.is_self)}
+                  selected={currentDevice}
+                  views={forwards}
+                  nameOf={getDeviceDisplayName}
+                  onSelect={(d) => setSelectedId(d.id)}
+                  onViews={setForwards}
+                  toast={showToast}
+                />
               </>
             )}
 

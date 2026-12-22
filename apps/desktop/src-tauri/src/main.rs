@@ -11,6 +11,7 @@ mod mac_voice;
 mod routing;
 mod device_group_ui;
 mod notice;
+mod port_forward;
 mod sidecar_client;
 mod updater;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -593,15 +594,6 @@ fn emit_stream_health(
 }
 
 #[derive(Clone, Serialize)]
-struct PortForwardInfo {
-    id: String,
-    host_ip: String,
-    local_port: u16,
-    remote_port: u16,
-    active: bool,
-}
-
-#[derive(Clone, Serialize)]
 struct ConnectStepItem {
     idx: u8,
     label: String,
@@ -767,11 +759,6 @@ fn resolve_target_relay_for_peer(
     cfg.primary_relay_url()
 }
 
-struct PortForwardProc {
-    info: PortForwardInfo,
-    child: Child,
-}
-
 struct AppState {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     stream: Mutex<Option<NativeStreamHandle>>,
@@ -790,7 +777,7 @@ struct AppState {
     auto_lock_on_disconnect: Mutex<bool>,
     hide_local_cursor: Mutex<Option<bool>>,
     display_filter: Mutex<(i32, f32)>,
-    port_forwards: Mutex<HashMap<u16, PortForwardProc>>,
+    port_forwards: port_forward::Forwards,
     local_sidecar: Mutex<Option<Child>>,
     #[cfg(target_os = "macos")]
     local_mac_host: Mutex<Option<Arc<fastdesk_host_mac::MacHostHandle>>>,
@@ -820,12 +807,7 @@ impl AppState {
 
 impl Drop for AppState {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.port_forwards.lock() {
-            for (_, mut p) in map.drain() {
-                let _ = p.child.kill();
-                let _ = p.child.wait();
-            }
-        }
+        self.port_forwards.stop_all();
         if let Ok(mut sc) = self.local_sidecar.lock() {
             if let Some(mut child) = sc.take() {
                 let _ = child.kill();
@@ -11889,115 +11871,6 @@ async fn sync_local_clipboard_now(
 }
 
 #[tauri::command]
-fn list_port_forwards(state: State<'_, AppState>) -> Vec<PortForwardInfo> {
-    if let Ok(mut map) = state.port_forwards.lock() {
-        // Reap any SSH child processes that exited on their own
-        map.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
-        return map.values().map(|p| p.info.clone()).collect();
-    }
-    Vec::new()
-}
-
-#[tauri::command]
-async fn start_port_forward(
-    state: State<'_, AppState>,
-    ip: String,
-    local_port: u16,
-    remote_port: u16,
-) -> Result<PortForwardInfo, String> {
-    {
-        let mut map = state.port_forwards.lock().map_err(|e| e.to_string())?;
-        map.retain(|_, proc_entry| matches!(proc_entry.child.try_wait(), Ok(None)));
-        if map.contains_key(&local_port) {
-            return Err(format!("本地端口 {local_port} 已被占用"));
-        }
-    }
-    let target = resolve_ssh_target_async(&state, &ip).await?;
-    let spec = format!("{local_port}:127.0.0.1:{remote_port}");
-    let mut ssh_cmd = Command::new("ssh");
-    ssh_cmd
-        .args([
-            "-N",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            "ConnectTimeout=5",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=3",
-            "-L",
-            &spec,
-            "--",
-            &target,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        ssh_cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = ssh_cmd
-        .spawn()
-        .map_err(|e| format!("启动 SSH 隧道失败: {e}"))?;
-
-    tokio::time::sleep(Duration::from_millis(450)).await;
-    match child.try_wait() {
-        Ok(Some(status)) => {
-            let mut err_msg = String::new();
-            if let Some(mut se) = child.stderr.take() {
-                use std::io::Read;
-                let _ = se.read_to_string(&mut err_msg);
-            }
-            return Err(format!("端口转发退出 ({status}): {}", err_msg.trim()));
-        }
-        Ok(None) => {}
-        Err(e) => return Err(format!("检查隧道状态失败: {e}")),
-    }
-
-    let info = PortForwardInfo {
-        id: format!("{local_port}->{ip}:{remote_port}"),
-        host_ip: ip,
-        local_port,
-        remote_port,
-        active: true,
-    };
-
-    if let Ok(mut map) = state.port_forwards.lock() {
-        if map.contains_key(&local_port) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("本地端口 {local_port} 已被占用"));
-        }
-        map.insert(
-            local_port,
-            PortForwardProc {
-                info: info.clone(),
-                child,
-            },
-        );
-    }
-    Ok(info)
-}
-
-#[tauri::command]
-fn stop_port_forward(state: State<'_, AppState>, local_port: u16) -> Result<(), String> {
-    let mut map = state.port_forwards.lock().map_err(|e| e.to_string())?;
-    if let Some(mut proc_entry) = map.remove(&local_port) {
-        let _ = proc_entry.child.kill();
-        let _ = proc_entry.child.wait();
-    }
-    Ok(())
-}
-
-#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "无效的链接地址".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -12705,6 +12578,7 @@ async fn quit_app_completely(app: AppHandle) {
             let _ = child.wait();
         }
     }
+    state.port_forwards.stop_all();
     if let Some(old_rt) = state.p2p.lock().await.take() {
         old_rt.close_all_tunnels().await;
         old_rt.close_incoming_host_conns();
@@ -12762,7 +12636,7 @@ fn main() {
             auto_lock_on_disconnect: Mutex::new(false),
             hide_local_cursor: Mutex::new(None),
             display_filter: Mutex::new((0, 0.65)),
-            port_forwards: Mutex::new(HashMap::new()),
+            port_forwards: Default::default(),
             local_sidecar: Mutex::new(None),
             #[cfg(target_os = "macos")]
             local_mac_host: Mutex::new(None),
@@ -12942,6 +12816,7 @@ fn main() {
                 }
                 device_group_ui::watch(group_app).await;
             });
+            tauri::async_runtime::spawn(port_forward::watch(app.handle().clone()));
             // 5. Measure every route of every online peer once per second in the background
             spawn_route_latency_monitor(app.handle().clone());
             Ok(())
@@ -13053,9 +12928,14 @@ fn main() {
             copy_clipboard_history_item,
             clear_clipboard_history,
             sync_local_clipboard_now,
-            list_port_forwards,
-            start_port_forward,
-            stop_port_forward,
+            port_forward::list_port_forwards,
+            port_forward::save_port_forward,
+            port_forward::save_forward_access,
+            port_forward::delete_port_forward,
+            port_forward::start_port_forward,
+            port_forward::stop_port_forward,
+            port_forward::suggest_local_port,
+            port_forward::scan_remote_ports,
             open_external_url,
             get_stream_telemetry,
             local_os,

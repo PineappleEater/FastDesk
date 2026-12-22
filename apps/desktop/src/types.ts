@@ -351,14 +351,6 @@ export interface ClipHistoryItem {
   thumbnail_data_url?: string | null;
 }
 
-export interface PortForwardInfo {
-  id: string;
-  host_ip: string;
-  local_port: number;
-  remote_port: number;
-  active: boolean;
-}
-
 export interface NetworkStatus {
   relay_region: string;
   relay_label: string;
