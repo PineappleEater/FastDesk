@@ -5412,6 +5412,6 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-join .fd-join-error { color: var(--danger-strong); }
 .fd-join-device { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-md); }
 .fd-join-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fd-join-device code { font-size: var(--fs-xl); font-weight: var(--fw-strong); letter-spacing: 0.08em; }
+.fd-join-device code { font-size: var(--fs-xl); font-weight: var(--fw-strong); }
 .fd-join-actions { display: flex; align-items: center; gap: 8px; }
 .fd-join-actions span { flex: 1; }
