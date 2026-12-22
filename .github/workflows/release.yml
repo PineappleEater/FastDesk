@@ -48,7 +48,7 @@ jobs:
           echo "FASTDESK_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY:-FastDesk Release Signing}" >> "$GITHUB_ENV"
       - name: Build & verify static macOS DMG
         env:
-          FASTDESK_VERSION: ${{ github.ref_name }}
+          FASTDESK_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           VER="${FASTDESK_VERSION#v}"
           FASTDESK_VERSION="$VER" bash installers/macos/build_dmg.sh
