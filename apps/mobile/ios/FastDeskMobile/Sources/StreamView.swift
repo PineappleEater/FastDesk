@@ -1601,7 +1601,7 @@ struct StreamView: View {
         }
     }
 
-    var body: some View {
+    private var streamLayers: some View {
         ZStack {
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
             RemoteNativeKeyboardBridge(
@@ -1768,12 +1768,21 @@ struct StreamView: View {
         .allowsHitTesting(!showControlCenter)
         .accessibilityHidden(showControlCenter)
         .overlay { controlCenterOverlay }
-        // During rotation UIKit briefly reports the previous keyboard
-        // guide, even when the keyboard is closed.
-        .padding(.bottom, systemKeyboardActive ? dockedKeyboardInset : 0)
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            // Size video, controls and input to the current window. A regular
+            // iPad size class can stay unchanged across a 90-degree rotation.
+            let inset = systemKeyboardActive ? dockedKeyboardInset : 0
+            streamLayers
+                .frame(width: bounds.size.width, height: max(1, bounds.size.height - inset))
+        }
         .background {
-            DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
-                .allowsHitTesting(false)
+            if systemKeyboardActive {
+                DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
+                    .allowsHitTesting(false)
+            }
         }
         .background(Color(uiColor: .systemGray6).ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
