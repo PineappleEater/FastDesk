@@ -142,4 +142,7 @@
     <string name="mobile_fit_window">虚拟屏适应窗口</string>
     <string name="mobile_adaptive">自适应</string>
     <string name="mobile_fit_unchanged">远端保留了原分辨率</string>
+    <string name="mobile_all_displays">全部显示器</string>
+    <string name="mobile_tap_display">轻点切换</string>
+    <string name="mobile_close_overview">关闭</string>
 </resources>

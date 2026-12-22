@@ -234,7 +234,7 @@ struct FrameQueueState {
     closed: bool,
 }
 
-struct VideoParserState {
+pub(crate) struct VideoParserState {
     video_format: i32,
     is_hevc: bool,
     width: u32,
@@ -663,7 +663,14 @@ pub fn annexb_to_avcc_or_hvcc(
 
 /// Processes a contiguous Annex-B decode unit into optional config frame + access unit frame.
 /// Returns `Ok((optional_config_frame, optional_slice_frame))` or `Err(())` to signal `DR_NEED_IDR`.
-fn process_decode_unit_inner(
+impl VideoParserState {
+    // An auxiliary stream must never reuse the primary decoder's codec state.
+    pub(crate) fn for_monitor(width: u32, height: u32, is_hevc: bool) -> Self {
+        Self { width, height, is_hevc, ..Self::default() }
+    }
+}
+
+pub(crate) fn process_decode_unit_inner(
     parser: &mut VideoParserState,
     data: &[u8],
     is_idr: bool,

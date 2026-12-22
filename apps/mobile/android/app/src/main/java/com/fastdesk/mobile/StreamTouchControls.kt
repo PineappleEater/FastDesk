@@ -19,7 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -46,14 +47,13 @@ internal fun StreamTouchControls(
         if (pad.visible) {
             val dock = if (wide) Modifier.width(pad.right.dp).fillMaxHeight()
                 else Modifier.fillMaxWidth().height(pad.bottom.dp)
-            val gap = if (!wide) 0.dp else minOf(if (topBar) 124.dp else 60.dp,
-                (maxHeight - 64.dp).coerceAtLeast(0.dp))
+            val gap = if (!wide) 0.dp else minOf(68.dp, (maxHeight - 64.dp).coerceAtLeast(0.dp) / 2)
             Row(dock.align(AbsoluteAlignment.BottomRight)
                 .padding(horizontal = if (wide) 10.dp else 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // The underlying input view owns the pad, apart from the scroll strip.
                 Box(Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(12.dp), overVideo = true))
-                Box(Modifier.width(48.dp).fillMaxHeight().padding(top = gap)
+                Box(Modifier.width(48.dp).fillMaxHeight().padding(vertical = gap)
                     .glass(CircleShape, overVideo = true)
                     .pointerInteropFilter { strip(it) }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = Color.White)
@@ -61,13 +61,9 @@ internal fun StreamTouchControls(
             }
         }
         val rotateButton: @Composable () -> Unit = {
-            FilledTonalButton(onClick = rotate, modifier = Modifier.size(48.dp),
-                contentPadding = PaddingValues(0.dp), shape = CircleShape) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(if (wide) Icons.Outlined.RotateLeft else Icons.Outlined.RotateRight,
-                        null, modifier = Modifier.size(18.dp))
-                    Text(rotateText, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
-                }
+            FilledTonalIconButton(onClick = rotate, modifier = Modifier.size(48.dp)) {
+                Icon(if (wide) Icons.Outlined.RotateLeft else Icons.Outlined.RotateRight,
+                    rotateText, modifier = Modifier.size(21.dp))
             }
         }
         val fitButton: @Composable () -> Unit = {
@@ -84,31 +80,58 @@ internal fun StreamTouchControls(
             }
         }
         if (wide) {
-            Box(Modifier.align(AbsoluteAlignment.CenterLeft).width(64.dp)
-                .padding(top = if (topBar) 56.dp else 0.dp), contentAlignment = Alignment.Center) {
+            val density = LocalDensity.current
+            val view = LocalView.current
+            val leftCutouts = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                view.rootWindowInsets?.displayCutout?.boundingRects.orEmpty().filter {
+                    it.left < with(density) { 64.dp.roundToPx() }
+                }
+            } else emptyList()
+            val height = with(density) { maxHeight.roundToPx() }
+            val reserved = with(density) { 124.dp.roundToPx() }
+            val clearEnds = leftCutouts.none { it.top < reserved || it.bottom > height - reserved }
+            val margin = with(density) { (leftCutouts.maxOfOrNull { it.right } ?: 0).toDp() }
+            val group: @Composable (Boolean, Boolean) -> Unit = { top, bottom ->
                 Column(Modifier.width(52.dp).glass(RoundedCornerShape(26.dp), overVideo = true)
                     .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
-                        IconButton(onClick = rotate) {
-                            Icon(Icons.Outlined.RotateLeft, rotateText, Modifier.size(21.dp))
+                        if (top) {
+                            IconButton(onClick = rotate) {
+                                Icon(Icons.Outlined.RotateLeft, rotateText, Modifier.size(21.dp))
+                            }
+                            IconButton(onClick = fit) {
+                                Icon(if (zoomed) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn, fitText,
+                                    Modifier.size(21.dp))
+                            }
                         }
-                        IconButton(onClick = fit) {
-                            Icon(if (zoomed) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn, fitText,
-                                Modifier.size(21.dp))
-                        }
-                        IconButton(onClick = keyboard) {
-                            Icon(Icons.Outlined.Keyboard, keyboardText, Modifier.size(21.dp))
-                        }
-                        if (mode != TouchControlMode.DIRECT_TOUCH) {
-                            IconToggleButton(checked = holding, onCheckedChange = { hold() }) {
-                                Icon(if (holding) Icons.Outlined.PanTool else Icons.Outlined.TouchApp,
-                                    holdText, Modifier.size(21.dp),
-                                    tint = if (holding) MaterialTheme.colorScheme.primaryContainer else Color.White)
+                        if (bottom) {
+                            IconButton(onClick = keyboard) {
+                                Icon(Icons.Outlined.Keyboard, keyboardText, Modifier.size(21.dp))
+                            }
+                            if (mode != TouchControlMode.DIRECT_TOUCH) {
+                                IconToggleButton(checked = holding, onCheckedChange = { hold() }) {
+                                    Icon(if (holding) Icons.Outlined.PanTool else Icons.Outlined.TouchApp,
+                                        holdText, Modifier.size(21.dp),
+                                        tint = if (holding) MaterialTheme.colorScheme.primaryContainer else Color.White)
+                                }
                             }
                         }
                     }
                 }
+            }
+            if (maxHeight >= 344.dp) {
+                Column(Modifier.align(AbsoluteAlignment.CenterLeft).fillMaxHeight()
+                    .absolutePadding(left = if (clearEnds) 0.dp else margin, top = 20.dp, bottom = 20.dp)
+                    .width(64.dp), verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    group(true, false)
+                    group(false, true)
+                }
+            } else {
+                Box(Modifier.align(AbsoluteAlignment.CenterLeft).absolutePadding(left = margin)
+                    .width(64.dp).padding(top = if (topBar) 56.dp else 0.dp),
+                    contentAlignment = Alignment.Center) { group(true, true) }
             }
         } else if (pad.visible) {
             Row(Modifier.align(Alignment.BottomStart).fillMaxWidth()

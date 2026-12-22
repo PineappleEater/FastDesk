@@ -2139,7 +2139,10 @@ pub struct CoreConnectError {
     pub fallback_recommended: bool,
 }
 
+pub(crate) mod overview;
+
 struct ActiveCoreHandle {
+    overview: overview::MonitorFeeds,
     session_gen: u64,
     endpoint: Endpoint,
     session: Arc<CoreClientSession>,
@@ -2153,6 +2156,7 @@ struct ActiveCoreHandle {
 impl ActiveCoreHandle {
     fn abort_pumps(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.overview.stop_all();
         self.session
             .clipboard_acks
             .lock()
@@ -2292,6 +2296,7 @@ async fn establish_core_session(
         },
     )?;
 
+    let addr_for_overview = addr.clone();
     let conn = match tokio::time::timeout(
         Duration::from_secs(10),
         endpoint.connect(addr, CORE_ALPN),
@@ -2403,6 +2408,7 @@ async fn establish_core_session(
     let (input_tx, mut input_rx) = mpsc::channel::<Vec<CoreInputEvent>>(256);
 
     let handle = Arc::new(ActiveCoreHandle {
+        overview: overview::MonitorFeeds::new(*keys.auth_key(), client_os, addr_for_overview),
         session_gen: my_gen,
         endpoint: endpoint.clone(),
         session: Arc::clone(&session_arc),

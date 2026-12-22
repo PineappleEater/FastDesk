@@ -67,6 +67,7 @@ struct TrackpadControls: View {
     let landscape: Bool
     let typing: Bool
     let topBar: Bool
+    let edges: EdgeInsets
     let toggleOrientation: () -> Void
     let toggleKeyboard: () -> Void
     let toggleFit: () -> Void
@@ -93,13 +94,27 @@ struct TrackpadControls: View {
                 if landscape {
                     let reservedTop: CGFloat = topBar ? 58 : 0
                     let space = max(1, proxy.size.height - reservedTop)
-                    ViewThatFits(in: .vertical) {
-                        railButtons.fixedSize(horizontal: false, vertical: true)
-                        ScrollView(.vertical, showsIndicators: false) { railButtons }
+                    // Keep the middle of the physical edge clear for the sensor housing.
+                    if !typing && proxy.size.height >= 352 && UIDevice.current.userInterfaceIdiom == .phone {
+                        VStack(spacing: 0) {
+                            railButtons(top: true, bottom: false)
+                                .remoteSurface(Capsule())
+                            Spacer(minLength: 0)
+                            railButtons(top: false, bottom: true)
+                                .remoteSurface(Capsule())
+                        }
+                        .padding(.vertical, 20)
+                        .frame(width: TrackpadLayout.rail, height: proxy.size.height)
+                    } else {
+                        ViewThatFits(in: .vertical) {
+                            railButtons().fixedSize(horizontal: false, vertical: true)
+                            ScrollView(.vertical, showsIndicators: false) { railButtons() }
+                        }
+                        .frame(width: 48)
+                        .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .frame(width: TrackpadLayout.rail, height: space)
+                        .padding(.leading, edges.leading)
                     }
-                    .frame(width: 48)
-                    .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .frame(width: TrackpadLayout.rail, height: space)
                 } else if pad.visible {
                     HStack(spacing: 8) {
                         rotateButton
@@ -111,13 +126,13 @@ struct TrackpadControls: View {
                     }
                     .padding(.leading, 18)
                     .padding(.trailing, 122)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, max(12, edges.bottom))
                 } else {
-                    rotateButton.padding(.leading, 12).padding(.bottom, 8)
+                    rotateButton.padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
                     if mode == .fullTrackpad {
                         holdButton(compact: false)
                             .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, max(8, edges.bottom))
                     }
                 }
             }
@@ -125,17 +140,21 @@ struct TrackpadControls: View {
         }
     }
 
-    private var railButtons: some View {
+    private func railButtons(top: Bool = true, bottom: Bool = true) -> some View {
         VStack(spacing: 0) {
-            railIcon("rotate.left", mobileActionLabel("切换竖屏", "Switch to portrait"), toggleOrientation)
-                .accessibilityIdentifier("stream.rotate")
-            railIcon(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                     zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop") : mobileActionLabel("填满画面", "Fill video area"), toggleFit)
-            railIcon("keyboard", mobileActionLabel("键盘", "Keyboard"), toggleKeyboard)
-            if mode != .directTouch {
-                railIcon(holding ? "hand.raised.fill" : "hand.tap",
-                         holding ? mobileActionLabel("松开左键", "Release") : mobileActionLabel("按住左键", "Hold left"),
-                         changeHold, selected: holding)
+            if top {
+                railIcon("rotate.left", mobileActionLabel("切换竖屏", "Switch to portrait"), toggleOrientation)
+                    .accessibilityIdentifier("stream.rotate")
+                railIcon(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                         zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop") : mobileActionLabel("填满画面", "Fill video area"), toggleFit)
+            }
+            if bottom {
+                railIcon("keyboard", mobileActionLabel("键盘", "Keyboard"), toggleKeyboard)
+                if mode != .directTouch {
+                    railIcon(holding ? "hand.raised.fill" : "hand.tap",
+                             holding ? mobileActionLabel("松开左键", "Release") : mobileActionLabel("按住左键", "Hold left"),
+                             changeHold, selected: holding)
+                }
             }
         }
         .padding(.vertical, 4)
@@ -165,13 +184,8 @@ struct TrackpadControls: View {
 
     private var rotateButton: some View {
         Button(action: toggleOrientation) {
-            VStack(spacing: 1) {
-                Image(systemName: landscape ? "rotate.left" : "rotate.right")
-                    .font(.system(size: 16, weight: .medium))
-                Text(landscape ? mobileActionLabel("竖屏", "Portrait") : mobileActionLabel("横屏", "Rotate"))
-                    .font(.caption2.weight(.medium))
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }
+            Image(systemName: landscape ? "rotate.left" : "rotate.right")
+                .font(.system(size: 18, weight: .medium))
             .frame(width: 44, height: 44)
             .contentShape(Circle())
             .remoteSurface(Circle(), interactive: true)
@@ -227,7 +241,7 @@ struct TrackpadControls: View {
                 .onChange(of: scrolling) { if !$0 { previous = 0 } }
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.top, landscape ? min(topBar ? 116 : 56, max(0, height - 64)) : 0)
+                .padding(.vertical, landscape ? min(68, max(0, height - 64) / 2) : 0)
         }
         .padding(.leading, landscape ? 8 : 12)
         .padding(.trailing, landscape ? 8 : 12)

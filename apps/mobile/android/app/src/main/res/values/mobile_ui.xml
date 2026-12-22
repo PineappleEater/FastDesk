@@ -142,4 +142,7 @@
     <string name="mobile_fit_window">Fit virtual display to window</string>
     <string name="mobile_adaptive">Adaptive</string>
     <string name="mobile_fit_unchanged">The host kept its current resolution</string>
+    <string name="mobile_all_displays">All displays</string>
+    <string name="mobile_tap_display">Tap to switch</string>
+    <string name="mobile_close_overview">Close</string>
 </resources>

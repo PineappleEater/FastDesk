@@ -1215,6 +1215,27 @@ pub extern "C" fn fastdesk_mobile_core_set_display(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_monitor_open(generation: u64, id: *const c_char) -> u64 {
+    let Ok(id) = c_str_to_string(id) else { return 0 };
+    crate::core_client::overview::open(generation, &id, crate::stream_engine::WIRE_HVCC_AVCC)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_monitor_next(token: u64) -> FdByteBuffer {
+    frame_to_byte_buffer(crate::core_client::overview::poll(token))
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_monitor_refresh(token: u64) {
+    crate::core_client::overview::refresh(token)
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_monitor_close(token: u64) {
+    crate::core_client::overview::close(token)
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_resize_virtual_display(
     session_gen: u64,
     width: u32,

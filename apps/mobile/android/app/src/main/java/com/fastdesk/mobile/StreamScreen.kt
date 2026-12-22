@@ -148,6 +148,7 @@ class MoonlightInputDispatcher {
         private set
 
     fun invalidate() {
+        leftHeld = false
         enabled = false
         val nextGen = generation + 1L
         generation = nextGen
@@ -176,6 +177,8 @@ class MoonlightInputDispatcher {
 
     // The host protocol does not send a caret. Follow the same events we
     // send to it, using normalized desktop coordinates across orientation changes.
+    var leftHeld = false
+        private set
     var pictureWidth = 1
     var pictureHeight = 1
     var pointerX = 0.5f
@@ -185,6 +188,7 @@ class MoonlightInputDispatcher {
         if (events.isEmpty() || !enabled) return
         for (event in events) {
             when (event.kind) {
+                "mouse_button" -> if (event.button == 1) leftHeld = event.action == 7
                 "mouse_move_abs" -> if (event.ref_w > 0 && event.ref_h > 0) {
                     pointerX = (event.x.toFloat() / event.ref_w).coerceIn(0f, 1f)
                     pointerY = (event.y.toFloat() / event.ref_h).coerceIn(0f, 1f)
@@ -209,6 +213,7 @@ class MoonlightInputDispatcher {
      * [invalidate] is called immediately afterwards on the UI thread before stream teardown.
      */
     fun sendReleaseEvents(events: List<MoonlightInputEventDto>) {
+        if (events.any { it.kind == "mouse_button" && it.button == 1 && it.action == 8 }) leftHeld = false
         if (events.isEmpty() || !enabled) return
         val payload = NativeCore.json.encodeToString(
             ListSerializer(MoonlightInputEventDto.serializer()),
@@ -368,6 +373,8 @@ fun StreamScreen(
     var reconnectAttempt by remember { mutableIntStateOf(0) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
+    var overview by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
+    var primaryTexture by remember { mutableStateOf<TextureView?>(null) }
     var openDisplays by remember { mutableStateOf(false) }
     var switchingDisplay by remember { mutableStateOf(false) }
     val panelPosition = remember { mutableStateOf(Offset(.5f, .5f)) }
@@ -377,7 +384,7 @@ fun StreamScreen(
     var showQuickUnlock by remember { mutableStateOf(false) }
     var quickUnlocking by remember { mutableStateOf(false) }
     var showAddMacroDialog by remember { mutableStateOf(false) }
-    val showInputModal = showTerminal || showControlCenter || showFiles || showClipboard ||
+    val showInputModal = overview != null || showTerminal || showControlCenter || showFiles || showClipboard ||
         showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var toastMsg by remember { mutableStateOf<String?>(null) }
@@ -560,6 +567,7 @@ fun StreamScreen(
                 Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
+                    overview = null
                     trace.backdrop = null
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
@@ -1319,7 +1327,15 @@ fun StreamScreen(
     })
 
     // Keep the video, native touch overlay and external pointer in one coordinate space.
-    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    // Let the picture extend below the gesture indicator. Keep three-button
+    // navigation, portrait camera and status bar outside the touch coordinates.
+    val nav = WindowInsets.navigationBars
+    val bottom = nav.getBottom(density)
+    val navSpace = if (bottom > with(density) { 32.dp.roundToPx() }) bottom else 0
+    val safeInsets = WindowInsets.statusBars.only(WindowInsetsSides.Top)
+        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
+        .union(nav.only(WindowInsetsSides.Horizontal))
+        .union(WindowInsets(bottom = navSpace))
     val safeIme = WindowInsets.ime.exclude(safeInsets).getBottom(density)
     val keyboardVisible = systemKeyboardActive && !showTerminal
     // Landscape IMEs can leave less than 100 dp above the keys. Use the
@@ -1681,6 +1697,7 @@ fun StreamScreen(
             factory = { ctx ->
                 TextureView(ctx).apply {
                     isOpaque = true
+                    primaryTexture = this
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         private var activeSurface: Surface? = null
 
@@ -2034,34 +2051,14 @@ fun StreamScreen(
                                     maxPointersInGesture = event.pointerCount
                                 }
                                 if (event.pointerCount == 3 && maxPointersInGesture == 3) {
-                                    threeFingerCandidate = true
+                                    threeFingerCandidate = !inputDispatcher.leftHeld
                                     for (i in 0 until event.pointerCount) {
                                         threeFingerDownPos[event.getPointerId(i)] = event.getX(i) to event.getY(i)
                                     }
-                                    // Cancel partial 1/2-finger state in Rust touch translator so no stray click fires
-                                    val cancelPts = (0 until event.pointerCount).map { i ->
-                                        TouchPointDto(
-                                            id = event.getPointerId(i),
-                                            x = event.getX(i),
-                                            y = event.getY(i),
-                                            phase = "Cancelled"
-                                        )
-                                    }
-                                    val releases = NativeCore.touchProcessJson(
-                                        touchHandle,
-                                        NativeCore.json.encodeToString(
-                                            ListSerializer(TouchPointDto.serializer()),
-                                            cancelPts
-                                        ),
-                                        event.eventTime
-                                    )
-                                    inputDispatcher.sendEvents(runCatching {
-                                        NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(releases)
-                                    }.getOrDefault(emptyList()))
-                                    return@setOnTouchListener true
+                                    // Preserve all three contacts. Rust freezes the drag
+                                    // owner and transforms the viewport with the other two.
                                 } else if (event.pointerCount > 3) {
                                     threeFingerCandidate = false
-                                    return@setOnTouchListener true
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
@@ -2079,12 +2076,6 @@ fun StreamScreen(
                                             }
                                         }
                                     }
-                                    return@setOnTouchListener true
-                                }
-                            }
-                            MotionEvent.ACTION_POINTER_UP -> {
-                                if (maxPointersInGesture >= 3) {
-                                    return@setOnTouchListener true
                                 }
                             }
                             MotionEvent.ACTION_UP -> {
@@ -2098,7 +2089,6 @@ fun StreamScreen(
                                     threeFingerCandidate = false
                                     threeFingerMoved = false
                                     threeFingerDownPos.clear()
-                                    return@setOnTouchListener true
                                 }
                             }
                             MotionEvent.ACTION_CANCEL -> {
@@ -2573,17 +2563,33 @@ fun StreamScreen(
             val edgeMarginPx = with(density) { edgeMarginDp.toPx() }
             val minX = edgeMarginPx
             val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
-            val minY = with(density) { 12.dp.toPx() }
+            val minY = with(density) { (if (landscape) 20.dp else 12.dp).toPx() }
             val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
             val onPad = pad.visible && !movedShortcut
             val snappedX = if (onPad && !landscape) (maxX - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
                 else minX + (maxX - minX) * ballXFraction
             val snappedY = when {
-                onPad && landscape -> with(density) { (if (options.showTopHud) 70.dp else 10.dp).toPx() }.coerceIn(minY, maxY)
+                landscape && !movedShortcut -> maxY
                 onPad -> maxY
                 else -> minY + (maxY - minY) * ballYFraction
             }
 
+            if (pictureReady && !showQuickMenu && overview == null) {
+                val y = if (options.showTopHud && !landscape) with(density) { 68.dp.toPx() } else minY
+                val nearOrb = kotlin.math.abs(snappedY - y) < ballSizePx && maxX - snappedX < ballSizePx
+                val x = maxX - if (nearOrb) with(density) { 60.dp.toPx() } else 0f
+                Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
+                    DisplayShortcut(stringResource(R.string.mobile_screen), isCoreEngine, switchingDisplay,
+                        canPreview = liveLinkMode != "guest",
+                        onOverview = { releaseTouches(); overview = it },
+                        onSelect = { display ->
+                            scope.launch {
+                                if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+                            }
+                        },
+                        onSettings = { openDisplays = true; showControlCenter = true })
+                }
+            }
             val latestSnappedX by rememberUpdatedState(snappedX)
             val latestSnappedY by rememberUpdatedState(snappedY)
             val latestMinX by rememberUpdatedState(minX)
@@ -2629,11 +2635,10 @@ fun StreamScreen(
                     TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom
                     TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full
                 })
-                val screenLabel = stringResource(R.string.mobile_screen)
                 val moreLabel = stringResource(R.string.mobile_shortcuts_more)
                 StreamQuickBar(
                     lens = lens,
-                    labelWidths = quickBarLabelWidths(keyboardLabel, screenLabel, modeLabel, moreLabel),
+                    labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
                     ballTop = snappedY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
                     ballLeft = snappedX.roundToInt(),
@@ -2644,18 +2649,6 @@ fun StreamScreen(
                         label = keyboardLabel,
                         onClick = { latestToggleSystemKeyboard() }
                     )
-                    DisplayShortcut(screenLabel, isCoreEngine && pictureReady, switchingDisplay,
-                        onSelect = { display ->
-                            showQuickMenu = false
-                            scope.launch {
-                                if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
-                            }
-                        },
-                        onSettings = {
-                            showQuickMenu = false
-                            openDisplays = true
-                            showControlCenter = true
-                        })
                     var modeOpen by remember { mutableStateOf(false) }
                     Box {
                         QuickBarActionItem(
@@ -2843,6 +2836,19 @@ fun StreamScreen(
                         .clip(CircleShape)
                         .background(linkDotColor)
                 )
+            }
+        }
+
+        LaunchedEffect(streamGeneration, pictureReady, streamStatus?.activeDisplayId) {
+            overview = null
+        }
+        overview?.let { snapshot ->
+            BackHandler { overview = null }
+            DisplayOverview(snapshot, streamGeneration, primaryTexture, dismiss = { overview = null }) { display ->
+                overview = null
+                if (display.id != snapshot.active_display_id) scope.launch {
+                    if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+                }
             }
         }
 

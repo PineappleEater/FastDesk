@@ -951,6 +951,38 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_monitorOpen(
+    mut env: JNIEnv, _cls: JClass, generation: jlong, id: JString,
+) -> jlong {
+    let id = get_str(&mut env, &id);
+    crate::core_client::overview::open(generation as u64, &id, crate::stream_engine::WIRE_ANNEX_B) as jlong
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_monitorNext(
+    env: JNIEnv, _cls: JClass, token: jlong,
+) -> jni::sys::jbyteArray {
+    crate::core_client::overview::poll(token as u64)
+        .and_then(|frame| env.byte_array_from_slice(&frame.to_wire_bytes()).ok())
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_monitorRefresh(
+    _env: JNIEnv, _cls: JClass, token: jlong,
+) {
+    crate::core_client::overview::refresh(token as u64);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_monitorClose(
+    _env: JNIEnv, _cls: JClass, token: jlong,
+) {
+    crate::core_client::overview::close(token as u64);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_resizeVirtualDisplay(
     mut env: JNIEnv,
     _cls: JClass,

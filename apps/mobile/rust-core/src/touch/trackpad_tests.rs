@@ -509,3 +509,48 @@ fn side_pad_scroll_and_handoff_use_the_right_strip_not_the_video_edge() {
         assert_eq!(pad.needs_release_tick(), edge);
     }
 }
+
+#[test]
+fn two_helpers_pan_and_zoom_during_selection_then_original_finger_resumes() {
+    for mode in [DirectTouch, TrackpadRelative, FullTrackpad] {
+        let mut pad = TouchInputTranslator::new(mode, 600., 400., 1200, 800);
+        if mode != DirectTouch {
+            pad.process_touches(&[contact(7, 200., 220., Began)], 0);
+            pad.process_touches(&[contact(7, 200., 220., Ended)], 30);
+        }
+        pad.process_touches(&[contact(9, 200., 220., Began)], 100);
+        let started = pad.process_touches(&[contact(9, 240., 220., Moved)], 650);
+        assert!(started.contains(&MouseButton { action: 7, button: 1 }));
+        for (id, x) in [(2, 200.), (5, 400.)] {
+            assert!(pad.process_touches(&[contact(id, x, 200., Began)], 700).is_empty());
+        }
+        let change = pad.process_touches(&[
+            contact(9, 230., 210., Moved), contact(2, 100., 200., Moved),
+            contact(5, 500., 200., Moved)
+        ], 730);
+        assert!(matches!(change.as_slice(), [ViewportChanged { zoom, .. }] if *zoom == 2.));
+        let change = pad.process_touches(&[contact(2, 110., 230., Moved), contact(5, 510., 230., Moved)], 760);
+        assert!(matches!(change.as_slice(), [ViewportChanged { pan_x, pan_y, .. }] if *pan_x == 10. && *pan_y == 30.));
+        assert!(pad.process_touches(&[contact(5, 510., 230., Ended), contact(2, 110., 230., Ended)], 800).is_empty());
+        let resume = pad.process_touches(&[contact(9, 260., 210., Moved)], 820);
+        if mode == DirectTouch {
+            assert!(matches!(resume.as_slice(), [MouseMoveAbs { x: 510, y: 440, .. }]));
+        } else {
+            assert!(matches!(resume.as_slice(), [MouseMoveRel { dx: 1.., .. }]));
+        }
+        let end = pad.process_touches(&[contact(9, 260., 210., Ended)], 840);
+        assert_eq!(end.last(), Some(&MouseButton { action: 8, button: 1 }));
+        assert!(pad.tick_long_press(2000).is_empty());
+    }
+}
+
+#[test]
+fn losing_drag_owner_releases_once_and_suppresses_the_remaining_pair() {
+    for phase in [Ended, Cancelled] {
+        let mut pad = drag_to_edge();
+        pad.process_touches(&[contact(2, 100., 280., Began), contact(3, 160., 280., Began)], 510);
+        let stop = pad.process_touches(&[contact(1, 384., 400., phase)], 550);
+        assert_eq!(stop, [MouseButton { action: 8, button: 1 }]);
+        assert!(pad.process_touches(&[contact(2, 100., 280., Ended), contact(3, 160., 280., Ended)], 570).is_empty());
+    }
+}

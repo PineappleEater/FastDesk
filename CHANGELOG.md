@@ -9,7 +9,9 @@ All notable changes to FastDesk are documented in this file.
 - On phones and tablets, the keyboard zooms in around the last pointer position and restores the previous view on dismissal. Use Fit virtual display to window to match the available desktop area as you rotate.
 - Mobile input takes priority over bulk transfers. The mobile player avoids replaying obsolete frames after a decoder backlog.
 
-- Mobile clients fade from the device list to the connection timeline and into the desktop. The landscape toolbar groups the icons together. Open Displays from the floating shortcut to switch monitors in a Core session.
+- Mobile clients fade from the device list to the connection timeline and into the desktop. In landscape, the toolbar splits around the camera and video reaches the bottom edge.
+- Tap Displays at the edge of a Core session to switch screens. All displays puts enabled screens in the host's arrangement. Pinch or pan with two fingers, then tap a screen to control it.
+- Keep one finger down while dragging a selection and use two more fingers to zoom or move the view without releasing the remote mouse.
 - Drag on the second tap to select text in full-screen trackpad mode. When zoomed in, pan any edge of the desktop to the middle of the screen.
 
 - Rotate the remote view with an on-screen button. In landscape, actions sit on the left and the separate trackpad and scroll strip sit on the right. In portrait, the trackpad stays below the desktop.
