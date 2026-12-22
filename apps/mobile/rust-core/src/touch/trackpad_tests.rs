@@ -457,3 +457,34 @@ fn bottom_pad_uses_the_phone_edge_for_drag_handoff() {
         assert_eq!(pad.needs_release_tick(), edge);
     }
 }
+
+#[test]
+fn side_pad_scroll_and_handoff_use_the_right_strip_not_the_video_edge() {
+    for (end_x, edge) in [(620., true), (746., false), (859., true)] {
+        let mut pad = TouchInputTranslator::new(TrackpadRelative, 620., 400., 1920, 1080);
+        pad.input_width = 860.;
+        pad.input_height = 400.;
+        pad.apply_pinch_pan(2., 0., 0.);
+        let pair = |y, phase| [contact(1, 690., y, phase), contact(2, 780., y, phase)];
+        pad.process_touches(&pair(130., Began), 0);
+        assert!(matches!(
+            pad.process_touches(&pair(150., Moved), 40).as_slice(),
+            [HighResScroll { delta_v: 1.., .. }]
+        ));
+        assert!(pad.process_touches(&pair(150., Ended), 80).is_empty());
+        assert_eq!((pad.zoom, pad.pan_x, pad.pan_y), (2., 0., 0.));
+        for (ms, phase) in [(200, Began), (240, Ended), (310, Began)] {
+            pad.process_touches(&[contact(3, 700., 210., phase)], ms);
+        }
+        assert!(matches!(
+            pad.tick_long_press(850).as_slice(),
+            [MouseButton {
+                action: 7,
+                button: 1
+            }]
+        ));
+        pad.process_touches(&[contact(3, end_x, 210., Moved)], 900);
+        pad.process_touches(&[contact(3, end_x, 210., Ended)], 920);
+        assert_eq!(pad.needs_release_tick(), edge);
+    }
+}

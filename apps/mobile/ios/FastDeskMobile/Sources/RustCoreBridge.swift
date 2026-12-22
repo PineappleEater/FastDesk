@@ -1027,10 +1027,11 @@ final class TouchTranslatorWrapper {
     }
 
     func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat, secondTap: Bool,
-                          displayScale: CGFloat, inputHeight: CGFloat) {
+                          displayScale: CGFloat, inputSize: CGSize) {
         guard let handle else { return }
+        fastdesk_mobile_touch_set_input_size(handle, Float(inputSize.width), Float(inputSize.height))
         fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel),
-                                           secondTap, Float(displayScale), Float(inputHeight))
+                                           secondTap, Float(displayScale), Float(inputSize.height))
     }
 
     var needsReleaseTick: Bool {

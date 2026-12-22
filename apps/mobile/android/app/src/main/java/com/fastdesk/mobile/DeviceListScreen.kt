@@ -696,11 +696,6 @@ fun DeviceListScreen(
                                 { openPeer(peer, PeerTarget.CLIPBOARD) }, { unlockTargetPeer = peer })
                         }
                         HorizontalDivider()
-                        if (!singleWide || !layout.short) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(stringResource(R.string.quick_settings), Modifier.padding(start = 4.dp),
-                                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        }
                         HomePreferences()
                     }
                 }
@@ -1077,7 +1072,7 @@ private fun PeerCard(
                 Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
                     null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+                    Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1092,8 +1087,11 @@ private fun PeerCard(
                                 else -> R.string.mobile_device_online
                             }), style = MaterialTheme.typography.bodySmall)
                         }
-                        if (peer.online) Text(mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (peer.online) {
+                            Spacer(Modifier.weight(1f))
+                            Text(mobileRouteLabel(peer.link_mode, peer.rtt_ms),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }

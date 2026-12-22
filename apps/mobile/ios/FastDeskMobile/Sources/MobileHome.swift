@@ -58,53 +58,77 @@ struct HomePreferences: View {
     var compact = false
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var currentPreset: StreamPreset { StreamPreset(rawValue: quality) ?? .balanced }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 12) {
-            Divider().padding(.bottom, 2)
-            if !compact {
-                Text(mobileActionLabel("常用设置", "Quick settings")).font(.headline).padding(.leading, 4)
-            }
-            VStack(spacing: 0) {
-                Menu {
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+            Divider()
+            if typeSize.isAccessibilitySize || typeSize >= .xxLarge {
+                Picker(mobileActionLabel("操作方式", "Input mode"), selection: $touch) {
+                    ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(minHeight: 44)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(mobileActionLabel("操作方式", "Input mode"))
+                        .font(.subheadline.weight(.semibold))
                     Picker(mobileActionLabel("操作方式", "Input mode"), selection: $touch) {
-                        ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in Text(mode.title).tag(mode.rawValue) }
+                        ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                            Text(mobileActionLabel(mode.title, mode.shortTitle))
+                                .accessibilityLabel(mode.title).tag(mode.rawValue)
+                        }
                     }
-                } label: {
-                    preference("hand.point.up.left", mobileActionLabel("操作方式", "Input mode"),
-                               (TouchControlMode(rawValue: touch) ?? .directTouch).title)
-                }
-                Divider()
-                Menu {
-                    Picker(mobileActionLabel("画质预设", "Video quality"), selection: $quality) {
-                        ForEach(StreamPreset.allCases) { preset in Text(preset.title).tag(preset.rawValue) }
-                    }
-                } label: {
-                    preference("slider.horizontal.3", mobileActionLabel("画质预设", "Video quality"),
-                               (StreamPreset(rawValue: quality) ?? .balanced).title)
+                    .pickerStyle(.segmented)
+                    .frame(minHeight: 44)
                 }
             }
-            .padding(.horizontal, 4)
+            Menu {
+                Picker(mobileActionLabel("画质预设", "Video quality"), selection: $quality) {
+                    ForEach(StreamPreset.allCases) { preset in
+                        Text(preset.title).tag(preset.rawValue)
+                    }
+                }
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        qualityLabel.fixedSize()
+                        Spacer(minLength: 0)
+                        presetValue.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        qualityLabel
+                        presetValue
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var qualityLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(mobileActionLabel("画质预设", "Video quality"))
+                .font(.subheadline.weight(.semibold))
+            let resolution = currentPreset.resolution
+            Text(verbatim: "\(resolution.width) × \(resolution.height) · \(currentPreset.defaultFps) Hz")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
         }
     }
 
-    private func preference(_ symbol: String, _ label: String, _ value: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).foregroundStyle(Color.accentColor).frame(width: 24)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    Text(label).foregroundStyle(Color.primary).fixedSize()
-                    Spacer(minLength: 4)
-                    Text(value).foregroundStyle(Color.secondary).fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).foregroundStyle(Color.primary)
-                    Text(value).foregroundStyle(Color.secondary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(Color.secondary)
+    private var presetValue: some View {
+        HStack(spacing: 6) {
+            Text(currentPreset.title)
+            Image(systemName: "chevron.up.chevron.down").font(.caption)
         }
-        .font(.body)
-        .frame(minHeight: compact ? 46 : 54)
-        .contentShape(Rectangle())
+        .font(.subheadline).foregroundStyle(Color.accentColor)
     }
 }

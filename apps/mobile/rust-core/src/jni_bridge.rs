@@ -636,9 +636,11 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetViewport(
     view_h: jfloat,
     stream_w: jint,
     stream_h: jint,
+    input_width: jfloat,
     input_height: jfloat,
 ) {
     if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.input_width = input_width;
         t.input_height = input_height;
         t.set_viewport(view_w, view_h, stream_w.max(1) as u16, stream_h.max(1) as u16);
     }

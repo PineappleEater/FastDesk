@@ -1744,6 +1744,7 @@ struct StreamView: View {
 
             if streamHasVideo && options.touchMode != .directTouch && !voice.visible {
                 TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
+                    toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
                         if currentZoom > 1.02 { resetViewport() }
                         else { inputSession.canvas?.fillVideoArea() }
@@ -1932,7 +1933,8 @@ struct StreamView: View {
             let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
             let maxX = geo.size.width - minX
 
-            let onPad = options.touchMode.padHeight(in: geo.size) > 0
+            let onPad = TrackpadLayout(in: geo.size, video: videoSize, zoom: currentZoom,
+                                       enabled: options.touchMode == .trackpadRelative).visible
             // Keep the initial shortcut on the control row, clear of the
             // scroll strip. After a drag the user's position always wins.
             let initialX = onPad ? max(minX, maxX - 60) : maxX
@@ -2126,8 +2128,8 @@ struct StreamView: View {
         NavigationStack {
             List {
                 Section(TouchControlMode.trackpadRelative.title) {
-                    Text(mobileActionLabel("在下方触控板移动指针，轻点单击，双指滚页。点左下角填满画面。在画面上双指捏合缩放，放大后双指移动视野。",
-                                           "Move on the pad, tap to click and scroll with two fingers. Tap the lower left to fill. Pinch the video to zoom, then slide two fingers to pan."))
+                    Text(mobileActionLabel("轻点触控板单击，双指滚页。在画面上捏合缩放，双指平移。横屏时，如果桌面能显示得更大，触控板会移到右侧。",
+                                           "Tap the pad to click and scroll with two fingers. Pinch the video to zoom, then pan with two fingers. The pad moves right in landscape when that makes the desktop larger."))
                 }
                 Section(TouchControlMode.fullTrackpad.title) {
                     Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下按住再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",

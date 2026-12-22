@@ -45,14 +45,10 @@ enum TouchControlMode: Int, CaseIterable {
         }
     }
 
-    func padHeight(in size: CGSize, video: CGSize = .zero, zoom: CGFloat = 1) -> CGFloat {
-        self == .trackpadRelative ? TrackpadLayout.height(in: size, video: video, zoom: zoom) : 0
-    }
-
     var title: String {
         switch self {
         case .directTouch: return mobileActionLabel("直接触控", "Direct touch")
-        case .trackpadRelative: return mobileActionLabel("底部触控板", "Bottom trackpad")
+        case .trackpadRelative: return mobileActionLabel("独立触控板", "Separate trackpad")
         case .fullTrackpad: return mobileActionLabel("全屏触控板", "Full-screen trackpad")
         }
     }

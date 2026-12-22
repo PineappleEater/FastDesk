@@ -483,12 +483,13 @@ final class VideoCanvasUIView: UIView {
         pruneTouchDictionary(&ignoredTouches, event: event)
     }
 
-    private var effectiveCanvasSize: CGSize {
-        // Keep the input view full-height. Only the video is inset so a drag
-        // can cross the edge of the pad without losing the pressed button.
-        CGSize(width: max(bounds.width, 1),
-               height: max(bounds.height - touchMode.padHeight(in: bounds.size, video: streamSize, zoom: currentZoom), 1))
+    private var padLayout: TrackpadLayout {
+        TrackpadLayout(in: bounds.size, video: streamSize, zoom: currentZoom,
+                       enabled: touchMode == .trackpadRelative)
     }
+
+    // Keep the full input view alive across the edge of the video and pad.
+    private var effectiveCanvasSize: CGSize { padLayout.viewport }
 
     private func layoutDisplayLayer() {
         let eff = effectiveCanvasSize
@@ -828,8 +829,7 @@ final class VideoCanvasUIView: UIView {
 
     func fillVideoArea() {
         stopScrolling()
-        let area = CGSize(width: max(bounds.width, 1),
-                          height: max(1, bounds.height - touchMode.padHeight(in: bounds.size)))
+        let area = padLayout.maximumViewport
         let fit = fittedVideoSize(in: area)
         let fill = max(area.width / fit.width, area.height / fit.height)
         if let event = translator.pinch(scale: fill / currentZoom, dx: -currentPan.x, dy: -currentPan.y) {
@@ -919,7 +919,7 @@ final class VideoCanvasUIView: UIView {
             }
         }
         if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let first = touches.first {
-            if touchIds.count == 1 {
+            if touchIds.count == touches.count {
                 blockCoast = false
                 touchScrolled = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
@@ -927,7 +927,7 @@ final class VideoCanvasUIView: UIView {
                     edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
                               safeAreaInsets.right, safeAreaInsets.bottom),
                     wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2),
-                    displayScale: traitCollection.displayScale, inputHeight: bounds.height)
+                    displayScale: traitCollection.displayScale, inputSize: bounds.size)
             } else if touchIds.count > 2 {
                 blockCoast = true
             }
