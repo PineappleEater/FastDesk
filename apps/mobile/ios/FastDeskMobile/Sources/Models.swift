@@ -45,11 +45,8 @@ enum TouchControlMode: Int, CaseIterable {
         }
     }
 
-    func padHeight(in size: CGSize) -> CGFloat {
-        guard self == .trackpadRelative, size.height >= 230 else { return 0 }
-        return size.height > size.width
-            ? min(360, size.height * 0.39)
-            : min(120, size.height * 0.30)
+    func padHeight(in size: CGSize, video: CGSize = .zero, zoom: CGFloat = 1) -> CGFloat {
+        self == .trackpadRelative ? TrackpadLayout.height(in: size, video: video, zoom: zoom) : 0
     }
 
     var title: String {

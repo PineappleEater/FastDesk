@@ -13,8 +13,11 @@ struct ControlPanelPlacement {
         let h = max(0, bounds.height - 2 * inset)
         margin = inset
         // Leave a touch target of travel even in portrait or short landscape.
-        size = CGSize(width: min(w, expanded ? 560 : min(380, max(320, w - 44))),
-                      height: min(h, expanded ? 740 : min(480, max(280, h - 44))))
+        let roomy = w >= 680 && h >= 600
+        let normalWidth: CGFloat = roomy ? 480 : 380
+        let normalHeight: CGFloat = roomy ? 620 : 480
+        size = CGSize(width: min(w, expanded ? 560 : min(normalWidth, max(320, w - 44))),
+                      height: min(h, expanded ? 740 : min(normalHeight, max(280, h - 44))))
         room = CGSize(width: w - size.width, height: h - size.height)
     }
 

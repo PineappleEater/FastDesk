@@ -33,3 +33,16 @@ func isWindowsDesktop(_ os: String) -> Bool {
     let lower = os.lowercased()
     return lower.contains("win") && !lower.contains("darwin")
 }
+
+/// Give spare vertical space to the trackpad instead of letterboxing a
+/// landscape desktop. Zoom can reclaim that space down to the normal pad.
+struct TrackpadLayout {
+    static func height(in size: CGSize, video: CGSize, zoom: CGFloat) -> CGFloat {
+        guard size.height >= 230, size.width > 0 else { return 0 }
+        let minimum = size.height > size.width
+            ? min(360, size.height * 0.39) : min(120, size.height * 0.30)
+        guard video.width > 0, video.height > 0 else { return minimum }
+        let picture = size.width * video.height / video.width * max(1, zoom)
+        return max(minimum, size.height - picture)
+    }
+}

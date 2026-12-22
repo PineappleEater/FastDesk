@@ -33,19 +33,6 @@ extension View {
     }
 }
 
-/// One shared backdrop for the launcher and the shortcuts it reveals.
-struct ShortcutSurfaces<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 6) { content }
-        } else {
-            content
-        }
-    }
-}
-
 /// Standard button sizes, tint and pressed feedback stay with the system.
 private struct MobileButton: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -74,7 +61,9 @@ extension View {
 struct TrackpadControls: View {
     let mode: TouchControlMode
     let holding: Bool
-    let zoomed: Bool
+    let videoSize: CGSize
+    let zoom: CGFloat
+    private var zoomed: Bool { zoom > 1.02 }
     let toggleFit: () -> Void
     let toggleHold: () -> Void
     let stopScroll: () -> Void
@@ -85,7 +74,7 @@ struct TrackpadControls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let height = mode.padHeight(in: proxy.size)
+            let height = mode.padHeight(in: proxy.size, video: videoSize, zoom: zoom)
             ZStack(alignment: .bottom) {
                 if height > 0 {
                     HStack(spacing: 8) {

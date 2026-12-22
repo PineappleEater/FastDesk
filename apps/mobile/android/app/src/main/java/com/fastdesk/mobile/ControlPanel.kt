@@ -44,8 +44,9 @@ internal fun ControlPanel(
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().padding(8.dp)) {
             Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { close() } })
-            val width = minOf(maxWidth, 380.dp, maxOf(320.dp, maxWidth - 48.dp))
-            val height = minOf(maxHeight, 480.dp, maxOf(280.dp, maxHeight - 48.dp))
+            val roomy = maxWidth >= 680.dp && maxHeight >= 600.dp
+            val width = minOf(maxWidth, if (roomy) 480.dp else 380.dp, maxOf(320.dp, maxWidth - 48.dp))
+            val height = minOf(maxHeight, if (roomy) 620.dp else 480.dp, maxOf(280.dp, maxHeight - 48.dp))
             val density = LocalDensity.current
             val roomX = (constraints.maxWidth - with(density) { width.roundToPx() }).coerceAtLeast(0)
             val roomY = (constraints.maxHeight - with(density) { height.roundToPx() }).coerceAtLeast(0)

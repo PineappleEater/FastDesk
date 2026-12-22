@@ -22,6 +22,21 @@ enum LayoutTests {
                 precondition(layout.settingsWidth <= (layout.contentWidth - 56) / 2)
             }
         }
+        for (width, height, _, _, _) in cases {
+            let size = CGSize(width: CGFloat(width), height: CGFloat(height))
+            let minimum = TrackpadLayout.height(in: size, video: CGSize(width: 0, height: 0), zoom: 1)
+            for video in [CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1600),
+                          CGSize(width: 1080, height: 1920)] {
+                var previous = size.height
+                for zoom: CGFloat in [1, 1.25, 1.5, 2, 3, 4, 5] {
+                    let pad = TrackpadLayout.height(in: size, video: video, zoom: zoom)
+                    precondition(minimum <= pad && pad <= previous)
+                    let fitted = size.width * video.height / video.width * zoom
+                    precondition(abs(size.height - pad - min(fitted, size.height - minimum)) < 0.001)
+                    previous = pad
+                }
+            }
+        }
         for os in ["darwin", "Darwin 25", "macOS", "Linux"] { precondition(!isWindowsDesktop(os)) }
         for os in ["Win32", "Windows 11"] { precondition(isWindowsDesktop(os)) }
         print("Verified \(cases.count) layouts and six host names")

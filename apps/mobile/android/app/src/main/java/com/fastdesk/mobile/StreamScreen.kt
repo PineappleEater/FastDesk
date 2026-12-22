@@ -13,10 +13,8 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -368,6 +366,7 @@ fun StreamScreen(
     // The shortcut stays where the user leaves it, including after rotation.
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
     var ballXFraction by remember { mutableFloatStateOf(1f) }
+    var movedShortcut by remember { mutableStateOf(false) }
     var ballYFraction by remember { mutableFloatStateOf(0.56f) }
     var isDraggingBall by remember { mutableStateOf(false) }
     var dragBallX by remember { mutableFloatStateOf(0f) }
@@ -1272,13 +1271,21 @@ fun StreamScreen(
     val availableHeight = (rootSizePx.height - safeIme).coerceAtLeast(0)
     val sideDock = keyboardVisible && safeIme > 0 && rootSizePx.width > 3 * availableHeight
     val dockWidth = with(density) { (rootSizePx.width * 0.4f).toDp().coerceAtMost(320.dp) }
-    val padHeight = with(density) {
+    val minimumPadHeight = with(density) {
         val h = (availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0)
             .coerceAtLeast(0).toDp()
         when {
             options.touchMode != TouchControlMode.TRACKPAD_RELATIVE || h < 230.dp -> 0.dp
             availableHeight > rootSizePx.width -> (h * .39f).coerceAtMost(360.dp)
             else -> (h * .30f).coerceAtMost(120.dp)
+        }
+    }
+    val padHeight = with(density) {
+        if (minimumPadHeight == 0.dp || rootSizePx.width == 0) 0.dp else {
+            val videoWidth = rootSizePx.width - if (sideDock) dockWidth.roundToPx() else 0
+            val viewHeight = availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0
+            val fitHeight = videoWidth.toFloat() * effectiveStreamH / effectiveStreamW * zoom
+            maxOf(minimumPadHeight, (viewHeight - fitHeight).toDp())
         }
     }
     val padInsetPx by rememberUpdatedState(with(density) { padHeight.toPx() })
@@ -1324,7 +1331,7 @@ fun StreamScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
@@ -2011,7 +2018,7 @@ fun StreamScreen(
             modifier = viewport
         )
 
-        if (pictureReady && streamGeneration != 0L && !showQuickMenu && options.touchMode != TouchControlMode.DIRECT_TOUCH
+        if (pictureReady && streamGeneration != 0L && options.touchMode != TouchControlMode.DIRECT_TOUCH
             && (streamStatus?.frames_received ?: 0L) > 0L
         ) {
             Box(viewport, contentAlignment = Alignment.BottomCenter) {
@@ -2036,8 +2043,9 @@ fun StreamScreen(
                                 resetViewportZoom()
                             } else {
                                 val (w, h) = surfaceSize
+                                val maxHeight = h + with(density) { (padHeight - minimumPadHeight).toPx() }
                                 val x = w / effectiveStreamW
-                                val y = h / effectiveStreamH
+                                val y = maxHeight / effectiveStreamH
                                 val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
                                 val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
                                 val change = runCatching {
@@ -2434,8 +2442,10 @@ fun StreamScreen(
             val maxX = (rootSizePx.width - ballSizePx - edgeMarginPx).coerceAtLeast(minX)
             val minY = with(density) { 12.dp.toPx() }
             val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
-            val snappedX = minX + (maxX - minX) * ballXFraction
-            val snappedY = (minY + (maxY - minY) * ballYFraction).coerceIn(minY, maxY)
+            val onPad = padHeight > 0.dp && !movedShortcut
+            val snappedX = if (onPad) (maxX - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
+                else minX + (maxX - minX) * ballXFraction
+            val snappedY = if (onPad) maxY else minY + (maxY - minY) * ballYFraction
 
             val latestSnappedX by rememberUpdatedState(snappedX)
             val latestSnappedY by rememberUpdatedState(snappedY)
@@ -2445,28 +2455,12 @@ fun StreamScreen(
             val latestMaxY by rememberUpdatedState(maxY)
 
             val animateMotion = android.animation.ValueAnimator.areAnimatorsEnabled()
-            val ballPositionAnimation = if (isDraggingBall || !animateMotion) snap<Float>() else spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-            val animBallX by animateFloatAsState(
-                targetValue = if (isDraggingBall) dragBallX else snappedX,
-                animationSpec = ballPositionAnimation,
-                label = "floatingBallX"
-            )
-            val animBallY by animateFloatAsState(
-                targetValue = if (isDraggingBall) dragBallY else snappedY,
-                animationSpec = ballPositionAnimation,
-                label = "floatingBallY"
-            )
             val ballAlpha by animateFloatAsState(
                 targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.76f else 0.96f,
                 animationSpec = if (animateMotion) tween(durationMillis = 320) else snap(),
                 label = "floatingBallAlpha"
             )
 
-            val ballX = animBallX.coerceIn(minX, maxX)
-            val ballY = animBallY.coerceIn(minY, maxY)
             val shortcutLabel = stringResource(
                 if (showQuickMenu) R.string.mobile_shortcuts_close else R.string.mobile_shortcuts_open
             )
@@ -2502,9 +2496,9 @@ fun StreamScreen(
                 StreamQuickBar(
                     lens = lens,
                     labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
-                    ballTop = ballY.roundToInt(),
+                    ballTop = snappedY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
-                    ballLeft = ballX.roundToInt(),
+                    ballLeft = snappedX.roundToInt(),
                     route = liveLinkBadge
                 ) {
                     QuickBarActionItem(
@@ -2620,7 +2614,13 @@ fun StreamScreen(
             // Floating shortcuts with a live link status dot.
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(ballX.roundToInt(), ballY.roundToInt()) }
+                    // Read pointer coordinates in the placement phase. No spring,
+                    // tween or screen recomposition between the hand and the button.
+                    .absoluteOffset {
+                        val x = if (isDraggingBall) dragBallX else snappedX
+                        val y = if (isDraggingBall) dragBallY else snappedY
+                        IntOffset(x.coerceIn(minX, maxX).roundToInt(), y.coerceIn(minY, maxY).roundToInt())
+                    }
                     .size(ballSizeDp)
                     .alpha(ballAlpha)
                     .pointerInput(Unit) {
@@ -2638,6 +2638,7 @@ fun StreamScreen(
                                 dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMinY, latestMaxY)
                             },
                             onDragEnd = {
+                                movedShortcut = true
                                 val spanX = (latestMaxX - latestMinX).coerceAtLeast(1f)
                                 ballXFraction = ((dragBallX - latestMinX) / spanX).coerceIn(0f, 1f)
                                 val spanY = (latestMaxY - latestMinY).coerceAtLeast(1f)
