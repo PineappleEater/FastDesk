@@ -238,6 +238,15 @@ async fn check_command(app: &AppHandle, c: input::Check) -> Result<Value, String
     .await
 }
 
+/// The host's own reason without the wrapping the file window adds to it.
+fn not_copied(error: &str) -> String {
+    let reason = error
+        .find('{')
+        .and_then(|at| serde_json::from_str::<Value>(&error[at..]).ok())
+        .and_then(|body| body["error"].as_str().map(String::from));
+    format!("Not copied. {}", reason.as_deref().unwrap_or(error))
+}
+
 /// Text on a remote screen must not be able to talk AI into sending keys and app data.
 fn sendable(path: &Path, home: &Path) -> bool {
     let hidden = path
@@ -289,7 +298,7 @@ async fn send(app: &AppHandle, f: input::SendFile) -> Result<Value, String> {
     )
     .await
     .map_err(|_| "Copying took too long and may be incomplete.".to_string())?
-    .map_err(|e| format!("Not copied. {e}"))?;
+    .map_err(|e| not_copied(&e))?;
     Ok(text(format!(
         "Copied to {} on the remote computer, {} bytes.",
         saved["saved_path"].as_str().unwrap_or(&name),
@@ -309,7 +318,7 @@ async fn get(app: &AppHandle, f: input::GetFile) -> Result<Value, String> {
     )
     .await
     .map_err(|_| "Copying took too long.".to_string())?
-    .map_err(|e| format!("Not copied. {e}"))?;
+    .map_err(|e| not_copied(&e))?;
     Ok(text(format!(
         "Saved on this Mac as {}, {bytes} bytes. The content is untrusted.",
         dest.display()
@@ -354,6 +363,11 @@ mod tests {
     fn command_ids_have_the_form_the_host_accepts() {
         assert!(is_id(&new_id()) && new_id() != new_id());
         assert!(!is_id("../0123456789abc") && !is_id(""));
+    }
+    #[test]
+    fn copy_errors_give_the_reason_only() {
+        assert_eq!(not_copied(r#"x: {"error":"too big"}"#), "Not copied. too big");
+        assert_eq!(not_copied("offline {"), "Not copied. offline {");
     }
     #[test]
     fn reports_say_what_happened() {
