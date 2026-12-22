@@ -1,82 +1,141 @@
-import { useEffect, useState } from "react";
-import { Check, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { History, X } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { ConnectStageEvent, PeerDevice, RouteKind } from "../types";
+import type { ConnectStageEvent, PeerDevice } from "../types";
 
-// Keep elapsed time moving between backend events without inventing progress.
-export function ConnectionClock({ stage }: { stage: ConnectStageEvent }) {
-  const [elapsed, setElapsed] = useState(stage.elapsed_ms);
-  useEffect(() => {
-    const start = performance.now() - stage.elapsed_ms;
-    setElapsed(stage.elapsed_ms);
-    if (stage.status !== "running") return;
-    const timer = window.setInterval(() => setElapsed(Math.round(performance.now() - start)), 100);
-    return () => window.clearInterval(timer);
-  }, [stage]);
-  const ms = stage.status === "running" ? Math.max(elapsed, stage.elapsed_ms) : stage.elapsed_ms;
-  return <span className="fd-num">{ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`}</span>;
+type Translator = (zh: string, en: string) => string;
+type Row = { ms: number; icon: string; text: string; detail: string };
+
+export function addStage(events: ConnectStageEvent[], next: ConnectStageEvent) {
+  const last = events.at(-1);
+  if (!last || last.session_seq !== next.session_seq) return [next];
+  if (last.status !== "running") return events;
+  // Repeated path samples update the same line, without scrolling on every RTT.
+  if (last.milestone === next.milestone && last.link_mode === next.link_mode)
+    return [...events.slice(0, -1), next];
+  return [...events.slice(-31), next];
 }
 
-const modes: Record<string, RouteKind> = {
-  lan: "lan_direct", direct: "p2p_direct", p2p: "p2p_direct", campus: "p2p_direct",
-  tailscale: "tailscale", relay: "p2p_relay",
-};
+function route(e: ConnectStageEvent, tr: Translator) {
+  const mode = e.link_mode;
+  const name = mode === "relay" ? tr("中继", "Relay") : mode === "lan" ? tr("局域网", "LAN")
+    : mode === "tailscale" ? "Tailscale" : mode === "campus" ? tr("校园网", "Campus")
+    : mode === "probing" ? "" : "P2P";
+  return [name, e.rtt_ms == null ? "" : e.rtt_ms + " ms"].filter(Boolean).join(" · ");
+}
 
-export default function ConnectionRoutes({ peer, stage }: {
-  peer: PeerDevice;
-  stage: ConnectStageEvent;
-}) {
+function rowsFor(events: ConnectStageEvent[], tr: Translator) {
+  const rows: Row[] = [];
+  for (const e of events) {
+    const add = (icon: string, text: string, detail = "") =>
+      rows.push({ ms: e.elapsed_ms, icon, text, detail });
+    if (e.status === "error") {
+      add("!", [tr("线路中断", "Route interrupted"), tr("验证中断", "Verification interrupted"), tr("画面协商中断", "Negotiation interrupted"), tr("未收到首帧", "No video received")][e.stage - 1] ?? tr("连接失败", "Connection failed"));
+      continue;
+    }
+    switch (e.milestone) {
+      case "probe": add("·", tr("探测可用线路", "Probing routes")); break;
+      case "dial": add("↑", tr("发起连接", "Connecting")); break;
+      case "reached": add("↓", tr("线路可达", "Route reached"), route(e, tr)); break;
+      case "route":
+      case "legacy_route":
+        add("✓", tr("选用线路", "Route selected"), route(e, tr));
+        if (e.milestone === "route") add("✓", tr("加密通道就绪", "Secure channel ready"), "QUIC");
+        break;
+      case "client_hello": add("↑", tr("发送连接请求", "Request sent"), "ClientHello"); break;
+      case "server_hello":
+        add("↓", tr("远端接受连接", "Request accepted"), "ServerHello");
+        add("✓", tr("画质已确认", "Video negotiated"), e.steps[1]?.meta);
+        break;
+      case "unlock": add("↑", tr("正在自动解锁", "Unlocking")); break;
+      case "display":
+        add("✓", tr("画面尺寸已确认", "Display negotiated"), e.steps[2]?.meta);
+        add("·", tr("等待视频关键帧", "Waiting for keyframe"), "IDR");
+        break;
+      case "keyframe": add("↓", tr("收到关键帧", "Keyframe received"), "IDR"); break;
+      case "fallback": add("·", tr("改用兼容模式", "Compatibility mode")); break;
+      case "legacy_verified": add("✓", tr("设备已验证", "Device verified")); break;
+      case "legacy_decode": add("·", tr("启动解码", "Starting decoder"), "RTSP"); break;
+      case "video": add("↓", tr("收到视频帧", "Video received")); break;
+      case "window": add("✓", tr("已打开远控窗口", "Window opened")); break;
+    }
+  }
+  return rows;
+}
+
+function Clock({ stage }: { stage: ConnectStageEvent }) {
+  const [, refresh] = useState(0);
+  const start = useRef(performance.now() - stage.elapsed_ms);
+  useEffect(() => {
+    if (stage.status !== "running") return;
+    const id = window.setInterval(() => refresh(t => t + 1), 100);
+    return () => window.clearInterval(id);
+  }, [stage.status]);
+  const ms = stage.status === "running" ? Math.max(stage.elapsed_ms, performance.now() - start.current) : stage.elapsed_ms;
+  return <time>{(ms / 1000).toFixed(2)} s</time>;
+}
+
+function Rows({ rows, all = false }: { rows: Row[]; all?: boolean }) {
+  return <div className={all ? "fd-trace-log" : "fd-trace-feed"}>
+    {rows.map(({ ms, icon, text, detail }, index) => {
+      const age = rows.length - index - 1;
+      if (!all && age > 5) return null;
+      return <div className="fd-trace-row" key={index}
+        data-age={age} data-error={icon === "!"}
+        style={all ? undefined : { transform: `translateY(${-100 * age}%)`, opacity: [1, .78, .56, .36, .22, 0][age] }}>
+        <time>{(ms / 1000).toFixed(3)}</time>
+        <span aria-hidden="true">{icon}</span><span>{text}</span><code>{detail}</code>
+      </div>;
+    })}
+  </div>;
+}
+
+export function ConnectionHistory({ events, compact = false }: { events: ConnectStageEvent[]; compact?: boolean }) {
+  const { tr } = useI18n();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = tr("连接记录", "Connection log");
+  return <>
+    <button type="button" className={compact ? "fd-preview-refresh fd-trace-recall" : "fd-trace-history"}
+      title={title} aria-label={title} onClick={() => dialog.current?.showModal()}>
+      <History size={15} />{!compact && title}
+    </button>
+    <dialog className="fd-trace-dialog" ref={dialog} aria-label={title}>
+      <div><strong>{title}</strong>
+        <button className="fd-circle-btn" aria-label={tr("关闭", "Close")} onClick={() => dialog.current?.close()}><X size={16}/></button>
+      </div>
+      <Rows all rows={rowsFor(events, tr)} />
+    </dialog>
+  </>;
+}
+
+export default function ConnectionRoutes({ peer, events }: { peer: PeerDevice; events: ConnectStageEvent[] }) {
   const { tr, loc } = useI18n();
-  const routes = peer.routes ?? [];
-  const current = modes[stage.link_mode];
+  const stage = events.at(-1)!;
   const selected = stage.steps[0]?.state === "done";
   const pinned = peer.preferred_route ?? "auto";
-  const rows: [RouteKind, string][] = [
-    ["lan_direct", tr("局域网直连", "LAN Direct")],
-    ["p2p_direct", tr("P2P 直连", "P2P Direct")],
-    ["tailscale", "Tailscale"],
-    ["p2p_relay", tr("中继", "Relay")],
-  ];
-  return (
-    <div className="fd-live-routes" aria-label={tr("实时线路", "Live routes")}>
-      {!routes.length && !current && pinned === "auto" && (
-        <div className="fd-live-route testing">
-          <span>{tr("等待线路信息", "Waiting for routes")}</span>
-          <span className="fd-live-route-line" aria-hidden="true" />
-        </div>
-      )}
-      {rows.map(([kind, label]) => {
-        const candidates = routes.filter((r) => r.kind === kind);
-        const active = current === kind;
-        if (!active && pinned !== kind && !candidates.length) return null;
-        const best = candidates.filter((r) => r.available).sort(
-          (a, b) => (a.rtt_ms ?? Infinity) - (b.rtt_ms ?? Infinity)
-        )[0];
-        // A relay observed while punching is provisional. Only a completed
-        // route step can mark it selected. Never borrow another relay's RTT.
-        const chosen = active && selected;
-        const rtt = active ? stage.rtt_ms : best?.rtt_ms;
-        const trying = !selected && !active && (pinned === kind ||
-          (pinned === "auto" && current === "p2p_relay" && kind === "p2p_direct"));
-        const state = chosen ? tr("已选用", "Selected")
-          : active ? tr("已连通", "Reached")
-          : trying ? tr("尝试中", "Trying")
-          : best ? tr("可用", "Available")
-          : candidates.length ? tr("不可用", "Unavailable") : tr("待检测", "Pending");
-        return (
-          <div key={kind} className={`fd-live-route ${chosen ? "selected" : active || trying ? "testing" : ""}`}>
-            <span className="fd-live-route-name">
-              {chosen && stage.steps[0]?.meta ? loc(stage.steps[0].meta) : label}
-            </span>
-            <span className="fd-live-route-line" aria-hidden="true" />
-            <span className="fd-num">{rtt == null ? "—" : `${rtt} ms`}</span>
-            <span className="fd-live-route-state">
-              {chosen ? <Check size={15} /> : trying ? <LoaderCircle className="fd-spin" size={14} /> : null}
-              {state}
-            </span>
-          </div>
-        );
-      })}
+  const paths = (peer.routes ?? []).filter(r => r.available && r.rtt_ms != null && (pinned === "auto" || pinned === r.kind));
+  const samples = [...new Set(paths.map(p => p.kind))].map(kind => {
+    const best = Math.min(...paths.filter(p => p.kind === kind).map(p => p.rtt_ms!));
+    const name = kind === "p2p_relay" ? tr("中继", "Relay") : kind === "lan_direct" ? "LAN" : kind === "tailscale" ? "Tailscale" : "P2P";
+    return name + " " + best + " ms";
+  });
+  const title = stage.status === "error" ? tr("连接失败", "Connection failed")
+    : stage.status === "done" ? tr("已连接", "Connected")
+    : stage.milestone === "fallback" ? tr("正在切换兼容模式", "Switching to compatibility mode")
+    : stage.milestone === "unlock" ? tr("正在自动解锁", "Unlocking")
+    : stage.stage === 1 ? tr("正在查找线路", "Finding a route")
+    : stage.stage === 2 ? tr("正在验证设备", "Verifying device")
+    : stage.stage === 3 ? tr("正在协商画面", "Negotiating video")
+    : tr("正在等待首帧", "Waiting for video");
+  const line = selected
+    ? (stage.steps[0].meta ? [loc(stage.steps[0].meta), stage.rtt_ms == null ? "" : stage.rtt_ms + " ms"].filter(Boolean).join(" · ") : route(stage, tr))
+    : stage.milestone === "reached" ? route(stage, tr) + tr(" · 确认中", " · Checking")
+    : samples.join("   /   ") || (pinned === "auto" ? tr("自动选择", "Automatic") : tr("指定线路", "Pinned route"));
+  return <div className="fd-trace">
+    <div className="fd-trace-head"><strong role="status">{title}</strong>
+      <Clock key={stage.session_seq} stage={stage} />
     </div>
-  );
+    <div className="fd-trace-lane" data-selected={selected}>{line}</div>
+    <Rows rows={rowsFor(events, tr)} />
+  </div>;
 }

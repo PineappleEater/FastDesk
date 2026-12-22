@@ -535,6 +535,7 @@ struct CoreDisplaysSnapshotModel: Codable, Equatable {
 }
 
 struct StreamStatusModel: Codable, Equatable {
+    var connection_events: [ConnectionEvent]?
     var ok: Bool
     var running: Bool?
     var connected: Bool?

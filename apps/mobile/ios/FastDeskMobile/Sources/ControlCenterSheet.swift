@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ControlCenterSheet: View {
+    let trace: ConnectionTrace
     let hostName: String
     let hostOS: String
     let peerEndpointId: String
@@ -104,6 +105,7 @@ struct ControlCenterSheet: View {
                     default:
                         audioSection
                         systemPowerSection
+                        Section { ConnectionHistory(trace: trace) }
                         disconnectSection
                     }
                 }

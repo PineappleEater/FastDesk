@@ -611,6 +611,7 @@ struct ConnectStepItem {
 
 #[derive(Clone, Serialize)]
 struct ConnectStageEvent {
+    milestone: &'static str,
     session_seq: u64,
     stage: u8,
     status: String, // "running" | "done" | "error"
@@ -7359,7 +7360,8 @@ async fn open_stream_window(
             },
         ];
 
-        let emit_stage = |stage_idx: u8,
+        let emit_stage = |milestone: &'static str,
+                          stage_idx: u8,
                           status: &str,
                           pct: u8,
                           lmode: &str,
@@ -7369,6 +7371,7 @@ async fn open_stream_window(
             let _ = app.emit(
                 "fastdesk-connect-stage",
                 ConnectStageEvent {
+                    milestone,
                     session_seq: seq,
                     stage: stage_idx,
                     status: status.into(),
@@ -7385,6 +7388,7 @@ async fn open_stream_window(
         };
 
         emit_stage(
+            "probe",
             1,
             "running",
             16,
@@ -7442,7 +7446,7 @@ async fn open_stream_window(
                         steps[0].state = "error".into();
                         steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
                         steps[0].meta = "未就绪".into();
-                        emit_stage(1, "error", 16, "probing", None, err_msg.clone(), &steps);
+                        emit_stage("failed", 1, "error", 16, "probing", None, err_msg.clone(), &steps);
                         return Err(err_msg);
                     }
                 }
@@ -7524,6 +7528,7 @@ async fn open_stream_window(
                                 steps[0].state = "error".into();
                                 steps[0].meta = "失败".into();
                                 emit_stage(
+                                    "failed",
                                     1,
                                     "error",
                                     16,
@@ -7560,6 +7565,7 @@ async fn open_stream_window(
                             })
                         };
                         emit_stage(
+                            "dial",
                             1,
                             "running",
                             24,
@@ -7595,6 +7601,7 @@ async fn open_stream_window(
                                 target_relay_opt.as_deref(),
                                 &|path| {
                                     emit_stage(
+                                        "reached",
                                         1,
                                         "running",
                                         30,
@@ -7627,6 +7634,7 @@ async fn open_stream_window(
                                         steps[0].state = "error".into();
                                         steps[0].meta = "失败".into();
                                         emit_stage(
+                                            "failed",
                                             1,
                                             "error",
                                             16,
@@ -7704,6 +7712,7 @@ async fn open_stream_window(
                             steps[1].meta = "验证中".into();
                             let verify_started = Instant::now();
                             emit_stage(
+                                "route",
                                 2,
                                 "running",
                                 42,
@@ -7751,7 +7760,7 @@ async fn open_stream_window(
                                 } else {
                                     None
                                 };
-                            match fastdesk_core_proto::session::CoreClientSession::attach_with_unlock(
+                            match fastdesk_core_proto::session::CoreClientSession::attach_observed(
                                 conn,
                                 *rt.node.endpoint_id().as_bytes(),
                                 keys.auth_key,
@@ -7759,6 +7768,8 @@ async fn open_stream_window(
                                 P2pRuntime::local_os(),
                                 req_spec.clone(),
                                 resolved_unlock_pw.clone(),
+                                || emit_stage("client_hello", 2, "running", 52, &core_lane,
+                                    path_st.rtt_ms, "ClientHello".into(), &steps),
                             )
                             .await
                             {
@@ -7766,11 +7777,17 @@ async fn open_stream_window(
                                     let mut neg = client.server_hello.negotiated.clone();
                                     steps[1].state = "done".into();
                                     steps[1].ms = Some(verify_started.elapsed().as_millis() as u64);
-                                    steps[1].meta = "已验证".into();
+                                    let codec = match neg.codec {
+                                        fastdesk_core_proto::wire::VideoCodec::H264 => "H.264",
+                                        fastdesk_core_proto::wire::VideoCodec::Hevc => "HEVC",
+                                        fastdesk_core_proto::wire::VideoCodec::Av1 => "AV1",
+                                    };
+                                    steps[1].meta = format!("{codec} · {} Hz", neg.fps);
                                     steps[2].state = "active".into();
                                     steps[2].meta = "设置中".into();
                                     let display_started = Instant::now();
                                     emit_stage(
+                                        "server_hello",
                                         3,
                                         "running",
                                         72,
@@ -7842,6 +7859,7 @@ async fn open_stream_window(
                                     {
                                         if let Some(ref pw) = auto_unlock_pw {
                                             emit_stage(
+                                                "unlock",
                                                 3,
                                                 "running",
                                                 82,
@@ -8041,6 +8059,7 @@ async fn open_stream_window(
                                     steps[3].state = "active".into();
                                     steps[3].meta = "解码中".into();
                                     emit_stage(
+                                        "display",
                                         4,
                                         "running",
                                         90,
@@ -8241,6 +8260,23 @@ async fn open_stream_window(
                                         );
                                     }
 
+                                    // The window can open before any video arrives. Finish the trace
+                                    // only on an actual keyframe, without blocking window creation.
+                                    let mut first_video = Some((app.clone(), ConnectStageEvent {
+                                        milestone: "keyframe",
+                                        session_seq: seq,
+                                        stage: 4,
+                                        status: "done".into(),
+                                        percent: 100,
+                                        elapsed_ms: 0,
+                                        host_name: config.host_name.clone(),
+                                        local_name: local_dev_name.clone(),
+                                        link_mode: core_lane.clone(),
+                                        rtt_ms: path_st.rtt_ms,
+                                        protocol_line: "IDR".into(),
+                                        steps: steps.clone(),
+                                    }));
+
                                     // Pump 1: Queued video frames -> native hardware decoder without the state.stream lock.
                                     let feeder_v = core_feeder.clone();
                                     let stop_v = Arc::clone(&core_stop);
@@ -8256,6 +8292,18 @@ async fn open_stream_window(
                                                 vf.meta.frame_id,
                                                 vf.meta.capture_ts_us as u64,
                                             );
+                                            if first_video.is_some() && vf.meta.is_keyframe() {
+                                                if let Some((app, mut event)) = first_video.take() {
+                                                    event.elapsed_ms = t0.elapsed().as_millis() as u64;
+                                                    event.steps[3].state = "done".into();
+                                                    event.steps[3].ms = Some(decoder_started.elapsed().as_millis() as u64);
+                                                    event.steps[3].meta = "IDR".into();
+                                                    // The video pump must never wait on the WebView.
+                                                    tauri::async_runtime::spawn(async move {
+                                                        let _ = app.emit("fastdesk-connect-stage", event);
+                                                    });
+                                                }
+                                            }
                                             if need_idr {
                                                 cli_v.request_idr_throttled("decoder_need_idr").await;
                                             }
@@ -8875,18 +8923,6 @@ async fn open_stream_window(
                                     });
 
                                     spawn_route_monitor(app.clone(), seq, monitor_stop);
-                                    steps[3].state = "done".into();
-                                    steps[3].ms = Some(decoder_started.elapsed().as_millis() as u64);
-                                    steps[3].meta = "就绪".into();
-                                    emit_stage(
-                                        4,
-                                        "done",
-                                        100,
-                                        &core_lane,
-                                        path_st.rtt_ms,
-                                        "画面已就绪，正在打开窗口...".into(),
-                                        &steps,
-                                    );
                                     return Ok("live_stream_core".into());
                                 }
                                 Err(e) => {
@@ -8900,6 +8936,7 @@ async fn open_stream_window(
                                     steps[1].state = "pending".into();
                                     steps[1].meta.clear();
                                     emit_stage(
+                                        "fallback",
                                         1,
                                         "running",
                                         20,
@@ -8912,6 +8949,7 @@ async fn open_stream_window(
                             }
                         } else {
                             emit_stage(
+                                "fallback",
                                 1,
                                 "running",
                                 20,
@@ -8940,7 +8978,7 @@ async fn open_stream_window(
             Err(e) => {
                 steps[0].state = "error".into();
                 steps[0].meta = "失败".into();
-                emit_stage(1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
+                emit_stage("failed", 1, "error", 16, "probing", None, format!("连接中断：{e}"), &steps);
                 return Err(e);
             }
         };
@@ -8988,6 +9026,7 @@ async fn open_stream_window(
         let vd = config.virtual_display;
 
         emit_stage(
+            "legacy_route",
             2,
             "running",
             38,
@@ -9023,7 +9062,7 @@ async fn open_stream_window(
                 steps[1].state = "error".into();
                 steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
                 steps[1].meta = "证书异常".into();
-                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
                 cleanup_bridge(bridge_opt).await;
                 return Err(e);
             }
@@ -9094,7 +9133,7 @@ async fn open_stream_window(
                         steps[1].state = "error".into();
                         steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
                         steps[1].meta = "证书异常".into();
-                        emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                        emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
                         return Err(e);
                     }
                     _ => {
@@ -9139,7 +9178,7 @@ async fn open_stream_window(
                                 steps[1].state = "error".into();
                                 steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
                                 steps[1].meta = "证书异常".into();
-                                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                                emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
                                 cleanup_bridge(bridge_opt).await;
                                 return Err(e);
                             }
@@ -9185,7 +9224,7 @@ async fn open_stream_window(
                                     steps[1].state = "error".into();
                                     steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
                                     steps[1].meta = "证书异常".into();
-                                    emit_stage(2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
+                                    emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, e.clone(), &steps);
                                     return Err(e);
                                 }
                                 _ => {
@@ -9226,7 +9265,7 @@ async fn open_stream_window(
                 steps[1].state = "error".into();
                 steps[1].ms = Some(step2_t.elapsed().as_millis() as u64);
                 steps[1].meta = "未就绪".into();
-                emit_stage(2, "error", 42, &ui_link_lane, known_rtt, err_msg.clone(), &steps);
+                emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, err_msg.clone(), &steps);
                 cleanup_bridge(bridge_opt).await;
                 return Err(err_msg);
             }
@@ -9270,7 +9309,7 @@ async fn open_stream_window(
                     {
                         steps[1].state = "error".into();
                         steps[1].meta = "失败".into();
-                        emit_stage(2, "error", 42, &ui_link_lane, known_rtt, format!("鉴权失败：{e}"), &steps);
+                        emit_stage("failed", 2, "error", 42, &ui_link_lane, known_rtt, format!("鉴权失败：{e}"), &steps);
                         cleanup_bridge(bridge_opt).await;
                         return Err(e);
                     }
@@ -9289,6 +9328,7 @@ async fn open_stream_window(
             steps[2].state = "active".into();
             steps[2].meta = "设置中".into();
             emit_stage(
+                "legacy_verified",
                 3,
                 "running",
                 72,
@@ -9319,7 +9359,7 @@ async fn open_stream_window(
                 Err(e) => {
                     steps[2].state = "error".into();
                     steps[2].meta = "失败".into();
-                    emit_stage(3, "error", 72, &ui_link_lane, known_rtt, format!("启动桌面失败：{e}"), &steps);
+                    emit_stage("failed", 3, "error", 72, &ui_link_lane, known_rtt, format!("启动桌面失败：{e}"), &steps);
                     cleanup_bridge(bridge_opt).await;
                     return Err(e);
                 }
@@ -9531,6 +9571,7 @@ async fn open_stream_window(
         steps[3].state = "active".into();
         steps[3].meta = "解码中".into();
         emit_stage(
+            "legacy_decode",
             4,
             "running",
             92,
@@ -9551,6 +9592,7 @@ async fn open_stream_window(
         let mut steps_fin = steps.clone();
         tauri::async_runtime::spawn(async move {
             let idr_t = Instant::now();
+            let mut video_observed = false;
             for _ in 0..36 {
                 let (still_current, ready) = {
                     let st = app_fin.state::<AppState>();
@@ -9567,7 +9609,7 @@ async fn open_stream_window(
                             slot.as_ref()
                                 .map(|h| {
                                     let tel = h.telemetry();
-                                    tel.active && (tel.measured_fps > 0.5 || tel.width > 0)
+                                    tel.active && tel.measured_fps > 0.5
                                 })
                                 .unwrap_or(false)
                         } else {
@@ -9580,6 +9622,7 @@ async fn open_stream_window(
                     return;
                 }
                 if ready {
+                    video_observed = true;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
@@ -9601,6 +9644,7 @@ async fn open_stream_window(
             let _ = app_fin.emit(
                 "fastdesk-connect-stage",
                 ConnectStageEvent {
+                    milestone: if video_observed { "video" } else { "window" },
                     session_seq: seq,
                     stage: 4,
                     status: "done".into(),
@@ -9610,7 +9654,7 @@ async fn open_stream_window(
                     local_name: local_fin,
                     link_mode: lane_fin,
                     rtt_ms: known_rtt,
-                    protocol_line: "画面已就绪，正在打开窗口...".into(),
+                    protocol_line: "已打开远控窗口".into(),
                     steps: steps_fin,
                 },
             );

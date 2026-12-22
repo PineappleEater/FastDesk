@@ -576,6 +576,7 @@ data class CoreStreamStartRequestDto(
 
 @Serializable
 data class StreamStatusResp(
+    val connection_events: List<ConnectionEvent> = emptyList(),
     val ok: Boolean = false,
     val running: Boolean = false,
     val connected: Boolean = false,

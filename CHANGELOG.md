@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
+
 ## [0.3.19] - 2026-12-22
 
 ### Upgrade notes

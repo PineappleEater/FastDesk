@@ -1,0 +1,27 @@
+<resources>
+    <string name="trace_log">连接记录</string>
+    <string name="trace_probe">探测可用线路</string>
+    <string name="trace_route">选用线路</string>
+    <string name="trace_health">检查远端服务</string>
+    <string name="trace_dial">建立视频连接</string>
+    <string name="trace_quic">加密通道就绪</string>
+    <string name="trace_client">发送连接请求</string>
+    <string name="trace_server">远端接受连接</string>
+    <string name="trace_quality">画质已确认</string>
+    <string name="trace_display">画面尺寸已确认</string>
+    <string name="trace_keyframe">等待视频关键帧</string>
+    <string name="trace_video">收到视频帧</string>
+    <string name="trace_fallback">改用兼容模式</string>
+    <string name="trace_pairing">校验设备配对</string>
+    <string name="trace_verified">设备已验证</string>
+    <string name="trace_legacy">启动视频流</string>
+    <string name="trace_failed">连接失败</string>
+    <string name="trace_finding">正在查找线路</string>
+    <string name="trace_checking">正在检查远端</string>
+    <string name="trace_verifying">正在验证设备</string>
+    <string name="trace_negotiating">正在协商画面</string>
+    <string name="trace_waiting">正在等待首帧</string>
+    <string name="trace_decoding">正在解码</string>
+    <string name="trace_connecting">正在连接</string>
+    <string name="trace_auto">自动选择</string>
+</resources>

@@ -3403,7 +3403,7 @@ select {
   flex-wrap: wrap;
 }
 
-/* ================= SCHEME C: APPLE FROSTED BLUEPRINT TOPOLOGY & DOCK ================= */
+/* Connection timeline over the actual preview. */
 
 .fd-hero-topmeta.hidden-meta {
   opacity: 0 !important;
@@ -3422,236 +3422,117 @@ select {
   position: absolute;
   inset: 0;
   z-index: 4;
-  background-color: var(--bg-surface);
-  padding: 14px 20px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--dur) var(--ease-out);
+  transition: opacity var(--dur) var(--ease-out), visibility var(--dur);
 }
-
 .fd-canvas-c.open {
-  transition: none;
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
+  transition: none;
+  padding: 0 5%;
+  color: #f3f7ff;
+  background: linear-gradient(120deg, rgba(8,15,28,.92), rgba(9,21,39,.81));
+  container-type: size;
 }
-
-.fd-c-header {
+.fd-hero-banner.probing .fd-hero-photo { filter: blur(16px); }
+.fd-canvas-c .fd-c-error-box {
+  width: min(100%, 640px);
+  margin: 0 auto 12px;
+  border: none;
+  padding: 0;
+  background: transparent;
+  justify-content: safe center;
+}
+.fd-canvas-c .fd-c-error-text { color: inherit; }
+.fd-c-error-actions .fd-btn-sm:not(.primary) { color: inherit; background: rgb(255 255 255 / 10%); }
+.fd-trace {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.fd-c-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.fd-c-live-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-.fd-c-live-dot.done {
-  background: var(--green);
-  animation: none;
-}
-
-.fd-c-live-dot.err {
-  background: var(--danger);
-  animation: none;
-}
-
-.fd-c-title {
-  font-size: var(--fs-md);
-  font-weight: var(--fw-strong);
-  color: var(--text-1);
-}
-
-.fd-c-route-summary {
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-}
-
-.fd-live-routes {
-  display: grid;
+  flex-direction: column;
+  width: min(100%, 640px);
+  margin: auto;
+  padding-block: clamp(12px, 6cqh, 32px);
+  height: min(100%, 380px);
+  box-sizing: border-box;
   gap: 6px;
-  align-content: center;
+  --trace-tint: #bfd0e4;
+  --trace-blue: #88c5ff;
+}
+.fd-canvas-c:has(.fd-c-error-box) .fd-trace { height: 45%; padding-block: 10px; }
+.fd-trace-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.fd-trace-head strong { font-size: clamp(var(--fs-lg), 8cqh, 28px); font-weight: var(--fw-strong); }
+.fd-trace-head time, .fd-trace-lane { color: var(--trace-tint); font-size: var(--fs-md); }
+.fd-trace-head time, .fd-trace-row :is(time,code) {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.fd-trace-lane { display: flex; align-items: center; gap: 8px; white-space: pre; overflow: hidden; }
+.fd-trace-lane::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--trace-blue); }
+.fd-trace-lane[data-selected=true]::before { background: var(--green); }
+.fd-trace-feed {
+  position: relative;
+  margin-top: clamp(4px, 3cqh, 16px);
   flex: 1;
   min-height: 0;
-  padding-block: 8px;
+  overflow: hidden;
+  border-top: 1px solid rgba(229,242,255,.16);
+  mask-image: linear-gradient(black 1px, transparent 1px, black 13%);
 }
-
-.fd-live-route {
+.fd-trace-row {
   display: grid;
-  grid-template-columns: minmax(116px, 30%) 1fr auto minmax(84px, auto);
   align-items: center;
+  grid-template-columns: 6ch 1em minmax(0,1fr) minmax(0,auto);
   gap: 12px;
-  padding: 0 14px;
-  height: clamp(32px, 5vh, 44px);
-  border-radius: var(--button-radius);
-  color: var(--text-2);
-  transition: background-color var(--dur) ease, color var(--dur) ease;
+  color: inherit;
+  font-size: var(--fs-lg);
+  line-height: 1.35;
 }
-
-@media (min-width: 1280px) and (min-height: 700px) {
-  .fd-live-route {
-    height: 48px;
-    font-size: var(--fs-lg);
-  }
-  .fd-live-route .fd-live-route-state,
-  .fd-canvas-c .fd-c-route-summary {
-    font-size: var(--fs-md);
-  }
+.fd-trace-feed .fd-trace-row {
+  position: absolute;
+  inset: auto 0 0;
+  height: clamp(26px, 11cqh, 40px);
+  transition: transform 170ms var(--ease-out), opacity 170ms ease;
+  animation: fd-trace-in 170ms var(--ease-out);
 }
-
-.fd-live-route-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.fd-trace-row :is(span,code) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-trace-row :is(time,code) { color: var(--trace-tint); font-size: var(--fs-md); }
+.fd-trace-row [aria-hidden], .fd-trace-feed [data-age="0"] code { color: var(--trace-blue); }
+.fd-trace-row[data-error=true] [aria-hidden] { color: var(--danger); }
+@keyframes fd-trace-in { from { translate: 0 10px; opacity: 0; } }
+@container (max-height: 260px) {
+  .fd-trace-row { font-size: var(--fs-md); gap: 8px; }
+  .fd-trace-row :is(time,code) { font-size: var(--fs-sm); }
 }
-
-.fd-live-route-line {
-  height: 2px;
-  background: var(--separator);
-  overflow: hidden;
-}
-
-.fd-live-route.testing .fd-live-route-line::before {
-  content: "";
-  display: block;
-  width: 35%;
-  height: 100%;
-  background: var(--accent);
-  animation: route-testing 1.1s linear infinite;
-}
-
-@keyframes route-testing {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(300%); }
-}
-
-.fd-live-route.selected {
+.fd-trace-history { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-md); }
+.fd-trace-history:hover { color: var(--accent); }
+.fd-trace-recall { margin-right: 6px; }
+.fd-trace-dialog {
+  --trace-tint: var(--text-2);
+  --trace-blue: var(--accent);
   color: var(--text-1);
-  background: var(--accent-soft);
-  font-weight: var(--fw-strong);
-}
-
-.fd-live-route.selected .fd-live-route-line {
-  background: var(--accent);
-}
-
-.fd-live-route-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  font-size: var(--fs-sm);
-}
-
-.fd-live-route:is(.testing, .selected) .fd-live-route-state {
-  color: var(--accent);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .fd-live-route.testing .fd-live-route-line::before,
-  .fd-live-route-state .fd-spin { animation: none; }
-}
-
-.fd-c-step-well {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 4px;
-  padding: 2px;
-  border-radius: var(--radius-tile);
-  background: var(--liquid-well-bg);
-}
-
-.fd-c-step-pill {
-  min-width: 0;
-  height: 32px;
-  padding: 0 8px;
-  border-radius: var(--radius-control);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-  transition: background var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out), color var(--dur) ease;
-}
-
-.fd-c-step-pill.active {
   background: var(--bg-surface);
-  color: var(--text-1);
-  font-weight: var(--fw-strong);
-  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-modal);
+  padding: 16px 20px;
+  width: min(520px, 90vw);
+  max-height: 78vh;
+  margin: auto;
+}
+.fd-trace-dialog::backdrop { background: rgba(0,0,0,.4); }
+.fd-trace-dialog > div:first-child { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.fd-trace-log .fd-trace-row { min-height: 32px; font-size: var(--fs-md); }
+.fd-trace-log .fd-trace-row :is(span,code) { white-space: normal; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .fd-canvas-c, .fd-trace-feed .fd-trace-row { transition: none; animation: none; }
 }
 
-.fd-c-step-pill.done {
-  color: var(--text-1);
-  font-weight: var(--fw-regular);
-}
 
-.fd-c-step-pill.error {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.fd-c-step-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.fd-c-step-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fd-c-step-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--border-strong);
-  flex-shrink: 0;
-}
-
-.fd-c-step-pill.active .fd-c-step-dot {
-  background: var(--accent);
-}
-
-.fd-c-step-pill.error .fd-c-step-dot {
-  background: var(--danger);
-}
-
-.fd-c-check {
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-strong);
-  color: var(--text-1);
-  line-height: 1;
-}
-
-.fd-c-step-ms {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  flex-shrink: 0;
-}
-
-.fd-c-step-pill.active .fd-c-step-ms,
-.fd-c-step-pill.done .fd-c-step-ms {
-  color: var(--text-2);
-}
-
-/* Morphing 50px Bottom Action Strip -> Progress Dock */
+/* Preview actions */
 .fd-action-tools-layer {
   grid-column: 1 / -1;
   display: grid;
@@ -3693,36 +3574,6 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.fd-dock-metrics {
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  flex-shrink: 0;
-}
-
-.fd-dock-metrics strong {
-  color: var(--text-1);
-  font-weight: var(--fw-strong);
-}
-
-.fd-dock-progress-line {
-  position: absolute;
-  top: -1px;
-  left: 0;
-  height: 2px;
-  background: var(--accent);
-  opacity: 0;
-  z-index: 3;
-  transition: width var(--dur-slow) var(--ease-out), opacity var(--dur) ease;
-}
-
-.fd-action-strip.dock-active .fd-dock-progress-line {
-  opacity: 1;
-}
-
-.fd-dock-progress-line.err {
-  background: var(--danger);
 }
 
 /* ================= PRE-CONNECT & LIVE ROUTE SELECTOR ================= */
@@ -5198,7 +5049,7 @@ select {
   flex: none;
 }
 
-.fd-remote-stage .fd-hero-card:has(> .fd-hero-banner.probing) {
+.fd-remote-stage .fd-hero-card:has(.fd-c-error-box) {
   min-height: 340px;
 }
 

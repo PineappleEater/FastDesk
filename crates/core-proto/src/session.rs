@@ -1856,6 +1856,31 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
+        Self::attach_observed(
+            conn,
+            client_ep_bytes,
+            auth_key,
+            client_name,
+            client_os,
+            requested,
+            unlock_password,
+            || {},
+        )
+        .await
+    }
+
+    /// Report the completed ClientHello write without exposing its payload.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn attach_observed(
+        conn: Connection,
+        client_ep_bytes: [u8; 32],
+        auth_key: [u8; 32],
+        client_name: String,
+        client_os: OsKind,
+        requested: StreamSpec,
+        unlock_password: Option<String>,
+        on_sent: impl FnOnce(),
+    ) -> Result<(Self, CoreClientStreams), String> {
         let (server_hello, ctrl_send, ctrl_recv, input_send) = Self::handshake_on_conn(
             &conn,
             client_ep_bytes,
@@ -1865,6 +1890,7 @@ impl CoreClientSession {
             None,
             requested,
             unlock_password,
+            on_sent,
         )
         .await?;
 
@@ -1929,6 +1955,7 @@ impl CoreClientSession {
         resume_session_id: Option<u64>,
         requested: StreamSpec,
         unlock_password: Option<String>,
+        on_sent: impl FnOnce(),
     ) -> Result<(ServerHello, SendStream, RecvStream, SendStream), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -1951,6 +1978,7 @@ impl CoreClientSession {
             unlock_password,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
+        on_sent();
 
         let hello_timeout = if has_unlock {
             Duration::from_secs(14)
@@ -2310,6 +2338,7 @@ impl CoreClientSession {
                 Some(self.current_session_id()),
                 updated_spec,
                 unlock_password,
+                || {},
             )
             .await?;
 
@@ -3233,7 +3262,8 @@ mod tests {
 
         // Valid password: host unlocks BEFORE start_session and returns SuperScreen directly
         let conn_ok = client_ep.connect(host_addr, crate::CORE_ALPN).await.unwrap();
-        let (cli_ok, _st_ok) = CoreClientSession::attach_with_unlock(
+        let mut hello_sent = false;
+        let (cli_ok, _st_ok) = CoreClientSession::attach_observed(
             conn_ok,
             *client_ep.id().as_bytes(),
             keys.auth_key,
@@ -3241,9 +3271,11 @@ mod tests {
             OsKind::MacOS,
             want,
             Some("pin-9527".into()),
+            || hello_sent = true,
         )
         .await
         .expect("valid unlock password");
+        assert!(hello_sent);
         assert!(cli_ok.server_hello.pre_unlock_attempted);
         assert!(cli_ok.server_hello.pre_unlock_ok);
         assert!(!cli_ok.server_hello.deferred_display_pending);

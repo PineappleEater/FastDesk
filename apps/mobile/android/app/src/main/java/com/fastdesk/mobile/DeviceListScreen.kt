@@ -82,7 +82,7 @@ fun DeviceListScreen(
     onThemeCycle: () -> Unit,
     onEditWorkspace: () -> Unit,
     onPeersDiscovered: (List<PeerDevice>) -> Unit,
-    onConnectPeer: (PeerDevice, TunnelConnectResp) -> Unit,
+    onConnectPeer: (PeerDevice, TunnelConnectResp, ConnectionTrace) -> Unit,
     onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
 ) {
     val context = LocalContext.current
@@ -112,6 +112,7 @@ fun DeviceListScreen(
         }
     }
     val refreshing = discoveryScope.refreshing
+    var pendingConnection by remember(discoveryScope) { mutableStateOf<ConnectionTrace?>(null) }
     var connectingId by remember { mutableStateOf<String?>(null) }
     var wakingIds by remember(discoveryScope) { mutableStateOf<Set<String>>(emptySet()) }
     var wakeMessages by remember(discoveryScope) { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -130,6 +131,8 @@ fun DeviceListScreen(
     fun openPeer(peer: PeerDevice, target: PeerTarget) {
         if (connectingId != null || unlocking || !peer.online) return
         connectingId = peer.discoveryId
+        val trace = if (target == PeerTarget.DESKTOP) ConnectionTrace(peer.hostname) else null
+        pendingConnection = trace
         errorMsg = null
         scope.launch {
             var pending: TunnelConnectResp? = null
@@ -147,6 +150,7 @@ fun DeviceListScreen(
                     return@launch
                 }
                 if (target == PeerTarget.DESKTOP) {
+                    trace?.selected(tunnel)
                     val health = withContext(Dispatchers.IO) {
                         val raw = NativeCore.sidecarHealth(tunnel.sidecarBaseUrl(), config.trustToken)
                         runCatching { NativeCore.json.decodeFromString(SidecarHealthResp.serializer(), raw) }.getOrNull()
@@ -158,7 +162,7 @@ fun DeviceListScreen(
                 }
                 if (!foreground || discoveryScope.disposed) return@launch
                 when (target) {
-                    PeerTarget.DESKTOP -> onConnectPeer(peer, tunnel)
+                    PeerTarget.DESKTOP -> onConnectPeer(peer, tunnel, checkNotNull(trace))
                     PeerTarget.TERMINAL -> onOpenTerminal(peer, tunnel)
                     PeerTarget.FILES, PeerTarget.CLIPBOARD -> {
                         utilityPeer = peer
@@ -174,6 +178,7 @@ fun DeviceListScreen(
                 errorMsg = context.getString(R.string.open_failed)
             } finally {
                 connectingId = null
+                pendingConnection = null
                 pending?.let { unclaimed ->
                     withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                         runCatching { NativeCore.disconnectPeer(unclaimed.session_id) }
@@ -774,6 +779,13 @@ fun DeviceListScreen(
                 }
             }
         )
+    }
+
+    pendingConnection?.let { trace ->
+        // Shield the device list without introducing a modal window or changing activity focus.
+        androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
+            ConnectionTimeline(trace)
+        }
     }
 
     if (showFilesSheet && utilityPeer != null && utilityTunnel != null) {
