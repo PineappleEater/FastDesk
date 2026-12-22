@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.
+
 ## [0.3.20] - 2026-12-22
 
 ### Added
