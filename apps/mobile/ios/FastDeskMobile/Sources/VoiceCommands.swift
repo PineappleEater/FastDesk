@@ -46,6 +46,10 @@ enum VoiceCommand: String, CaseIterable {
         .finish: ["退出语音", "结束语音", "关闭语音", "我来操作", "stop listening", "take over"]
     ]
 
+    static func namesReturn(_ said: String) -> Bool {
+        ["回车", "return", "enter"].contains(where: compact(said).contains)
+    }
+
     static func compact(_ raw: String) -> String {
         raw.lowercased().replacingOccurrences(of: "．", with: ".")
             .replacingOccurrences(of: #"(?<=\d)\.(?=\d)"#, with: "点", options: .regularExpression)

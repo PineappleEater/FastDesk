@@ -341,6 +341,11 @@ final class VoiceSession: ObservableObject {
             ask(said)
             return
         }
+        // Return alone does not know what it sends. Codex sees who gets it.
+        if canAsk && input.pending == nil && command == .send && !VoiceCommand.namesReturn(said) {
+            ask(said)
+            return
+        }
         if applyInput(command, text: phrases.payload) { return }
         #if os(macOS)
         if [.zoomIn, .zoomOut, .zoomHere, .resetZoom, .keyboard, .focusOn, .focusOff,

@@ -143,7 +143,8 @@ final class StreamTask: ObservableObject {
             }
             guard own == generation else { return }
             struct Accepted: Decodable { var after: UInt64 }
-            var body: [String: Any] = ["text": text, "device": ["id": device.endpoint_id, "name": device.hostname]]
+            var body: [String: Any] = ["text": text, "device": ["id": device.endpoint_id, "name": device.hostname],
+                                       "confirm": UserDefaults.standard.bool(forKey: "voice.askBeforeReturn")]
             if let picture {
                 seen = picture
                 body["image"] = picture.jpeg.base64EncodedString()

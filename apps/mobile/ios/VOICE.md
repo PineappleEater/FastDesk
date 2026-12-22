@@ -39,8 +39,9 @@ The first use asks for the microphone. Remote audio pauses while listening.
 | 往下翻一点、往下翻一页 | | Scroll a little or a page. |
 | 输入明天下午见 | Type see you tomorrow | Dictate a single line. On Mac, say 确认输入 or Confirm text to insert it. |
 | 开启完全访问、关闭完全访问 | Enable Full Access, disable Full Access | On Mac, insert dictated text immediately while enabled. |
-| 发送、确认发送、取消 | Send, confirm send, cancel | Request Return, approve it, or dismiss the prompt. |
-| 关闭发送确认、开启发送确认 | Disable send confirmation, enable send confirmation | Control whether a standalone Send presses Return immediately. Remembered on iOS. On Mac it needs Full Access. |
+| 发送 | Send | Codex checks the recipient and the text you have seen, then sends once. It asks when another recipient is open or the text is new to you. Without Codex, this requests Return. |
+| 按回车、确认发送、取消 | Press return, confirm send, cancel | Request Return, approve it, or dismiss the prompt. |
+| 关闭发送确认、开启发送确认 | Disable send confirmation, enable send confirmation | Control whether every send is asked about first. Remembered on iOS. On Mac it needs Full Access. |
 | 开启聚焦、聚焦一点五倍、关闭聚焦 | Focus on, focus 1.5, focus off | Follow the operation on iPhone or iPad, including manual input. |
 | 放大这里、恢复大小 | Zoom here, reset zoom | On iPhone or iPad, tap a point within eight seconds to zoom without clicking. Manual zoom stays until reset. |
 | 退出语音 | Stop listening | Release the microphone and resume remote audio. |

@@ -32,7 +32,7 @@ struct VoiceLanguagePicker: View {
 struct VoiceOptionsSheet: View {
     @ObservedObject var session: VoiceSession
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("voice.askBeforeReturn") private var askBeforeReturn = true
+    @AppStorage("voice.askBeforeReturn") private var askBeforeReturn = false
 
     var body: some View {
         NavigationStack {
@@ -41,8 +41,8 @@ struct VoiceOptionsSheet: View {
                     VoiceLanguagePicker()
                     Toggle(mobileActionLabel("发送前确认", "Confirm before sending"), isOn: $askBeforeReturn)
                 } footer: {
-                    Text(mobileActionLabel("说「发送」会按回车。打开后要再说一次「确认发送」。",
-                                           "“Send” presses Return. With this on, you say “Confirm send” first."))
+                    Text(mobileActionLabel("看过内容后说「发送」就会发出。打开后，每次发送前都再问一次。",
+                                           "Once you have seen the text, “Send” sends it. With this on, you are asked every time."))
                 }
                 Section {
                     Toggle(mobileActionLabel("自动聚焦", "Auto Focus"), isOn: $session.focusEnabled)
