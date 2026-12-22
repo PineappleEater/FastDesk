@@ -58,9 +58,9 @@ impl PointerMotion {
         // Slow motion stays precise even on a 4K desktop. At high speed aim
         // for a long-edge traversal in roughly one phone-width stroke.
         let fast = (f32::from(long_edge) / 285.0).clamp(4.0, 12.0);
-        let v = (speed - 50.0).max(0.0) / 540.0;
+        let v = (speed - 50.0).max(0.0) / 475.0;
         let blend = v * v / (1.0 + v * v);
-        let boost = if dragging { 0.55 } else { 1.0 };
+        let boost = if dragging { 0.72 } else { 1.0 };
         let gain = sensitivity * (0.8 + (fast - 0.8) * blend * boost);
         (
             quantize(dx * gain, &mut self.remainder.0),

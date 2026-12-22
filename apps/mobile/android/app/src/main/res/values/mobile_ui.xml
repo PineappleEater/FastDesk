@@ -75,7 +75,7 @@
     <string name="mobile_pad_hold">Hold left</string>
     <string name="mobile_pad_release">Release</string>
     <string name="mobile_pad_scroll">Scroll</string>
-    <string name="mobile_pad_help">Direct touch clicks at your finger. On the bottom pad, tap to click and use the right edge to scroll.\n\nOn the full pad, slide anywhere to move. Tap twice to click or hold the second tap to drag. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
+    <string name="mobile_pad_help">In direct touch, tap to click and slide to move. Pause before sliding to drag. A long press and release right-clicks. On the bottom pad, tap to click and use the right edge to scroll.\n\nOn the full pad, slide anywhere to move. Tap twice to click or hold the second tap to drag. At an edge, lift and quickly resume, or put another finger down before lifting. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
     <string name="video_start">Connecting…</string>
     <string name="video_wait_picture">Waiting for the first picture…</string>
     <string name="video_fallback">Trying H.264 at 720p…</string>

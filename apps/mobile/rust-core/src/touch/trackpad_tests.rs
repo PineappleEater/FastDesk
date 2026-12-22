@@ -125,3 +125,229 @@ fn tap_jitter_and_fine_pointer_corrections_do_not_mix() {
     assert!(matches!(touch(23., Moved, 560)[0], MouseMoveRel { .. }));
     assert!(touch(23., Ended, 600).is_empty());
 }
+fn contact(id: u32, x: f32, y: f32, phase: super::TouchPhase) -> TouchPoint {
+    TouchPoint { id, x, y, phase }
+}
+
+fn drag_to_edge() -> TouchInputTranslator {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 390., 844., 2560, 1600);
+    for (ms, phase) in [(0, Began), (40, Ended), (130, Began)] {
+        assert!(pad
+            .process_touches(&[contact(1, 180., 400., phase)], ms)
+            .is_empty());
+    }
+    assert_eq!(
+        pad.tick_long_press(320),
+        [MouseButton {
+            action: 7,
+            button: 1
+        }]
+    );
+    let movement = pad.process_touches(&[contact(1, 384., 400., Moved)], 500);
+    assert!(matches!(
+        movement.as_slice(),
+        [MouseMoveRel { dx: 1.., .. }]
+    ));
+    pad
+}
+
+#[test]
+fn direct_swipe_never_becomes_drag_even_after_a_pause() {
+    for scale in [1., 3.] {
+        let mut pad = TouchInputTranslator::new(DirectTouch, 400. * scale, 300. * scale, 800, 600);
+        pad.trackpad_units_per_point = scale;
+        for (x, ms, phase) in [
+            (20., 0, Began),
+            (36., 32, Moved),
+            (100., 450, Moved),
+            (100., 470, Ended),
+            (42., 500, Began),
+            (90., 525, Ended),
+        ] {
+            let evs = pad.process_touches(&[contact(1, x * scale, 100., phase)], ms);
+            assert!(evs.iter().all(|ev| matches!(ev, MouseMoveAbs { .. })));
+            if phase == Moved {
+                assert_eq!(evs.len(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn deliberate_drag_anchors_on_original_target_and_long_press_waits_for_lift() {
+    let mut pad = TouchInputTranslator::new(DirectTouch, 400., 300., 800, 600);
+    pad.process_touches(&[contact(1, 80., 100., Began)], 0);
+    assert!(pad.tick_long_press(550).is_empty());
+    let movement = pad.process_touches(&[contact(1, 140., 100., Moved)], 620);
+    assert!(matches!(
+        movement.as_slice(),
+        [
+            MouseMoveAbs { x: 160, .. },
+            MouseButton {
+                action: 7,
+                button: 1
+            },
+            MouseMoveAbs { x: 280, .. }
+        ]
+    ));
+    assert_eq!(
+        pad.process_touches(&[contact(1, 140., 100., Ended)], 680),
+        [
+            MouseMoveAbs {
+                x: 280,
+                y: 200,
+                ref_w: 800,
+                ref_h: 600
+            },
+            MouseButton {
+                action: 8,
+                button: 1
+            }
+        ]
+    );
+    pad.process_touches(&[contact(2, 80., 100., Began)], 1000);
+    assert!(pad.tick_long_press(1500).is_empty());
+    assert!(matches!(
+        pad.process_touches(&[contact(2, 80., 100., Ended)], 1600)
+            .as_slice(),
+        [
+            MouseMoveAbs { .. },
+            MouseButton {
+                action: 7,
+                button: 3
+            },
+            MouseButton {
+                action: 8,
+                button: 3
+            }
+        ]
+    ));
+}
+
+#[test]
+fn tap_then_fast_swipe_is_pointer_motion_only() {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 390., 844., 2560, 1600);
+    for (ms, phase) in [(0, Began), (50, Ended), (110, Began)] {
+        pad.process_touches(&[contact(1, 180., 400., phase)], ms);
+    }
+    assert!(matches!(
+        pad.process_touches(&[contact(1, 204., 400., Moved)], 145)
+            .as_slice(),
+        [MouseMoveRel { .. }]
+    ));
+    assert!(pad.tick_long_press(400).is_empty());
+    assert!(pad
+        .process_touches(&[contact(1, 204., 400., Ended)], 450)
+        .is_empty());
+}
+
+#[test]
+fn edge_lift_rejoins_on_new_finger_without_jump_or_another_press() {
+    let mut pad = drag_to_edge();
+    assert!(pad
+        .process_touches(&[contact(1, 384., 400., Ended)], 520)
+        .is_empty());
+    assert!(pad.needs_release_tick());
+    assert!(pad.tick_long_press(720).is_empty());
+    assert!(pad
+        .process_touches(&[contact(8, 40., 410., Began)], 780)
+        .is_empty());
+    assert!(!pad.needs_release_tick());
+    assert!(matches!(
+        pad.process_touches(&[contact(8, 48., 410., Moved)], 840)
+            .as_slice(),
+        [MouseMoveRel { dx: 1..=20, dy: 0 }]
+    ));
+    assert_eq!(
+        pad.process_touches(&[contact(8, 50., 410., Ended)], 880),
+        [MouseButton {
+            action: 8,
+            button: 1
+        }]
+    );
+    assert!(pad.tick_long_press(1200).is_empty());
+}
+
+#[test]
+fn overlapping_fingers_change_hands_without_wheel_or_button_events() {
+    let mut pad = drag_to_edge();
+    for points in [
+        vec![contact(1, 384., 400., Moved), contact(3, 42., 400., Began)],
+        vec![contact(3, 50., 400., Moved)],
+        vec![contact(3, 52., 400., Moved), contact(1, 384., 400., Ended)],
+    ] {
+        assert!(pad.process_touches(&points, 540).is_empty());
+    }
+    assert!(matches!(
+        pad.process_touches(&[contact(3, 56., 400., Moved)], 600)
+            .as_slice(),
+        [MouseMoveRel { dx: 1..=8, dy: 0 }]
+    ));
+    assert_eq!(
+        pad.process_touches(&[contact(3, 56., 400., Cancelled)], 630),
+        [MouseButton {
+            action: 8,
+            button: 1
+        }]
+    );
+}
+
+#[test]
+fn pending_edge_hold_releases_exactly_once_on_timeout_switch_or_cancel() {
+    for test in 0..4 {
+        let mut pad = drag_to_edge();
+        pad.process_touches(&[contact(1, 384., 400., Ended)], 520);
+        let released = match test {
+            0 => pad.tick_long_press(900),
+            1 => pad.set_mode_releasing(DirectTouch),
+            2 => pad.process_touches(&[contact(1, 384., 400., Cancelled)], 600),
+            _ => pad.process_touches(&[contact(2, 80., 380., Began)], 1000),
+        };
+        assert_eq!(
+            released,
+            [MouseButton {
+                action: 8,
+                button: 1
+            }]
+        );
+        assert!(pad.tick_long_press(1100).is_empty());
+        assert!(!pad.needs_release_tick());
+    }
+}
+
+#[test]
+fn wheel_acceleration_is_density_and_refresh_rate_independent() {
+    fn scroll(scale: f32, count: u64, duration: u64) -> i32 {
+        let mut pad =
+            TouchInputTranslator::new(FullTrackpad, 390. * scale, 844. * scale, 2560, 1600);
+        pad.trackpad_units_per_point = scale;
+        let mut wheel = 0;
+        for i in 0..=count {
+            let phase = if i == 0 { Began } else { Moved };
+            let pt = |id, x: f32| {
+                contact(
+                    id,
+                    (x + 3. * i as f32 / count as f32) * scale,
+                    (125. + 120. * i as f32 / count as f32) * scale,
+                    phase,
+                )
+            };
+            for e in pad.process_touches(&[pt(1, 20.), pt(2, 80.)], duration * i / count) {
+                let HighResScroll {
+                    delta_v,
+                    delta_h: 0,
+                } = e
+                else {
+                    panic!("{e:?}")
+                };
+                wheel += i32::from(delta_v);
+            }
+        }
+        wheel
+    }
+    let slow = scroll(1., 60, 1200);
+    let fast = scroll(1., 12, 200);
+    assert!(slow > 288 && fast > slow);
+    assert!((fast - scroll(3., 24, 200)).abs() < 12);
+    println!("120 pt wheel units: 1.2s={slow}, 0.2s={fast}");
+}

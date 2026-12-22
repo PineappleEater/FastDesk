@@ -870,6 +870,11 @@ pub extern "C" fn fastdesk_mobile_touch_process(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_pending_release(ptr: *const FdTouchTranslator) -> bool {
+    unsafe { ptr.as_ref() }.is_some_and(|t| t.0.needs_release_tick())
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_tick_long_press(
     ptr: *mut FdTouchTranslator,
     now_ms: u64,

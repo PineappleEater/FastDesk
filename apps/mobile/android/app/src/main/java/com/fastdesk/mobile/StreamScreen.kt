@@ -900,7 +900,7 @@ fun StreamScreen(
         panY = panY.coerceIn(-limitY, limitY)
     }
 
-    // Long-press ticker for 480ms right-click recognition with haptic confirmation
+    // Ticks also expire the button hold between edge strokes. Only presses vibrate.
     LaunchedEffect(touchHandle) {
         while (true) {
             delay(85)
@@ -910,7 +910,9 @@ fun StreamScreen(
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
                 if (evs.isNotEmpty()) {
-                    touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (evs.any { it.kind == "mouse_button" && it.action == 7 }) {
+                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    }
                     inputDispatcher.sendEvents(evs)
                 }
             }

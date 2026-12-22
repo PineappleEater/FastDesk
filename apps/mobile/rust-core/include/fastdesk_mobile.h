@@ -266,6 +266,8 @@ size_t fastdesk_mobile_touch_process(
     size_t out_capacity
 );
 
+bool fastdesk_mobile_touch_pending_release(const FdTouchTranslator *ptr);
+
 size_t fastdesk_mobile_touch_tick_long_press(
     FdTouchTranslator *ptr,
     uint64_t now_ms,

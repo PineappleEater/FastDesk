@@ -428,7 +428,7 @@ mod tests {
         );
         let drag_start = dt_cancel.process_touches(
             &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Moved }],
-            1020,
+            1300,
         );
         assert!(drag_start.iter().any(|e| matches!(
             e,
@@ -436,7 +436,7 @@ mod tests {
         )));
         let cancel_evs = dt_cancel.process_touches(
             &[TouchPoint { id: 10, x: 160.0, y: 100.0, phase: TouchPhase::Cancelled }],
-            1040,
+            1340,
         );
         assert!(cancel_evs.iter().any(|e| matches!(
             e,

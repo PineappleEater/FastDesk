@@ -393,6 +393,7 @@ final class VideoCanvasUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            if translator.needsReleaseTick { releaseInput() }
             dismissSwallowedTouches.removeAll()
             ignoredTouches.removeAll()
             activeTouchRefs.removeAll()
@@ -574,14 +575,14 @@ final class VideoCanvasUIView: UIView {
         guard longPressTimer == nil else { return }
         longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
             guard let self else { return }
-            if self.touchIds.isEmpty {
+            if self.touchIds.isEmpty && !self.translator.needsReleaseTick {
                 self.stopLongPressTimer()
                 return
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
             if !evs.isEmpty {
-                if self.containsRightClickPress(evs) {
+                if evs.contains(where: { if case .mouseButton(pressed: true, button: _) = $0 { return true }; return false }) {
                     self.rightClickHaptic.impactOccurred()
                 }
                 self.dispatchEvents(evs)
@@ -826,7 +827,7 @@ final class VideoCanvasUIView: UIView {
             }
         }
         let events = translator.process(points: pts, nowMs: nowMs)
-        if touchIds.isEmpty {
+        if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
         } else {
