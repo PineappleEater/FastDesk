@@ -21,6 +21,8 @@ All notable changes to FastDesk are documented in this file.
 - Explanations moved into small question marks next to the label. They fade in when you hover over them, in smaller text.
 - On iPhone and iPad, zooming in while you work is under More → Zoom while working.
 - Phones and tablets notice a dead connection in 5 to 7 seconds instead of up to 30, and keep trying to reconnect for several minutes instead of three times. They try again right away when the network returns or you come back to the app, and stop when the computer turns the device away.
+- When another device takes over a computer, the first one says which device it was instead of showing a frozen picture. It stays disconnected until you choose Take back. Automatic reconnects no longer take a computer from the device that is using it. The computer and both devices need this version.
+- In full screen on Mac and Windows, the top bar stays visible while the connection is lost.
 
 ### Removed
 

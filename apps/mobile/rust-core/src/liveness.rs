@@ -38,11 +38,23 @@ pub(crate) fn received(connection: &Connection) -> u64 {
     connection.stats().udp_rx.datagrams
 }
 
-/// The host turned this device away: it is paused, or the device or password is
-/// no longer accepted. Trying again would not help. See the close codes in core-proto.
-pub(crate) fn refused(reason: &ConnectionError) -> bool {
-    matches!(reason, ConnectionError::ApplicationClosed(close)
-        if matches!(u64::from(close.error_code), 3 | 4))
+/// Why the host ended the connection, when trying again by itself is wrong.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EndReason {
+    /// The host is paused, or no longer accepts this device or password.
+    Refused,
+    /// The named device controls the host now.
+    TakenOver(String),
+}
+
+/// None means the link failed, and a retry may work. See the close codes in core-proto.
+pub(crate) fn end_reason(reason: &ConnectionError) -> Option<EndReason> {
+    let ConnectionError::ApplicationClosed(close) = reason else { return None };
+    match u64::from(close.error_code) {
+        3 | 4 => Some(EndReason::Refused),
+        7 => Some(EndReason::TakenOver(String::from_utf8_lossy(&close.reason).into_owned())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -134,8 +146,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_refusal_stops_retrying() {
-        for (code, want) in [(0u32, false), (3, true), (4, true), (5, false)] {
+    async fn only_a_refusal_or_takeover_stops_retrying() {
+        let taken = || Some(EndReason::TakenOver("梁的 Mac".into()));
+        for (code, want) in [
+            (0u32, None), (3, Some(EndReason::Refused)), (4, Some(EndReason::Refused)), (5, None), (7, taken()),
+        ] {
             let server = endpoint(vec![ALPN.to_vec()]).await;
             let client = endpoint(vec![]).await;
             let addr = EndpointAddr::from_parts(
@@ -146,9 +161,9 @@ mod tests {
                 server.accept().await.unwrap().await.unwrap()
             });
             let conn = conn.unwrap();
-            peer.close(code.into(), b"test");
+            peer.close(code.into(), "梁的 Mac".as_bytes());
             let reason = tokio::time::timeout(Duration::from_secs(3), conn.closed()).await.unwrap();
-            assert_eq!(refused(&reason), want, "code {code}");
+            assert_eq!(end_reason(&reason), want, "code {code}");
         }
     }
 }

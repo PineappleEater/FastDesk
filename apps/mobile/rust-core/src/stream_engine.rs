@@ -196,6 +196,9 @@ pub struct StreamStatusSnapshot {
     /// The host turned this device away. Reconnecting would not help.
     #[serde(default)]
     pub host_refused: bool,
+    /// Another device controls the host now. This is its name, which may be empty.
+    #[serde(default)]
+    pub taken_over_by: Option<String>,
     /// Core video ingress only. Decoder presentation is outside this layer.
     #[serde(default)]
     pub video_health: String,
@@ -339,6 +342,7 @@ struct StatusState {
     desktop_state: String,
     core_fallback_recommended: bool,
     host_refused: bool,
+    taken_over_by: Option<String>,
     video: Option<VideoHealth>,
 }
 
@@ -373,6 +377,7 @@ impl Default for StatusState {
             desktop_state: "normal".into(),
             core_fallback_recommended: false,
             host_refused: false,
+            taken_over_by: None,
             video: None,
         }
     }
@@ -1104,6 +1109,7 @@ pub fn stream_status() -> StreamStatusSnapshot {
         desktop_state: st.desktop_state.clone(),
         core_fallback_recommended: st.core_fallback_recommended,
         host_refused: st.host_refused,
+        taken_over_by: st.taken_over_by.clone(),
         video_health: st
             .active_video(running, connected, backend)
             .map_or("inactive", |v| v.state(Instant::now()))
@@ -1248,6 +1254,7 @@ pub(crate) fn begin_core_session(
         st.desktop_state = "normal".into();
         st.core_fallback_recommended = false;
         st.host_refused = false;
+        st.taken_over_by = None;
     }
 
     // Ensure any previous Moonlight connection is interrupted & torn down cleanly
@@ -1319,6 +1326,7 @@ pub(crate) fn set_core_connected(
         st.active_display_id = active_display_id.to_string();
         st.core_fallback_recommended = false;
         st.host_refused = false;
+        st.taken_over_by = None;
     }
 }
 
@@ -1399,11 +1407,16 @@ pub(crate) fn set_core_error(my_gen: u64, msg: String, fallback_recommended: boo
     st.core_fallback_recommended = fallback_recommended;
 }
 
-pub(crate) fn set_host_refused(my_gen: u64) {
+pub(crate) fn set_end_reason(my_gen: u64, reason: Option<crate::liveness::EndReason>) {
+    use crate::liveness::EndReason;
     let eng = engine();
     let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
     if eng.session_gen.load(Ordering::SeqCst) == my_gen {
-        st.host_refused = true;
+        match reason {
+            Some(EndReason::Refused) => st.host_refused = true,
+            Some(EndReason::TakenOver(by)) => st.taken_over_by = Some(by),
+            None => {}
+        }
     }
 }
 
@@ -1546,6 +1559,7 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
         st.last_error = None;
         st.core_fallback_recommended = false;
         st.host_refused = false;
+        st.taken_over_by = None;
         st.width = req.width;
         st.height = req.height;
         st.target_fps = req.fps;
@@ -1583,6 +1597,7 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
         st.engine = "moonlight".into();
         st.core_fallback_recommended = false;
         st.host_refused = false;
+        st.taken_over_by = None;
         st.codec = if req.chroma444 {
             "HEVC 10-bit 4:4:4".into()
         } else {

@@ -374,6 +374,12 @@ pub struct ClientHello {
     pub requested: StreamSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_password: Option<String>,
+    /// This app understands `CLOSE_TAKEN_OVER`. See the field in core-proto.
+    #[serde(default)]
+    pub knows_takeover: bool,
+    /// Reconnecting without the user, who may be on another device by now.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 impl std::fmt::Debug for ClientHello {
@@ -1542,6 +1548,7 @@ impl CoreClientSession {
         client_os: OsKind,
         requested: StreamSpec,
         unlock_password: Option<String>,
+        automatic: bool,
     ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -1566,6 +1573,8 @@ impl CoreClientSession {
             resume_session_id: None,
             requested,
             unlock_password,
+            knows_takeover: true,
+            automatic,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
         stream_engine::mark_core_handshake(generation, "client_hello");
@@ -2002,6 +2011,10 @@ pub struct CoreStreamStartRequest {
     pub unlock_password: Option<String>,
     #[serde(default)]
     pub wire_format: u8,
+    /// Set for a reconnect the user did not ask for. It never takes the computer
+    /// from another device.
+    #[serde(default)]
+    pub automatic: bool,
     /// Optional Moonlight/Apollo fallback config used automatically when the peer rejects `fastdesk-core/1`.
     #[serde(default)]
     pub fallback_moonlight: Option<StreamStartRequest>,
@@ -2351,6 +2364,7 @@ async fn establish_core_session(
         client_os,
         spec,
         unlock_pw,
+        req.automatic,
     )
     .await
     {
@@ -2358,9 +2372,7 @@ async fn establish_core_session(
         Err(e) => {
             // The host's reason may arrive just after its answer.
             if let Ok(reason) = tokio::time::timeout(Duration::from_millis(300), conn.closed()).await {
-                if crate::liveness::refused(&reason) {
-                    stream_engine::set_host_refused(my_gen);
-                }
+                stream_engine::set_end_reason(my_gen, crate::liveness::end_reason(&reason));
             }
             conn.close(1u32.into(), b"handshake_failed");
             endpoint.close().await;
@@ -2574,8 +2586,8 @@ async fn establish_core_session(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .active = false;
-        if h_end.session.connection().close_reason().is_some_and(|r| crate::liveness::refused(&r)) {
-            stream_engine::set_host_refused(my_gen);
+        if let Some(reason) = h_end.session.connection().close_reason() {
+            stream_engine::set_end_reason(my_gen, crate::liveness::end_reason(&reason));
         }
         stream_engine::set_core_stopped(my_gen, "远端桌面连接已断开");
     };
@@ -3402,6 +3414,7 @@ mod clipboard_tests {
             OsKind::MacOS,
             StreamSpec::default(),
             None,
+            false,
         )
         .await
         .unwrap();

@@ -837,8 +837,8 @@ fun StreamScreen(
         usingCompatibleVideo = plan.startInCompatibility
         var compatibility = false
         while (isActive) {
-            val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps) else if (established) coreReq.copy(
-                unlock_password = null, fallback_moonlight = null
+            val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
+                unlock_password = null, fallback_moonlight = null, automatic = true
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -907,7 +907,8 @@ fun StreamScreen(
                         if (st.stage == "error" || st.stage == "stopped") {
                             trace.failed()
                             clearRemoteInput(flushBeforeStop = true)
-                            retryIn = if (established && st.isCoreEngine() && !st.hostRefused) reconnect.next() else null
+                            val retry = established && st.isCoreEngine() && !st.hostRefused && st.takenOverBy == null
+                            retryIn = if (retry) reconnect.next() else null
                             reconnecting = retryIn != null
                             nativeSession.stop()
                             break
@@ -2261,6 +2262,10 @@ fun StreamScreen(
                             }
                         }
                     } else if (failed) {
+                        val takenOver = streamStatus?.takenOverBy?.let { name ->
+                            if (name.isEmpty()) words("已被另一台设备接手", "Taken over by another device")
+                            else words("已被 $name 接手", "Taken over by $name")
+                        }
                         Icon(
                             Icons.Outlined.WarningAmber,
                             contentDescription = null,
@@ -2268,14 +2273,14 @@ fun StreamScreen(
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
-                            streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
+                            takenOver ?: streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Row {
                             Button(onClick = { reconnectCancelled = false; retryToken++ }) {
-                                Text(words("重试连接", "Try again"))
+                                Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
                             }
                             TextButton(onClick = onDisconnect) { Text(words("返回", "Back"), color = Color.White) }
                         }

@@ -245,6 +245,14 @@ pub struct ClientHello {
     /// so hosts unlock and activate Super Screen before opening the client stream window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_password: Option<String>,
+    /// This client understands `CLOSE_TAKEN_OVER`. Older ones would reconnect
+    /// at once and take the computer back, so the host leaves them connected.
+    #[serde(default)]
+    pub knows_takeover: bool,
+    /// Reconnecting without the user. The host turns this down while another
+    /// device is in control.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 impl std::fmt::Debug for ClientHello {
@@ -256,6 +264,7 @@ impl std::fmt::Debug for ClientHello {
             .field("timestamp_secs", &self.timestamp_secs)
             .field("hmac_hex", &self.hmac_hex)
             .field("resume_session_id", &self.resume_session_id)
+            .field("automatic", &self.automatic)
             .field("requested", &self.requested)
             .field(
                 "unlock_password",
@@ -821,6 +830,8 @@ mod tests {
             resume_session_id: None,
             requested: StreamSpec::default(),
             unlock_password: Some("super-secret-pin-1234".into()),
+            knows_takeover: true,
+            automatic: false,
         };
         let dbg = format!("{hello:?}");
         assert!(dbg.contains("[REDACTED]"));

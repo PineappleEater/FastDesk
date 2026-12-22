@@ -17,7 +17,7 @@ use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
 use fastdesk_p2p::crypto::{compute_tunnel_hmac, verify_tunnel_hmac};
 use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -25,6 +25,31 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Another device now controls the host. The close reason carries its name.
+pub const CLOSE_TAKEN_OVER: u32 = 7;
+
+fn taken_over_by(reason: &ConnectionError) -> Option<String> {
+    match reason {
+        ConnectionError::ApplicationClosed(c) if u64::from(c.error_code) == u64::from(CLOSE_TAKEN_OVER) => {
+            Some(String::from_utf8_lossy(&c.reason).into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// The name of the device that turned away an automatic reconnect. Call it after
+/// a failed handshake. The close can arrive just after the host's answer.
+pub async fn turned_away_by(conn: &Connection) -> Option<String> {
+    let reason = tokio::time::timeout(Duration::from_millis(300), conn.closed()).await.ok()?;
+    taken_over_by(&reason)
+}
+
+/// Device names go into a single close packet.
+fn close_taken_over(conn: &Connection, by: &str) {
+    let name: String = by.chars().take(60).collect();
+    conn.close(CLOSE_TAKEN_OVER.into(), name.as_bytes());
+}
 
 fn now_unix_secs() -> u64 {
     SystemTime::now()
@@ -571,6 +596,8 @@ struct HostClipboardEchoState {
 struct ActiveHostSession {
     session_id: u64,
     client_ep_id: String,
+    client_name: String,
+    knows_takeover: bool,
     spec: StreamSpec,
     sink: CoreFrameSink,
     encoder: Arc<Box<dyn CoreEncoderSession>>,
@@ -826,6 +853,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         ActiveHostSession {
                             session_id: sid,
                             client_ep_id: remote_ep_str.clone(),
+                            client_name: hello.client_name.clone(),
+                            knows_takeover: hello.knows_takeover,
                             spec: neg.clone(),
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
@@ -872,6 +901,33 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             let mut active_guard = self.active.lock().await;
             if guest && (active_guard.is_some() || !self.aux_sessions.lock().await.is_empty()) {
                 conn.close(3u32.into(), b"host_busy");
+                return;
+            }
+            let viewer = active_guard.as_ref().filter(|s| s.client_ep_id != remote_ep_str);
+            if let Some(viewer) = viewer.filter(|_| hello.automatic) {
+                let name = viewer.client_name.clone();
+                drop(active_guard);
+                let _ = write_json_frame(
+                    &mut ctrl_send,
+                    &ServerHello {
+                        accepted: false,
+                        reject_reason: "另一台设备正在控制这台电脑".into(),
+                        session_id: 0,
+                        resumed: false,
+                        host_name: self.backend.host_name(),
+                        host_os: self.backend.host_os(),
+                        capabilities: self.backend.capabilities(),
+                        negotiated: hello.requested,
+                        displays: Vec::new(),
+                        active_display_id: String::new(),
+                        pre_unlock_attempted: false,
+                        pre_unlock_ok: false,
+                        deferred_display_pending: false,
+                    },
+                )
+                .await;
+                let _ = ctrl_send.finish();
+                close_taken_over(&conn, &name);
                 return;
             }
             let can_resume = hello.resume_session_id.is_some()
@@ -925,6 +981,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     old.clip_stop.store(true, Ordering::Release);
                     old.clip_sync_hint.notify_one();
                     old.encoder.stop_keeping_display();
+                    if old.knows_takeover && old.client_ep_id != remote_ep_str {
+                        let conn = old.active_conn.read().unwrap_or_else(|e| e.into_inner());
+                        close_taken_over(&conn, &hello.client_name);
+                    }
                 }
                 let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
                 let sink = CoreFrameSink::new(conn.clone(), hello.requested.fec_group_size);
@@ -968,6 +1028,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         *active_guard = Some(ActiveHostSession {
                             session_id: sid,
                             client_ep_id: remote_ep_str.clone(),
+                            client_name: hello.client_name.clone(),
+                            knows_takeover: hello.knows_takeover,
                             spec: neg.clone(),
                             sink: sink.clone(),
                             encoder: Arc::clone(&enc_arc),
@@ -1905,6 +1967,7 @@ impl CoreClientSession {
             &client_name,
             client_os,
             None,
+            false,
             requested,
             unlock_password,
             on_sent,
@@ -1970,6 +2033,7 @@ impl CoreClientSession {
         client_name: &str,
         client_os: OsKind,
         resume_session_id: Option<u64>,
+        automatic: bool,
         requested: StreamSpec,
         unlock_password: Option<String>,
         on_sent: impl FnOnce(),
@@ -1993,6 +2057,8 @@ impl CoreClientSession {
             resume_session_id,
             requested,
             unlock_password,
+            knows_takeover: true,
+            automatic,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
         on_sent();
@@ -2319,6 +2385,11 @@ impl CoreClientSession {
         self.conn_broken.load(Ordering::Acquire) || self.current_connection().close_reason().is_some()
     }
 
+    /// The device that took over the host, if that is why this connection ended.
+    pub fn taken_over_by(&self) -> Option<String> {
+        self.current_connection().close_reason().as_ref().and_then(taken_over_by)
+    }
+
     pub fn ms_since_last_control(&self) -> u64 {
         (self.started_at.elapsed().as_millis() as u64)
             .saturating_sub(self.last_control_rx_ms.load(Ordering::Relaxed))
@@ -2344,6 +2415,7 @@ impl CoreClientSession {
         new_conn: Connection,
         updated_spec: StreamSpec,
         unlock_password: Option<String>,
+        automatic: bool,
     ) -> Result<ServerHello, String> {
         let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
             Self::handshake_on_conn(
@@ -2353,6 +2425,7 @@ impl CoreClientSession {
                 &self.client_name,
                 self.client_os,
                 Some(self.current_session_id()),
+                automatic,
                 updated_spec,
                 unlock_password,
                 || {},
@@ -2416,7 +2489,8 @@ impl CoreClientSession {
         new_conn: Connection,
         updated_spec: StreamSpec,
     ) -> Result<ServerHello, String> {
-        self.reconnect_connection(new_conn, updated_spec, None)
+        // Changing the route must not take the computer from another device.
+        self.reconnect_connection(new_conn, updated_spec, None, true)
             .await
     }
 
@@ -3022,6 +3096,92 @@ mod tests {
         accept_task.abort();
         host_ep.close().await;
         client_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_second_device_is_named_and_only_the_user_takes_control_back() {
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let (mac_ep, phone_ep) = (bind_local_endpoint(None).await, bind_local_endpoint(None).await);
+        let server = CoreHostServer::new(
+            Arc::new(DisplayLogBackend { log: Arc::default() }),
+            CoreHostConfig { membership: None, auth_key: keys.auth_key, allowed_clients: None },
+        );
+        let host_id = *host_ep.id().as_bytes();
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&server);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id).await });
+                }
+            }
+        });
+        let dial = |ep: &iroh::Endpoint| {
+            let (ep, addr) = (ep.clone(), host_ep.addr());
+            async move { ep.connect(addr, crate::CORE_ALPN).await.unwrap() }
+        };
+        let attach = |ep: &iroh::Endpoint, name: &str| {
+            let (conn, id, name) = (dial(ep), *ep.id().as_bytes(), name.to_string());
+            async move {
+                CoreClientSession::attach(conn.await, id, keys.auth_key, name, OsKind::MacOS, StreamSpec::default())
+                    .await
+                    .unwrap()
+            }
+        };
+        let ended = |c: Connection| async move {
+            tokio::time::timeout(Duration::from_secs(3), c.closed()).await.expect("still open")
+        };
+
+        let (mac, _mac_streams) = attach(&mac_ep, "MacBook").await;
+        assert_eq!(mac.taken_over_by(), None);
+        let (phone, _phone_streams) = attach(&phone_ep, "梁的 iPhone").await;
+        ended(mac.current_connection()).await;
+        assert!(mac.is_connection_broken());
+        assert_eq!(mac.taken_over_by().as_deref(), Some("梁的 iPhone"));
+
+        // An automatic retry, or a route change, leaves the phone alone.
+        let retry = dial(&mac_ep).await;
+        assert!(mac.reconnect_connection(retry.clone(), StreamSpec::default(), None, true).await.is_err());
+        assert_eq!(turned_away_by(&retry).await.as_deref(), Some("梁的 iPhone"));
+        assert!(phone.current_connection().close_reason().is_none());
+
+        // The user can take it back.
+        let manual = dial(&mac_ep).await;
+        mac.reconnect_connection(manual, StreamSpec::default(), None, false).await.unwrap();
+        assert_eq!(mac.taken_over_by(), None);
+        ended(phone.current_connection()).await;
+        assert_eq!(phone.taken_over_by().as_deref(), Some("MacBook"));
+
+        // Nobody else is there: an automatic retry of a lost session works.
+        mac.close(false).await;
+        ended(mac.current_connection()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let retry = dial(&phone_ep).await;
+        phone.reconnect_connection(retry, StreamSpec::default(), None, true).await.unwrap();
+
+        // The same device replacing its own session is not told that someone took over.
+        let (again, _streams) = attach(&phone_ep, "梁的 iPhone").await;
+        assert_eq!(phone.taken_over_by(), None);
+        assert_eq!(again.taken_over_by(), None);
+
+        // An older client would fight back, so it keeps its frozen picture.
+        let old = dial(&mac_ep).await;
+        let (mut send, mut recv) = old.open_bi().await.unwrap();
+        let now = now_unix_secs();
+        let tag = compute_tunnel_hmac(&keys.auth_key, mac_ep.id().as_bytes(), &host_id, now);
+        write_json_frame(&mut send, &serde_json::json!({
+            "protocol_version": CORE_PROTOCOL_VERSION, "client_name": "Old", "client_os": "macos",
+            "timestamp_secs": now, "hmac_hex": hex::encode(tag), "requested": StreamSpec::default(),
+        })).await.unwrap();
+        let hello: ServerHello = read_json_frame(&mut recv).await.unwrap();
+        assert!(hello.accepted);
+        let (_phone, _streams) = attach(&phone_ep, "梁的 iPhone").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(old.close_reason().is_none());
+
+        accept_task.abort();
+        host_ep.close().await;
     }
 
     #[tokio::test]
@@ -4287,7 +4447,7 @@ mod tests {
             .await
             .unwrap();
         let new_hello = client
-            .reconnect_connection(conn2, spec, None)
+            .reconnect_connection(conn2, spec, None, true)
             .await
             .expect("reconnect onto host 2");
         assert!(!new_hello.resumed, "brand-new host process cannot resume prior session_id");

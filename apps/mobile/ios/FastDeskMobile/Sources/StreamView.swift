@@ -1515,7 +1515,6 @@ struct StreamView: View {
     @StateObject private var link = LinkWatch()
     @State private var streamStartError: String?
 
-
     private let orbSize: CGFloat = 44
 
     private var shouldDimOrb: Bool {
@@ -2379,6 +2378,13 @@ struct StreamView: View {
         return "\(w)×\(h) · \(options.fps)Hz · \(codec)"
     }
 
+    private var takenOver: String? {
+        streamStatus?.taken_over_by.map { name in
+            name.isEmpty ? mobileActionLabel("已被另一台设备接手", "Taken over by another device")
+                         : mobileActionLabel("已被 \(name) 接手", "Taken over by \(name)")
+        }
+    }
+
     private var streamLoadingOverlay: some View {
         VStack(spacing: 12) {
             if reconnecting {
@@ -2396,15 +2402,16 @@ struct StreamView: View {
                 }
                 .controlSize(.small)
             } else if streamEnded {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
                     .font(.title2)
                     .foregroundColor(.orange)
-                Text(streamStartError ?? streamStatus?.status_text ?? mobileActionLabel("视频流连接失败", "Could not connect"))
+                Text(streamStartError ?? takenOver ?? streamStatus?.status_text ?? mobileActionLabel("视频流连接失败", "Could not connect"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
-                    Button(mobileActionLabel("重试连接", "Try again"), action: retryManually)
+                    Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                           action: retryManually)
                     .mobileButton(prominent: true)
                     .controlSize(.small)
 
@@ -2674,6 +2681,7 @@ struct StreamView: View {
             if terminal {
                 stopLiveStream()
                 guard sawCoreVideo, launchFailed || isCore, status?.host_refused != true,
+                      status?.taken_over_by == nil,
                       let delay = plan.next() else {
                     reconnecting = false
                     return
@@ -2803,6 +2811,7 @@ struct StreamView: View {
             fec_group_size: 4,
             unlock_password: savedUnlockPw,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC),
+            automatic: automatic,
             fallback_moonlight: fallbackMoonlight
         )
 

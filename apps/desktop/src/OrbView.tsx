@@ -314,7 +314,7 @@ export default function OrbView() {
   }
 
   const syncFsTopbarHover = useCallback((activate = false) => {
-    const hovered = sharing.current || listening.current || fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
+    const hovered = streamHealthStatusRef.current !== "connected" || sharing.current || listening.current || fsCapsuleHoveredRef.current || fsDisplayPickerActiveRef.current;
     if (hovered) {
       if (activate) {
         invoke("set_topbar_hover", { hovered: true }).catch(() => {});
@@ -323,6 +323,11 @@ export default function OrbView() {
     }
     invoke("set_topbar_hover", { hovered: false }).catch(() => {});
   }, []);
+
+  // In full screen, keep the bar down while the picture is frozen.
+  useEffect(() => {
+    syncFsTopbarHover(true);
+  }, [streamHealth.status, syncFsTopbarHover]);
 
   const setDisplayPickerActive = useCallback(
     (active: boolean) => {
@@ -1917,7 +1922,7 @@ export default function OrbView() {
   }
 
   const hostName = resolveOrbHostName(tel.host_name);
-  const fsCapsuleVisible = fsPinTopbar || voiceVisible || fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
+  const fsCapsuleVisible = fsPinTopbar || streamHealth.status !== "connected" || voiceVisible || fsBarVisible || fsDisplayPickerActive || menuOpen || Boolean(betterRouteOffer);
 
   const topbarElement = (
     <div
@@ -2099,9 +2104,16 @@ export default function OrbView() {
                 )}
               </span>
             </span>
-          ) : streamHealth.status === "disconnected" ? (
-            <span className="topbar-health-pill disconnected" data-testid="topbar-health-disconnected">
-              <span>{tr("连接已断开", "Disconnected")}</span>
+          ) : streamHealth.status === "disconnected" || streamHealth.status === "taken_over" ? (
+            <span className="topbar-health-pill disconnected" data-testid={`topbar-health-${streamHealth.status}`}>
+              <span className="topbar-health-text" title={streamHealth.message}>
+                {streamHealth.status === "disconnected"
+                  ? tr("连接已断开", "Disconnected")
+                  : tr(
+                      `已被${streamHealth.message ? ` ${streamHealth.message} ` : "另一台设备"}接手`,
+                      `Taken over by ${streamHealth.message || "another device"}`
+                    )}
+              </span>
               <button
                 type="button"
                 className="topbar-reconnect-btn"
@@ -2126,7 +2138,7 @@ export default function OrbView() {
                   });
                 }}
               >
-                {tr("重连", "Reconnect")}
+                {streamHealth.status === "taken_over" ? tr("接回", "Take back") : tr("重连", "Reconnect")}
               </button>
             </span>
           ) : notice || reconfiguring || switchingRoute || switchingDisplayId || tel?.last_shortcut ? (

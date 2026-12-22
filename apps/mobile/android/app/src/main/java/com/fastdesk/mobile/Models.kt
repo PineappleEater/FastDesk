@@ -569,6 +569,7 @@ data class CoreStreamStartRequestDto(
     val fec_group_size: Int = 4,
     val unlock_password: String? = null,
     val wire_format: Int = 1,
+    val automatic: Boolean = false,
     val fallback_moonlight: StreamStartRequestDto? = null
 ) {
     // Preserve the chosen display and privacy settings. A decode retry must
@@ -612,6 +613,8 @@ data class StreamStatusResp(
     val coreFallbackRecommended: Boolean = false,
     @SerialName("host_refused")
     val hostRefused: Boolean = false,
+    @SerialName("taken_over_by")
+    val takenOverBy: String? = null,
     val error: String? = null
 ) {
     fun isCoreEngine(): Boolean = engine.equals("core", ignoreCase = true)
