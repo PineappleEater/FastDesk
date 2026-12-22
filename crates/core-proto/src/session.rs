@@ -123,6 +123,12 @@ pub trait CoreEncoderSession: Send + Sync {
 
     /// Cleanly stop capture & encoding when the session terminates.
     fn stop(&self);
+
+    /// Like [`stop`](Self::stop), but the host may keep its virtual display for a short while so the
+    /// same viewer can reconnect without another display switch.
+    fn stop_keeping_display(&self) {
+        self.stop();
+    }
 }
 
 /// Platform-specific media + input backend for `CoreHostServer`.
@@ -145,6 +151,9 @@ pub trait CoreMediaBackend: Send + Sync + 'static {
     fn handle_input(&self, event: CoreInputEvent);
 
     fn lock_host_screen(&self) {}
+
+    /// Restore the host's own displays now if a virtual display is still kept from an ended session.
+    fn release_idle_display(&self) {}
 
     /// Attempt to unlock a locked Windows desktop (Winlogon) BEFORE `start_session` applies display
     /// topology, so Super Screen initializes immediately without a visible post-connect switch.
@@ -628,6 +637,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             sess.clip_sync_hint.notify_one();
             sess.encoder.stop();
         }
+        self.backend.release_idle_display();
     }
 
     /// Handle a single accepted `iroh` QUIC connection whose ALPN is `CORE_ALPN`.
@@ -914,7 +924,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 if let Some(old) = active_guard.take() {
                     old.clip_stop.store(true, Ordering::Release);
                     old.clip_sync_hint.notify_one();
-                    old.encoder.stop();
+                    old.encoder.stop_keeping_display();
                 }
                 let sid = SESSION_ID_SEQ.fetch_add(1, Ordering::Relaxed);
                 let sink = CoreFrameSink::new(conn.clone(), hello.requested.fec_group_size);
@@ -1641,9 +1651,16 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             if let Some(sess) = active_guard.take() {
                 sess.clip_stop.store(true, Ordering::Release);
                 sess.clip_sync_hint.notify_one();
-                sess.encoder.stop();
+                let lock_host = disconnect_requested && lock_on_disconnect;
+                // Display changes are unreliable on the lock screen, so restore before locking.
+                // A guest's host user is likely at the machine and needs the monitors back at once.
+                if lock_host || guest {
+                    sess.encoder.stop();
+                } else {
+                    sess.encoder.stop_keeping_display();
+                }
                 self.backend.handle_input(CoreInputEvent::ResetInput);
-                if disconnect_requested && lock_on_disconnect {
+                if lock_host {
                     self.backend.lock_host_screen();
                 }
             }
@@ -2583,9 +2600,15 @@ impl CoreClientSession {
     }
 
     pub async fn close(&self, lock_host: bool) {
-        let _ = self
-            .send_control(ControlMessage::Disconnect { lock_host })
-            .await;
+        // Closing a QUIC connection drops stream data the host has not received yet, which used to lose
+        // `Disconnect` (and with it "lock on disconnect"). Wait briefly until the host has it.
+        let _ = tokio::time::timeout(Duration::from_millis(200), async {
+            let mut w = self.ctrl_send.lock().await;
+            write_json_frame(&mut *w, &ControlMessage::Disconnect { lock_host }).await?;
+            w.finish().map_err(|e| e.to_string())?;
+            w.stopped().await.map(|_| ()).map_err(|e| e.to_string())
+        })
+        .await;
         if let Ok(mut tasks) = self.reader_tasks.lock() {
             for t in tasks.drain(..) {
                 t.abort();
@@ -2823,6 +2846,179 @@ mod tests {
             }
         }
         assert_eq!(starts.load(Ordering::SeqCst),1);
+        accept_task.abort();
+        host_ep.close().await;
+        client_ep.close().await;
+    }
+
+    /// Records how the server ends sessions: "keep", "stop", "lock" or "release".
+    struct DisplayLogBackend {
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    struct DisplayLogEncoder {
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl CoreEncoderSession for DisplayLogEncoder {
+        fn set_bitrate(&self, _bitrate_kbps: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn force_idr(&self) {}
+        fn set_display(
+            &self,
+            _w: u32,
+            _h: u32,
+            _fps: u32,
+            _mode: DisplayMode,
+            _dpi: Option<u32>,
+            _target_id: Option<String>,
+        ) -> Result<
+            (
+                u32,
+                u32,
+                u32,
+                DisplayMode,
+                Option<u32>,
+                String,
+                Vec<RemoteDisplayInfo>,
+            ),
+            String,
+        > {
+            Err("unused".into())
+        }
+        fn set_privacy_screen(&self, _enabled: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&self) {
+            self.log.lock().unwrap().push("stop");
+        }
+        fn stop_keeping_display(&self) {
+            self.log.lock().unwrap().push("keep");
+        }
+    }
+
+    impl CoreMediaBackend for DisplayLogBackend {
+        fn host_name(&self) -> String {
+            "DisplayLog-Host".into()
+        }
+        fn host_os(&self) -> OsKind {
+            OsKind::Windows
+        }
+        fn capabilities(&self) -> HostCapabilities {
+            HostCapabilities {
+                codecs: vec![VideoCodec::Hevc],
+                supports_444: true,
+                supports_10bit: true,
+                supports_virtual_display: true,
+                supports_privacy_screen: true,
+                supports_dynamic_bitrate: true,
+                supports_vfr: false,
+                supports_input_seq: true,
+                supports_clipboard: false,
+            }
+        }
+        fn start_session(
+            &self,
+            spec: StreamSpec,
+            _sink: CoreFrameSink,
+        ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+            Ok((
+                spec,
+                Box::new(DisplayLogEncoder {
+                    log: Arc::clone(&self.log),
+                }),
+            ))
+        }
+        fn handle_input(&self, _event: CoreInputEvent) {}
+        fn lock_host_screen(&self) {
+            self.log.lock().unwrap().push("lock");
+        }
+        fn release_idle_display(&self) {
+            self.log.lock().unwrap().push("release");
+        }
+    }
+
+    #[tokio::test]
+    async fn display_is_kept_only_when_a_quick_reconnect_is_expected() {
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let server = CoreHostServer::new(
+            Arc::new(DisplayLogBackend {
+                log: Arc::clone(&log),
+            }),
+            CoreHostConfig {
+                membership: None,
+                auth_key: keys.auth_key,
+                allowed_clients: None,
+            },
+        );
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let srv_accept = Arc::clone(&server);
+        let ep_accept = host_ep.clone();
+        let accept_task = tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    let s = Arc::clone(&srv_accept);
+                    tokio::spawn(async move { s.handle_connection(conn, host_id_bytes).await });
+                }
+            }
+        });
+        let connect = || async {
+            let conn = client_ep
+                .connect(host_ep.addr(), crate::CORE_ALPN)
+                .await
+                .unwrap();
+            CoreClientSession::attach(
+                conn,
+                *client_ep.id().as_bytes(),
+                keys.auth_key,
+                "Mac-Client".into(),
+                OsKind::MacOS,
+                StreamSpec::default(),
+            )
+            .await
+            .unwrap()
+        };
+        let expect = |want: Vec<&'static str>| {
+            let log = Arc::clone(&log);
+            async move {
+                for _ in 0..100 {
+                    if log.lock().unwrap().len() >= want.len() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                assert_eq!(std::mem::take(&mut *log.lock().unwrap()), want);
+            }
+        };
+
+        // An ordinary disconnect may be followed by a reconnect.
+        let (client, _streams) = connect().await;
+        client.close(false).await;
+        expect(vec!["keep"]).await;
+
+        // "Disconnect and lock" restores the displays first, then locks.
+        let (client, _streams) = connect().await;
+        client.close(true).await;
+        expect(vec!["stop", "lock"]).await;
+
+        // A new viewer replacing the current one reuses its display.
+        let (_old, _old_streams) = connect().await;
+        let (client, _streams) = connect().await;
+        expect(vec!["keep"]).await;
+        client.close(false).await;
+        expect(vec!["keep"]).await;
+
+        // Turning the host off must not leave the monitors dark, with or without a session.
+        server.stop_active_session().await;
+        expect(vec!["release"]).await;
+        let (_client, _streams) = connect().await;
+        server.stop_active_session().await;
+        expect(vec!["stop", "release"]).await;
+
         accept_task.abort();
         host_ep.close().await;
         client_ep.close().await;

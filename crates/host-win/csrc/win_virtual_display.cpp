@@ -759,11 +759,17 @@ static bool enforce_gdi_mode(const wchar_t *gdi_name, int w, int h, int fps, boo
     return (rc == DISP_CHANGE_SUCCESSFUL);
 }
 
+static void sync_vdd_thread_desktop();
+
 struct VddManager {
     std::mutex mtx;
     HANDLE h_dev = INVALID_HANDLE_VALUE;
     std::atomic<bool> ping_running{false};
     std::thread ping_thread;
+
+    // Non-zero while no session uses the virtual display but it is kept for a quick reconnect:
+    // GetTickCount64() value at which the ping thread restores the physical displays. Guarded by mtx.
+    ULONGLONG linger_deadline = 0;
 
     bool vdd_active = false;
     int active_mode = 0; // 0 = Physical, 1 = SuperScreen, 2 = VirtualExtended
@@ -798,17 +804,30 @@ struct VddManager {
         if (ping_running.load(std::memory_order_relaxed)) return;
         HANDLE h = h_dev;
         if (h == INVALID_HANDLE_VALUE) return;
+        // The thread ends by itself after an expired linger. It never blocks on mtx, so joining is safe here.
+        if (ping_thread.joinable()) ping_thread.join();
         ping_running.store(true, std::memory_order_release);
         ping_thread = std::thread([this]() {
+            int ticks = 0;
             while (ping_running.load(std::memory_order_acquire)) {
-                for (int i = 0; i < 15 && ping_running.load(std::memory_order_acquire); ++i) {
-                    Sleep(100);
-                }
+                Sleep(100);
+                ++ticks;
                 if (!ping_running.load(std::memory_order_acquire)) break;
                 HANDLE cur = INVALID_HANDLE_VALUE;
                 {
-                    std::lock_guard<std::mutex> lk(mtx);
-                    if (!vdd_active) continue;
+                    std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+                    if (!lk.owns_lock()) continue;
+                    if (linger_deadline != 0 && GetTickCount64() >= linger_deadline) {
+                        vdd_log("No reconnect within the keep-alive window, restoring physical displays");
+                        sync_vdd_thread_desktop();
+                        restore_physical_locked();
+                        CloseHandle(h_dev);
+                        h_dev = INVALID_HANDLE_VALUE;
+                        ping_running.store(false, std::memory_order_release);
+                        return;
+                    }
+                    if (ticks < 15 || !vdd_active) continue;
+                    ticks = 0;
                     cur = h_dev;
                 }
                 if (cur != INVALID_HANDLE_VALUE) {
@@ -816,6 +835,11 @@ struct VddManager {
                 }
             }
         });
+    }
+
+    ~VddManager() {
+        // The ping thread stays joinable after an expired linger; std::thread must be joined before exit.
+        stop_ping_unlocked();
     }
 
     void stop_ping_unlocked() {
@@ -837,6 +861,7 @@ struct VddManager {
     }
 
     void restore_physical_locked() {
+        linger_deadline = 0;
         FdVddAddOut removed_out = vdd_out;
         bool had_vdd = vdd_active;
         remove_vdd_locked();
@@ -943,19 +968,22 @@ struct VddManager {
 
 static VddManager g_vdd;
 
-static bool apply_super_screen_topology(const FdVddAddOut &add_out, int w, int h, int fps, std::wstring &out_gdi) {
+static bool apply_super_screen_topology(const FdVddAddOut &add_out, int w, int h, int fps, bool reused, std::wstring &out_gdi) {
     // Activate ONLY the SudoVDA virtual display path -> turns OFF all physical & third-party virtual
     // monitors (built-in privacy + pure single Super Screen + RTX zero-copy same_gpu capture!).
     // Retry up to 8 times with 150ms settle spacing to eliminate IddCx hotplug rc=1610 races!
     bool applied_ok = false;
     DISPLAYCONFIG_PATH_INFO last_clean = {};
-    for (int attempt = 0; attempt < 8; ++attempt) {
+    LUID src_ad = {};
+    UINT32 src_id = 0;
+    // A display kept from the previous session is usually still the only active one: nothing to switch.
+    const bool already_single = reused && count_active_display_paths() == 1
+        && query_gdi_name_and_source(add_out.AdapterLuid, add_out.TargetId, true, out_gdi, src_ad, src_id);
+    for (int attempt = 0; !already_single && attempt < 8; ++attempt) {
         if (attempt > 0) {
             Sleep(150);
         }
         DISPLAYCONFIG_PATH_INFO raw_path = {};
-        LUID src_ad = {};
-        UINT32 src_id = 0;
         if (!query_gdi_name_and_source(add_out.AdapterLuid, add_out.TargetId, false, out_gdi, src_ad, src_id, &raw_path)) {
             vdd_log("SuperScreen lookup miss attempt=%d target=%u", attempt, add_out.TargetId);
             continue;
@@ -996,11 +1024,15 @@ static bool apply_super_screen_topology(const FdVddAddOut &add_out, int w, int h
         }
         vdd_log("SetDisplayConfig(SuperScreen) attempt=%d failed rc=%ld", attempt, rc);
     }
-    if (!applied_ok) {
+    if (!applied_ok && !already_single) {
         return false;
     }
 
-    Sleep(200);
+    if (already_single) {
+        vdd_log("Reusing the virtual display kept from the previous session");
+    } else {
+        Sleep(200);
+    }
 
     // Enforce pure single-screen invariant: verify QDC_ONLY_ACTIVE_PATHS has active_paths == 1!
     UINT32 active_cnt = count_active_display_paths();
@@ -1019,8 +1051,6 @@ static bool apply_super_screen_topology(const FdVddAddOut &add_out, int w, int h
     }
 
     // Re-query active GDI name (source ID may shift after SetDisplayConfig)
-    LUID src_ad = {};
-    UINT32 src_id = 0;
     if (!query_gdi_name_and_source(add_out.AdapterLuid, add_out.TargetId, true, out_gdi, src_ad, src_id)) {
         vdd_log("SuperScreen active GDI lookup failed for target=%u", add_out.TargetId);
         return false;
@@ -1405,6 +1435,34 @@ void fd_host_win_vdd_teardown(void) {
     }
 }
 
+// End of a session: keep the virtual display for `keep_ms` so a quick reconnect can reuse it, then
+// restore the physical displays. Falls back to an immediate teardown when there is nothing to keep.
+void fd_host_win_vdd_release(int keep_ms) {
+    fd_host_win_set_privacy_curtain(0);
+    {
+        std::lock_guard<std::mutex> lk(g_vdd.mtx);
+        if (keep_ms > 0 && g_vdd.vdd_active && g_vdd.ping_running.load(std::memory_order_acquire)) {
+            g_vdd.linger_deadline = GetTickCount64() + (ULONGLONG)keep_ms;
+            vdd_log("Session ended, keeping virtual display for %d ms", keep_ms);
+            return;
+        }
+    }
+    fd_host_win_vdd_teardown();
+}
+
+// Restore the physical displays now if the virtual display is only being kept for a reconnect.
+// Leaves a live session's display alone.
+void fd_host_win_vdd_end_keep(void) {
+    // Checked and restored under one lock so a session starting right now cannot lose its display.
+    std::lock_guard<std::mutex> lk(g_vdd.mtx);
+    if (g_vdd.linger_deadline == 0) return;
+    sync_vdd_thread_desktop();
+    g_vdd.restore_physical_locked();
+    CloseHandle(g_vdd.h_dev);
+    g_vdd.h_dev = INVALID_HANDLE_VALUE;
+    g_vdd.stop_ping_unlocked(); // The ping thread only try-locks mtx, so joining it here cannot deadlock.
+}
+
 // Apply display mode:
 //   mode: 0 = Physical, 1 = SuperScreen (virtual only + physical off), 2 = VirtualExtended (physical + virtual)
 //   dpi_percent: 0 = auto-recommended for SuperScreen/VirtualExtended, or explicit 100..300
@@ -1470,6 +1528,7 @@ int fd_host_win_vdd_apply_mode(
 
     // Mode 1 (SuperScreen) or Mode 2 (VirtualExtended)
     std::unique_lock<std::mutex> lk(g_vdd.mtx);
+    g_vdd.linger_deadline = 0;
     if (!g_vdd.ensure_device_locked()) {
         vdd_log("fd_host_win_vdd_apply_mode(mode=%d): ensure_device_locked failed — SudoVDA unavailable", mode);
         fprintf(stderr, "[FastDesk VDD] SudoVDA driver not available on this host\n");
@@ -1564,7 +1623,7 @@ int fd_host_win_vdd_apply_mode(
 
         gdi_name.clear();
         bool topo_ok = (mode == 1)
-            ? apply_super_screen_topology(g_vdd.vdd_out, width, height, fps, gdi_name)
+            ? apply_super_screen_topology(g_vdd.vdd_out, width, height, fps, !need_create, gdi_name)
             : apply_extended_topology(g_vdd.vdd_out, width, height, fps, gdi_name);
 
         if (topo_ok && !gdi_name.empty()) {

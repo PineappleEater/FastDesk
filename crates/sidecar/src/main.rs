@@ -2072,6 +2072,7 @@ mod win_native {
     }
 
     pub fn lock_workstation() -> Result<(), String> {
+        fastdesk_host_win::release_kept_display();
         let ok = unsafe { LockWorkStation() };
         if ok != 0 {
             Ok(())

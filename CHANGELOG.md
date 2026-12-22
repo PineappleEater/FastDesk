@@ -14,6 +14,11 @@ All notable changes to FastDesk are documented in this file.
 - The bottom trackpad moves the pointer at a constant ratio and slows it down when zoomed. Fit or fill the video area with one tap, pinch the picture to zoom and move two fingers to pan. Two fingers on the pad still scroll the remote document.
 - On phones and tablets, swipe to move the pointer in Direct Touch and pause before sliding to drag. In full-screen trackpad mode, switch fingers during a drag or briefly lift at the edge and continue. Two-finger scrolling and the scroll strip coast on release using system motion settings. Touch again to stop.
 - Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
+- After you disconnect, a Windows host keeps its virtual display for 10 seconds. Reconnecting within that time skips the display switch, and the picture returns in under a second instead of about four. The monitors come back after 10 seconds, or at once when you disconnect and lock, when a guest session ends or when you turn hosting off.
+
+### Fixed
+
+- "Lock on disconnect" could be lost because the connection closed before the host had received the request.
 
 ## [0.3.19] - 2026-12-22
 
