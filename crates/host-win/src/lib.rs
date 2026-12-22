@@ -21,6 +21,8 @@ use fastdesk_proto::{OsKind, RemoteDisplayInfo};
 use std::ffi::c_void;
 #[cfg(target_os = "windows")]
 use std::ffi::{c_char, CString};
+#[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use std::sync::Mutex;
@@ -101,6 +103,8 @@ extern "C" {
     fn fd_host_win_vdd_is_available() -> i32;
     fn fd_host_win_vdd_recover_if_needed();
     fn fd_host_win_vdd_teardown();
+    fn fd_host_win_vdd_release(keep_ms: i32);
+    fn fd_host_win_vdd_end_keep();
     fn fd_host_win_set_privacy_curtain(enabled: i32);
     fn fd_host_win_vdd_apply_mode(
         mode: i32,
@@ -932,6 +936,46 @@ struct WinCoreEncoderSession {
     input_tx: std::sync::mpsc::Sender<WinInputCmd>,
     deferred_display: Mutex<Option<(DisplayMode, u32, u32, u32, Option<u32>)>>,
     secondary_display: bool,
+    /// The display is released once: a late `Drop` must not touch a newer session's display.
+    display_released: AtomicBool,
+}
+
+/// Restore the physical displays if an ended session's virtual display is still being kept.
+/// Call before locking Windows: display changes are unreliable on the lock screen.
+#[cfg(target_os = "windows")]
+pub fn release_kept_display() {
+    unsafe { fd_host_win_vdd_end_keep() }
+}
+
+/// How long the virtual display outlives a session so that a quick reconnect skips the display switch.
+#[cfg(target_os = "windows")]
+const KEEP_DISPLAY_MS: i32 = 10_000;
+
+#[cfg(target_os = "windows")]
+impl WinCoreEncoderSession {
+    fn stop_session(&self, keep_display_ms: i32) {
+        let ptr = {
+            let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *g, std::ptr::null_mut())
+        };
+        if !ptr.is_null() {
+            unsafe { fd_host_win_capture_stop(ptr) };
+        }
+        // Only the primary session owns virtual display & privacy curtain lifecycle; closing an
+        // auxiliary monitor window MUST NEVER disturb VDD or primary display topology!
+        if self.secondary_display || self.display_released.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        unsafe {
+            fd_host_win_set_privacy_curtain(0);
+            fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
+            if keep_display_ms > 0 && fd_host_win_is_session_locked() == 0 {
+                fd_host_win_vdd_release(keep_display_ms);
+            } else {
+                fd_host_win_vdd_teardown();
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1386,24 +1430,11 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     }
 
     fn stop(&self) {
-        let ptr = {
-            let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
-            let p = *g;
-            *g = std::ptr::null_mut();
-            p
-        };
-        if !ptr.is_null() {
-            unsafe { fd_host_win_capture_stop(ptr) };
-        }
-        // Only the primary session owns virtual display & privacy curtain lifecycle; closing an
-        // auxiliary monitor window MUST NEVER disturb VDD or primary display topology!
-        if !self.secondary_display {
-            unsafe {
-                fd_host_win_set_privacy_curtain(0);
-                fd_host_win_set_input_monitor_rect(0, 0, 0, 0);
-                fd_host_win_vdd_teardown();
-            }
-        }
+        self.stop_session(0);
+    }
+
+    fn stop_keeping_display(&self) {
+        self.stop_session(KEEP_DISPLAY_MS);
     }
 }
 
@@ -1632,6 +1663,7 @@ impl CoreMediaBackend for WinCoreBackend {
                         input_tx: self.input_tx.clone(),
                         deferred_display: Mutex::new(None),
                         secondary_display: true,
+                        display_released: AtomicBool::new(false),
                     }),
                 ));
             }
@@ -1774,6 +1806,7 @@ impl CoreMediaBackend for WinCoreBackend {
                     input_tx: self.input_tx.clone(),
                     deferred_display: Mutex::new(deferred_display),
                     secondary_display: false,
+                    display_released: AtomicBool::new(false),
                 }),
             ))
         }
@@ -1796,7 +1829,15 @@ impl CoreMediaBackend for WinCoreBackend {
     fn lock_host_screen(&self) {
         #[cfg(target_os = "windows")]
         unsafe {
+            fd_host_win_vdd_end_keep();
             fd_host_win_lock_workstation();
+        }
+    }
+
+    fn release_idle_display(&self) {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            fd_host_win_vdd_teardown();
         }
     }
 
