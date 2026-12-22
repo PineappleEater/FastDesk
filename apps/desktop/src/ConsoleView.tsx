@@ -3291,12 +3291,7 @@ export default function ConsoleView({
                 <span className="fd-header-title">{tr("正在发现设备", "Discovering Devices")}</span>
               </span>
             ) : (
-              <>
-                <span className="fd-header-title">{tr("全部设备", "All Devices")}</span>
-                <span className="fd-rtt-chip">
-                  {tr(`${sortedDevices.length} 台`, `${sortedDevices.length}`)}
-                </span>
-              </>
+              <span className="fd-header-title">{tr("全部设备", "All Devices")}</span>
             )}
           </div>
 
@@ -4423,6 +4418,7 @@ export default function ConsoleView({
           ) : (
             <section className="fd-stage">
               <div className="fd-all-toolbar">
+                <strong className="fd-section-title">{tr("电脑", "Computers")}<span>{sortedDevices.length}</span></strong>
                 <button
                   className="fd-btn-primary"
                   onClick={() => {
