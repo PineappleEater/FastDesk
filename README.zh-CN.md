@@ -59,7 +59,7 @@
   </picture>
 </p>
 
-在 Mac 上让本地 Agent 协助远程操作，请看 [Agent 与 MCP 配置](docs/local-agent.md)（英文）。
+想让 Mac 上的 Codex、Claude Code 等 AI 应用使用你的其他电脑，请看 [AI 与 MCP 配置](docs/local-agent.md)（英文）。
 
 ## 下载
 

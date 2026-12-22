@@ -423,3 +423,10 @@ export interface StreamHealthEvent {
   message: string;
 }
 
+
+export interface AgentStatus {
+  /** False on a guest connection, whose owner did not agree to AI. */
+  available: boolean;
+  allowed: boolean;
+  activity: "idle" | "working" | "waiting" | "paused";
+}

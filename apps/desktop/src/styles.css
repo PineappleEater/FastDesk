@@ -2841,16 +2841,27 @@ select {
   }
 }
 
-.topbar-icon-btn.fd-stop-agent {
+.fd-agent-name,
+.fd-agent-command {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar-icon-btn.fd-agent-turn {
   display: inline-flex;
   width: auto;
   flex: none;
   gap: 4px;
   padding: 0 8px;
-  color: var(--danger);
-  background: var(--danger-soft);
+  color: var(--accent);
+  background: var(--accent-soft);
   font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
+}
+
+.topbar-icon-btn.fd-agent-turn.waiting {
+  color: var(--text-2);
 }
 
 .cc-menu.cc-voice-picker {
@@ -2870,18 +2881,9 @@ select {
 
 .cc-voice-picker button:hover,
 .cc-voice-picker button:focus-visible { background: var(--liquid-pill-bg); }
-.cc-voice-picker svg { flex: none; margin-top: 1px; }
-.cc-voice-picker button:first-child svg { color: var(--accent); }
+.cc-voice-picker button > svg { flex: none; margin-top: 1px; }
+.cc-voice-picker button:first-child > svg { color: var(--accent); }
 .cc-voice-picker strong { font-size: var(--fs-md); font-weight: var(--fw-strong); }
-.cc-voice-picker small {
-  display: block;
-  margin-top: 4px;
-  font-size: var(--fs-sm);
-  line-height: 1.45;
-  color: var(--text-2);
-  white-space: normal;
-}
-
 .cc-section-label {
   padding: 4px 8px 2px;
   font-size: var(--fs-xs);
@@ -4593,15 +4595,6 @@ select {
   margin-top: 4px;
 }
 
-.fd-clip-foot {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  text-align: center;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
 .topbar-hover-tip {
   position: fixed;
   z-index: 950;
@@ -4647,13 +4640,6 @@ select {
 .cc-item.cc-filter-item {
   min-height: 36px;
   padding: 4px 10px;
-}
-
-.cc-filter-note {
-  padding: 2px 10px 4px;
-  font-size: var(--fs-xs);
-  line-height: 1.3;
-  color: var(--text-2);
 }
 
 .cc-item-stack {
@@ -5071,7 +5057,7 @@ select {
   flex-shrink: 0;
 }
 
-.fd-help button {
+.fd-help > :is(button, .fd-help-mark) {
   display: grid;
   place-items: center;
   width: 22px;
@@ -5082,7 +5068,7 @@ select {
   cursor: help;
 }
 
-.fd-help button:is(:hover, :focus-visible, [aria-expanded=true]) {
+.fd-help > :is(button:is(:hover, :focus-visible, [aria-expanded=true]), .fd-help-mark:hover) {
   color: var(--text-1);
   background: var(--bg-hover);
 }
@@ -5094,11 +5080,34 @@ select {
   background: var(--bg-surface);
   box-shadow: var(--shadow-pop);
   color: var(--text-1);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
   line-height: 1.5;
-  padding: 8px 12px;
+  text-align: left;
+  padding: 6px 10px;
   border-radius: var(--button-radius);
   overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: fdTipIn 160ms ease both;
+}
+
+.fd-help-tip.closing {
+  animation: fdTipOut 160ms ease both;
+}
+
+@keyframes fdTipIn { from { opacity: 0; } }
+@keyframes fdTipOut { to { opacity: 0; } }
+
+/* In a menu row the mark must not make the row taller. */
+.fd-help > .fd-help-mark {
+  margin: -4px 0;
+}
+
+.fd-tip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 @media (min-width: 1160px) {
@@ -5467,8 +5476,9 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-pf-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fd-pf-bar > span:empty { flex: 1; }
 .fd-pf-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 14px; border-radius: var(--radius-card); background: var(--bg-subtle); }
-.fd-pf-form label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--fs-sm); color: var(--text-2); }
+.fd-pf-form :is(label, .fd-pf-field) { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--fs-sm); color: var(--text-2); }
 .fd-pf-form .fd-select { width: 100%; }
+.fd-pf-label { display: flex; align-items: center; gap: 4px; margin: -4px 0; }
 .fd-pf-form .wide, .fd-pf-form p, .fd-pf-submit { grid-column: 1 / -1; }
 .fd-pf-form .fd-pf-check { flex-direction: row; align-items: center; gap: 8px; color: var(--text-1); }
 .fd-pf-submit { display: flex; justify-content: flex-end; gap: 8px; }
