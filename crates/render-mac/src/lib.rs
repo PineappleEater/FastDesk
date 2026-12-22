@@ -147,6 +147,12 @@ extern "C" {
         width: f64,
     ) -> u32;
     fn fastdesk_mac_set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32);
+    fn fastdesk_mac_notice_prepare(clicked: extern "C" fn());
+    fn fastdesk_mac_notice_post(
+        title: *const std::ffi::c_char,
+        body: *const std::ffi::c_char,
+    ) -> bool;
+    fn fastdesk_mac_notice_clear();
     fn fastdesk_mac_set_window_options(
         handle: *mut c_void,
         scale_mode: i32,
@@ -1281,6 +1287,25 @@ pub fn set_nswindow_appearance(ns_window: *mut c_void, theme_mode: i32) {
     unsafe {
         fastdesk_mac_set_nswindow_appearance(ns_window, theme_mode);
     }
+}
+
+/// Asks for permission to notify. `clicked` runs when the user clicks a notice.
+#[cfg(target_os = "macos")]
+pub fn notice_prepare(clicked: extern "C" fn()) {
+    unsafe { fastdesk_mac_notice_prepare(clicked) }
+}
+
+/// Blocks for up to three seconds. Returns false if no notice was shown.
+#[cfg(target_os = "macos")]
+pub fn notice_post(title: &str, body: &str) -> bool {
+    let text = |s: &str| std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default();
+    let (title, body) = (text(title), text(body));
+    unsafe { fastdesk_mac_notice_post(title.as_ptr(), body.as_ptr()) }
+}
+
+#[cfg(target_os = "macos")]
+pub fn notice_clear() {
+    unsafe { fastdesk_mac_notice_clear() }
 }
 
 pub fn send_special_combo(combo_id: i32) {

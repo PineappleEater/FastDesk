@@ -207,6 +207,9 @@ struct DeviceListView: View {
                                 Label(mobileActionLabel("工作区设置", "Workspace Settings"), systemImage: "gearshape")
                             }
                         }
+                        Link(destination: URL(string: "https://fastdesk.pages.dev")!) {
+                            Label(mobileActionLabel("打开官网", "Open website"), systemImage: "globe")
+                        }
                     } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel(mobileActionLabel("更多", "More"))
                 }

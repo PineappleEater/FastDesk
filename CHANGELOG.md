@@ -4,6 +4,11 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- When a new device asks to join My devices, the other devices ask you right away. Desktops show the device name and code in the middle of the window, and send a system notification when FastDesk is in the background. Phones and tablets show the same question over the open screen. Closing it with Later leaves the request in My devices.
+- Open the FastDesk website from the sidebar, the tray menu or the mobile menu. Add device links to the client downloads.
+
 ### Changed
 
 - On phones and tablets, the keyboard zooms in around the last pointer position and restores the previous view on dismissal. Use Fit virtual display to window to match the available desktop area as you rotate.

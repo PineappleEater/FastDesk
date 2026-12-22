@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -389,10 +390,14 @@ fun DeviceListScreen(
                 ThemePreference.DARK -> Icons.Outlined.DarkMode
                 ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
             }
+            val browser = LocalUriHandler.current
             val actions = listOfNotNull(
                 DeviceAction(R.string.manage_personal_devices, Icons.Outlined.Devices) { personal.visible = true },
                 DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
-                if (config.groupId.isBlank()) DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace) else null
+                if (config.groupId.isBlank()) DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace) else null,
+                DeviceAction(R.string.open_website, Icons.Outlined.Language) {
+                    runCatching { browser.openUri("https://fastdesk.pages.dev") }
+                }
             )
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),

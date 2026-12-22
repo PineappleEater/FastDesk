@@ -54,6 +54,13 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // The page renders after the browser has looked for the anchor, so links such
+  // as /#downloads need one more scroll.
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (id) document.getElementById(id)?.scrollIntoView({ behavior: "instant", block: "start" });
+  }, []);
+
   const navigateTo = useCallback((targetPage: SitePage, hash?: string) => {
     const cleanHash = hash ? hash.replace(/^#/, "") : "";
     const basePath =

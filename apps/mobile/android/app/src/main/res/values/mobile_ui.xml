@@ -96,6 +96,7 @@
     <string name="update_current">FastDesk %1$s is up to date.</string>
     <string name="update_ready">FastDesk %2$s is available. You have %1$s.</string>
     <string name="open_releases">View releases</string>
+    <string name="open_website">Open website</string>
     <string name="input_layout">Input mode</string>
     <string name="stream_quality">Video quality</string>
     <string name="quick_settings">Quick settings</string>

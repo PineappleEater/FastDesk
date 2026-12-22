@@ -12,6 +12,13 @@ directory. A failed create request leaves the local configuration unchanged.
 - Scan the invitation from any member, or paste its link. It lasts five minutes.
   Check the same eight-character code on an existing member before allowing
   the new device. Never approve a request you did not initiate.
+- Members ask by themselves. A desktop shows the request in the middle of the
+  FastDesk window. When that window is hidden or behind others it sends a system
+  notification, or opens the window if notifications are off. Requests are
+  checked every six seconds. **Later** hides one until FastDesk restarts. It
+  stays listed under My devices.
+- A phone asks while FastDesk is open on the device list. It cannot notify in
+  the background, because the service has no push channel.
 - Every member can invite another device, change a shared display name, group
   or favorite, or remove any other member. A device cannot remove itself.
   The first device has the same permissions as all the others.
