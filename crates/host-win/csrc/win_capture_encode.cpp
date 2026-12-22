@@ -3065,6 +3065,46 @@ static bool bgra_looks_non_black(const uint8_t *bgra, int sw, int sh) {
     return false;
 }
 
+extern "C" int fd_host_win_vdd_take_switched(void);
+
+// True when more than 2% of a small thumbnail of this display is visibly not black. The cursor is
+// not part of the picture. Also true when the picture cannot be read, so callers never wait in vain.
+static bool display_shows_content(const wchar_t *gdi_device) {
+    const int tw = 64, th = 40;
+    HDC scr = CreateDCW(L"DISPLAY", gdi_device, nullptr, nullptr);
+    if (!scr) return true;
+    const int sw = GetDeviceCaps(scr, HORZRES), sh = GetDeviceCaps(scr, VERTRES);
+    HDC mem = CreateCompatibleDC(scr);
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = tw;
+    bmi.bmiHeader.biHeight = -th;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = nullptr;
+    HBITMAP bmp = mem ? CreateDIBSection(scr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    bool content = true;
+    if (bmp && bits && sw > 0 && sh > 0) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        SetStretchBltMode(mem, HALFTONE);
+        if (StretchBlt(mem, 0, 0, tw, th, scr, 0, 0, sw, sh, SRCCOPY)) {
+            GdiFlush();
+            const uint8_t *p = (const uint8_t *)bits;
+            int lit = 0;
+            for (int i = 0; i < tw * th; i++, p += 4) {
+                if (p[0] > 16 || p[1] > 16 || p[2] > 16) lit++;
+            }
+            content = lit * 50 > tw * th;
+        }
+        SelectObject(mem, old);
+    }
+    if (bmp) DeleteObject(bmp);
+    if (mem) DeleteDC(mem);
+    DeleteDC(scr);
+    return content;
+}
+
 // Zero-CPU Cross-Adapter GPU-to-GPU shared texture bridge for Optimus Hybrid laptops
 // (e.g. Intel 240Hz display -> NVIDIA RTX 5090 NVENC without staging Map/CPU readback!).
 struct CrossAdapterBridge {
@@ -3546,6 +3586,22 @@ struct WinCaptureSession {
                 factory->Release();
             }
         };
+
+        // Windows shows a black desktop for up to a few seconds after a display switch. Start capturing
+        // once there is something to see, so viewers go straight from "connecting" to a picture. Waiting
+        // comes first because the ongoing switch would invalidate a capture that is already open.
+        uint64_t desk_wait_ms = 0;
+        if (gen_index == 0 && !cur_target_dev.empty() && fd_host_win_vdd_take_switched()) {
+            sync_capture_thread_desktop();
+            const uint64_t wait_start_us = now_us();
+            while (running.load(std::memory_order_relaxed)
+                   && !reconfig_pending.load(std::memory_order_relaxed)
+                   && desk_wait_ms < 3000
+                   && !display_shows_content(cur_target_dev.c_str())) {
+                Sleep(15);
+                desk_wait_ms = (now_us() - wait_start_us) / 1000ULL;
+            }
+        }
         open_dupl();
 
         // Prefer direct zero-copy NVIDIA NVENC (supports HEVC 10-bit 4:4:4, Main10, 8-bit 4:4:4, 8-bit, H.264);
@@ -3655,9 +3711,9 @@ struct WinCaptureSession {
         {
             FILE *pf = fopen("C:\\ProgramData\\FastDesk\\core_perf.log", gen_index == 0 ? "w" : "a");
             if (pf) {
-                fprintf(pf, "session_start gen=%d out=%dx%d@%d br=%d mode=%d use_nvenc=%d same_gpu=%d target=%ls\n",
+                fprintf(pf, "session_start gen=%d out=%dx%d@%d br=%d mode=%d use_nvenc=%d same_gpu=%d desk_wait=%llums target=%ls\n",
                         gen_index, width, height, fps, bitrate_kbps, codec_mode,
-                        use_nvenc ? 1 : 0, nvenc.same_gpu ? 1 : 0,
+                        use_nvenc ? 1 : 0, nvenc.same_gpu ? 1 : 0, (unsigned long long)desk_wait_ms,
                         cur_target_dev.empty() ? L"primary" : cur_target_dev.c_str());
                 fclose(pf);
             }

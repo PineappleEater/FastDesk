@@ -9,6 +9,25 @@ struct Frames<T> {
     startup: VecDeque<T>,
 }
 
+/// Wait for the first keyframe, for at most `limit`. Frames before it cannot be decoded and are dropped.
+pub(crate) async fn first_keyframe<T>(
+    receiver: &mut Receiver<T>,
+    keyframe: impl Fn(&T) -> bool,
+    limit: std::time::Duration,
+) -> Option<T> {
+    tokio::time::timeout(limit, async {
+        while let Some(frame) = receiver.recv().await {
+            if keyframe(&frame) {
+                return Some(frame);
+            }
+        }
+        None
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub(crate) struct VideoQueue<T>(Arc<Mutex<Frames<T>>>);
 
 pub(crate) struct VideoQueueDepth<T>(Weak<Mutex<Frames<T>>>);
@@ -66,6 +85,23 @@ impl<T> VideoQueueDepth<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_keyframe_skips_undecodable_frames_and_gives_up_in_time() {
+        let limit = std::time::Duration::from_millis(50);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        for frame in [1, 2, 10, 3] {
+            sender.send(frame).await.unwrap();
+        }
+        let key = |f: &i32| *f >= 10;
+        assert_eq!(first_keyframe(&mut receiver, key, limit).await, Some(10));
+        // Later frames stay queued for the decoder.
+        assert_eq!(receiver.try_recv(), Ok(3));
+        // A silent host must not block the window for ever, nor must a closed connection.
+        assert_eq!(first_keyframe(&mut receiver, key, limit).await, None);
+        drop(sender);
+        assert_eq!(first_keyframe(&mut receiver, key, limit).await, None);
+    }
 
     #[tokio::test]
     async fn measures_frames_arriving_while_decoder_submission_is_paused() {

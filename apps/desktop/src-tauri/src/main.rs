@@ -8016,6 +8016,17 @@ async fn open_stream_window(
                                             }
                                         }
                                     }
+                                    // Keep showing the connection steps until there is a picture: the
+                                    // host holds its first frame while its desktop is still black.
+                                    // Open the window anyway after a while.
+                                    if first_keyframe.is_none() {
+                                        first_keyframe = video_queue::first_keyframe(
+                                            &mut streams.video_rx,
+                                            |vf| vf.meta.is_keyframe(),
+                                            Duration::from_millis(3500),
+                                        )
+                                        .await;
+                                    }
                                     let core_stop = Arc::new(AtomicBool::new(false));
                                     let clip_stop = Arc::new(AtomicBool::new(false));
                                     let monitor_stop = Arc::new(AtomicBool::new(false));
