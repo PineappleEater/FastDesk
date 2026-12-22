@@ -241,7 +241,7 @@ struct TrackpadControls: View {
                 .onChange(of: scrolling) { if !$0 { previous = 0 } }
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.top, landscape ? min(topBar ? 116 : 56, max(0, height - 64)) : 0)
+                .padding(.vertical, landscape ? min(68, max(0, height - 64) / 2) : 0)
         }
         .padding(.leading, landscape ? 8 : 12)
         .padding(.trailing, landscape ? 8 : 12)

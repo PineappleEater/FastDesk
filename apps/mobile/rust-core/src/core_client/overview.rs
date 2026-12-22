@@ -53,6 +53,8 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
         fps: 30,
         bitrate_kbps: 4000,
         codec: VideoCodec::H264,
+        chroma444: false,
+        ten_bit: false,
         display_mode: DisplayMode::Physical,
         virtual_display: false,
         privacy_screen: false,

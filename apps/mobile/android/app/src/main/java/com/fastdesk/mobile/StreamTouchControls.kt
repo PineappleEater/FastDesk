@@ -47,14 +47,13 @@ internal fun StreamTouchControls(
         if (pad.visible) {
             val dock = if (wide) Modifier.width(pad.right.dp).fillMaxHeight()
                 else Modifier.fillMaxWidth().height(pad.bottom.dp)
-            val gap = if (!wide) 0.dp else minOf(if (topBar) 124.dp else 60.dp,
-                (maxHeight - 64.dp).coerceAtLeast(0.dp))
+            val gap = if (!wide) 0.dp else minOf(68.dp, (maxHeight - 64.dp).coerceAtLeast(0.dp) / 2)
             Row(dock.align(AbsoluteAlignment.BottomRight)
                 .padding(horizontal = if (wide) 10.dp else 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // The underlying input view owns the pad, apart from the scroll strip.
                 Box(Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(12.dp), overVideo = true))
-                Box(Modifier.width(48.dp).fillMaxHeight().padding(top = gap)
+                Box(Modifier.width(48.dp).fillMaxHeight().padding(vertical = gap)
                     .glass(CircleShape, overVideo = true)
                     .pointerInteropFilter { strip(it) }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = Color.White)

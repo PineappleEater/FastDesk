@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -81,7 +82,7 @@ internal fun DisplayOverview(
                     awaitFirstDown(requireUnconsumed = false)
                     var multiple = false
                     do {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val changes = event.changes
                         if (changes.count { it.pressed } >= 2) multiple = true
                         if (changes.count { it.pressed && it.previousPressed } >= 2) {

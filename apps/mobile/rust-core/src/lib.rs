@@ -1458,6 +1458,8 @@ mod tests {
 
                         if hello.requested.secondary_display {
                             assert_eq!(hello.requested.display_mode, DisplayMode::Physical);
+                            assert!(!hello.requested.ten_bit && !hello.requested.chroma444);
+                            assert!(!hello.requested.virtual_display && !hello.requested.privacy_screen);
                             assert!(hello.unlock_password.is_none());
                             let mut video = conn.open_uni().await.unwrap();
                             let meta = VideoFrameMeta {

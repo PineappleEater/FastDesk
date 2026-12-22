@@ -1800,8 +1800,10 @@ struct StreamView: View {
                 .padding(.horizontal, landscape && typingWindow != nil ? edges.leading : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(!showControlCenter && !showingOverview)
-        .accessibilityHidden(showControlCenter || showingOverview)
+        .allowsHitTesting(!showControlCenter && !showingOverview && !pickingDisplay)
+        .accessibilityHidden(showControlCenter || showingOverview || pickingDisplay)
+        .overlay { displayOverlay(edges: edges) }
+        .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.16), value: pickingDisplay)
         .overlay {
             if showingOverview, let snapshot = displayChoices, let canvas = inputSession.canvas {
                 DisplayOverview(snapshot: snapshot, generation: streamGeneration, canvas: canvas,
@@ -2191,23 +2193,32 @@ struct StreamView: View {
         .accessibilityIdentifier("stream.displays")
         .accessibilityLabel(title)
         .disabled(switchingDisplay)
-        .confirmationDialog(title, isPresented: $pickingDisplay, titleVisibility: .hidden) {
-            if let snapshot = displayChoices, snapshot.active == true {
-                if activeLinkMode != "guest", snapshot.visibleDisplays.count > 1 {
-                    Button(mobileActionLabel("全部显示器", "All displays")) { showingOverview = true }
-                }
-                ForEach(snapshot.displays ?? []) { display in
-                    let current = snapshot.active_display_id == display.id
-                    let name = display.name.isEmpty ? display.id : display.name
-                    Button((current ? "✓ " : "") + name + "   " + display.resolutionLabel) { selectDisplay(display) }
-                        .disabled(current || !display.isEnabled || display.id.isEmpty)
-                }
+    }
+
+    @ViewBuilder
+    private func displayOverlay(edges: EdgeInsets) -> some View {
+        if pickingDisplay {
+            ZStack(alignment: .topTrailing) {
+                Color.clear.contentShape(Rectangle()).onTapGesture { pickingDisplay = false }
+                DisplayPicker(snapshot: displayChoices, allowOverview: activeLinkMode != "guest",
+                    overview: { pickingDisplay = false; showingOverview = true },
+                    settings: {
+                        pickingDisplay = false
+                        openDisplays = true
+                        showControlCenter = true
+                    },
+                    select: { display in
+                        pickingDisplay = false
+                        selectDisplay(display)
+                    })
+                    .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.trailing, max(12, edges.trailing))
+                    .padding(.top, 12)
+                    .padding(.bottom, max(12, edges.bottom))
             }
-            Button(mobileActionLabel("显示设置", "Display settings")) {
-                openDisplays = true
-                showControlCenter = true
-            }
-            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { pickingDisplay = false }
+            .transition(.opacity)
         }
     }
 
