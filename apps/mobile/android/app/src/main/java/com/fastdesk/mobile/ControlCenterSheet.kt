@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun ControlCenterSheet(
+internal fun ControlCenterSheet(
     trace: ConnectionTrace,
     hostName: String,
     hostOs: String,
