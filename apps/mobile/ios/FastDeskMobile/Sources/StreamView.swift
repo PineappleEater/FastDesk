@@ -1677,24 +1677,6 @@ struct StreamView: View {
             }
             .padding(.leading, leading)
 
-            // Leave the decoder and input views mounted throughout the handoff.
-            // Fade only the opaque connection layer above the first frame.
-            ZStack {
-                if reconnectAttempt != nil || streamEnded {
-                    streamLoadingOverlay
-                } else if !streamHasVideo {
-                    ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
-                        .allowsHitTesting(false)
-                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
-                }
-            }
-            .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
-            .task(id: streamHasVideo) {
-                guard streamHasVideo, trace.backdrop != nil else { return }
-                if !accessibilityReduceMotion { try? await Task.sleep(nanoseconds: 240_000_000) }
-                if !Task.isCancelled { trace.backdrop = nil }
-            }
-
             // Optional Top HUD, Lock Screen Unlock Banner, Reset-Zoom Pill & Toasts
             VStack(spacing: 6) {
                 if options.showTopHUD {
@@ -1784,6 +1766,25 @@ struct StreamView: View {
                 }
                 .allowsHitTesting(!isFloatingMenuOpen)
                 .accessibilityHidden(isFloatingMenuOpen)
+            }
+
+            // Leave the decoder and input views mounted throughout the handoff.
+            // Fade the timeline above both the video and its controls so the pad
+            // cannot flash into view first. Keep the shortcut reachable while connecting.
+            ZStack {
+                if reconnectAttempt != nil || streamEnded {
+                    streamLoadingOverlay
+                } else if !streamHasVideo {
+                    ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
+                        .allowsHitTesting(false)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                }
+            }
+            .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
+            .task(id: streamHasVideo) {
+                guard streamHasVideo, trace.backdrop != nil else { return }
+                if !accessibilityReduceMotion { try? await Task.sleep(nanoseconds: 240_000_000) }
+                if !Task.isCancelled { trace.backdrop = nil }
             }
 
             // Draggable shortcuts above the input surface
