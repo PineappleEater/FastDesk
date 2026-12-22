@@ -15,6 +15,7 @@ struct FileTransferSheet: View {
     @State private var isLoading: Bool = false
     @State private var statusText: String?
     @State private var showImporter: Bool = false
+    @State private var showPhotos = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isUploading: Bool = false
     @State private var uploadProgress: Double = 0
@@ -25,6 +26,17 @@ struct FileTransferSheet: View {
     var body: some View {
         if page {
             content
+                .photosPicker(isPresented: $showPhotos, selection: $selectedPhotoItems, maxSelectionCount: 10, matching: .images)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button { showPhotos = true } label: { Label(mobileActionLabel("照片", "Photos"), systemImage: "photo") }
+                            Button { showImporter = true } label: { Label(mobileActionLabel("文件", "Files"), systemImage: "doc") }
+                        } label: { Image(systemName: "square.and.arrow.up") }
+                        .disabled(isUploading)
+                        .accessibilityLabel(mobileActionLabel("上传", "Upload"))
+                    }
+                }
         } else {
             NavigationStack {
                 content
@@ -79,37 +91,39 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .modifier(BarSurface(on: !page))
 
-            // Quick upload action bar (Photos Album + iOS Files)
-            HStack(spacing: 10) {
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 10,
-                    matching: .images
-                ) {
-                    Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .mobileButton(prominent: true)
-                .controlSize(.small)
-                .disabled(isUploading)
+            if !page {
+                // Quick upload action bar (Photos Album + iOS Files)
+                HStack(spacing: 10) {
+                    PhotosPicker(
+                        selection: $selectedPhotoItems,
+                        maxSelectionCount: 10,
+                        matching: .images
+                    ) {
+                        Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .mobileButton(prominent: true)
+                    .controlSize(.small)
+                    .disabled(isUploading)
 
-                Button {
-                    showImporter = true
-                } label: {
-                    Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+                    Button {
+                        showImporter = true
+                    } label: {
+                        Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .mobileButton()
+                    .controlSize(.small)
+                    .disabled(isUploading)
                 }
-                .mobileButton()
-                .controlSize(.small)
-                .disabled(isUploading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
             if isUploading {
                 VStack(alignment: .leading, spacing: 6) {
@@ -359,6 +373,13 @@ struct FileTransferSheet: View {
         } catch {
             statusText = mobileActionLabel("下载失败: \(error.localizedDescription)", "Download failed: \(error.localizedDescription)")
         }
+    }
+}
+
+private struct BarSurface: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous)) } else { content }
     }
 }
 

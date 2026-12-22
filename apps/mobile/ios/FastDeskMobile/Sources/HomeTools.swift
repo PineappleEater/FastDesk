@@ -59,10 +59,11 @@ struct ComputerPicker: View {
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.secondary)
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(Color.primary)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .disabled(peers.isEmpty)
         .accessibilityLabel(mobileActionLabel("电脑", "Computer") + " " + (now?.hostname ?? ""))
     }
