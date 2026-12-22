@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="../site/public/favicon.svg" />
-  <title>FastDesk · 120Hz 真彩跨平台零知识远程桌面</title>
+  <title>FastDesk · Remote desktop · 远程桌面</title>
   <style>
     :root {
       --bg: #ffffff;
@@ -86,15 +86,16 @@
 </head>
 <body>
   <main class="wrap">
+    <button type="button" class="btn" id="lang" style="align-self:flex-end;cursor:pointer;"></button>
     <section class="hero">
-      <span class="badge">HEVC 10-bit 4:4:4 · 120Hz · 点对点加密直连</span>
+      <span class="badge" data-en="HEVC 10-bit 4:4:4 · 120Hz · Encrypted peer-to-peer">HEVC 10-bit 4:4:4 · 120Hz · 点对点加密直连</span>
       <h1>FastDesk</h1>
-      <p class="sub">
+      <p class="sub" data-en="Install and pair. No VPN setup or open ports needed. FastDesk connects directly on a local or campus network, and over QUIC peer-to-peer across networks.">
         安装即可配对互连，无需额外部署组网工具或暴露内网端口。优先使用局域网与校园网直连，跨网支持 QUIC 点对点连接。
       </p>
       <div class="cta-row" id="downloads">
-        <a class="btn primary" id="btn-mac" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg">下载 macOS 版 (.dmg)</a>
-        <a class="btn" id="btn-win" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe">下载 Windows 整合版 (.exe)</a>
+        <a class="btn primary" id="btn-mac" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg" data-en="Download for macOS (.dmg)">下载 macOS 版 (.dmg)</a>
+        <a class="btn" id="btn-win" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe" data-en="Download for Windows (.exe)">下载 Windows 整合版 (.exe)</a>
         <a class="btn" id="btn-android" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk">Android (.apk)</a>
         <a class="btn" id="btn-ios" href="https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa">iOS (.ipa)</a>
       </div>
@@ -102,36 +103,36 @@
 
     <section class="grid">
       <div class="card">
-        <h3>零知识隐私隔离</h3>
-        <p>设备名与画面由你的 125-bit 随机工作区密钥在本地派生 ChaCha20Poly1305 与 HMAC 加密；第三方及服务器无法解密或连入你的电脑。</p>
+        <h3 data-en="End-to-end encrypted">内容端到端加密</h3>
+        <p data-en="Keys are created on your devices. Device names and video are encrypted before they leave, and relay and discovery servers cannot read them.">密钥在你的设备上生成，设备名和画面加密后才会发出。中继和发现服务器无法解密。</p>
       </div>
       <div class="card">
-        <h3>直连优先网络寻径</h3>
-        <p>默认无需中继服务器：优先通过 mDNS 局域网与校园网直连，跨网建立 QUIC 点对点连接；受限网络下可选配置自建中继。</p>
+        <h3 data-en="Direct first">优先直连</h3>
+        <p data-en="FastDesk connects on the local or campus network first, then over QUIC peer-to-peer. A relay is used only when a direct path fails, and you can run your own.">优先在局域网和校园网内直连，跨网时建立 QUIC 点对点连接。直连不通时才走中继，中继也可以自己部署。</p>
       </div>
       <div class="card">
-        <h3>每台电脑双向互控</h3>
-        <p>内置自研 FastDesk Core 120Hz 单 QUIC 内核：macOS VideoToolbox 与 Windows D3D11VA (Y410) 双端真 10-bit 4:4:4 零拷贝硬解，支持虚拟屏、防窥、多屏切换与约 0.7 秒自动解锁。</p>
+        <h3 data-en="Control and be controlled">每台电脑都能控制和被控</h3>
+        <p data-en="macOS and Windows decode 120 Hz 10-bit 4:4:4 in hardware. Windows hosts also offer a virtual display, a privacy screen, monitor switching and unlocking in about 0.7 seconds.">macOS 和 Windows 都支持 120Hz、10-bit 4:4:4 硬件解码。Windows 被控端还支持虚拟屏、防窥、多屏切换和约 0.7 秒的自动解锁。</p>
       </div>
     </section>
 
     <section style="display:flex;flex-direction:column;gap:14px;">
-      <h2 style="font-size:18px;">三步开始直连</h2>
+      <h2 style="font-size:18px;" data-en="Get started in three steps">三步开始使用</h2>
       <div class="steps">
         <div class="card">
           <span class="step-num">STEP 01</span>
-          <h3>下载并安装客户端</h3>
-          <p>Windows 与 macOS 客户端均自带被控能力（macOS 拖入应用程序即可，如遇未公证提示在系统设置「隐私与安全性」点「仍要打开」）。</p>
+          <h3 data-en="Install on both devices">在两台设备上安装</h3>
+          <p data-en="The Windows and macOS apps can control and be controlled. If macOS says the app is not notarized, choose Open Anyway in System Settings → Privacy &amp; Security.">Windows 和 macOS 版都能控制和被控。macOS 如提示未公证，请在系统设置的「隐私与安全性」里点「仍要打开」。</p>
         </div>
         <div class="card">
           <span class="step-num">STEP 02</span>
-          <h3>生成 125-bit 工作区密钥</h3>
-          <p>点击右上角工作区图标 → 生成 125-bit 随机密钥 → 点击「保存并应用」（默认点对点直连，无需配置服务器）。</p>
+          <h3 data-en="Scan to add a device">扫码添加设备</h3>
+          <p data-en="Choose Add Device on the first computer. Scan the QR code with the other device, or paste the invitation there. It lasts five minutes.">在第一台电脑点「添加设备」，用另一台设备扫码，或复制邀请粘贴过去。邀请 5 分钟内有效。</p>
         </div>
         <div class="card">
           <span class="step-num">STEP 03</span>
-          <h3>另一台电脑或手机扫码互连</h3>
-          <p>在第二台设备上扫描二维码或粘贴配对链接，设备即刻出现在桌面列表，点击封面 120Hz 无边框接入。</p>
+          <h3 data-en="Approve and connect">确认后连接</h3>
+          <p data-en="Compare the eight-character code on the first computer and choose Allow. The device appears in the list. Click it to connect.">在第一台电脑核对 8 位代码并点「允许」。设备出现在列表里后，点一下就能连接。</p>
         </div>
       </div>
     </section>
@@ -142,6 +143,19 @@
   </main>
 
   <script>
+    (function () {
+      const nodes = [...document.querySelectorAll("[data-en]")].map((el) => [el, el.textContent.trim(), el.dataset.en]);
+      const button = document.getElementById("lang");
+      const asked = new URLSearchParams(location.search).get("lang") || navigator.language;
+      let zh = asked.toLowerCase().startsWith("zh");
+      const apply = () => {
+        document.documentElement.lang = zh ? "zh-CN" : "en";
+        for (const [el, cn, en] of nodes) el.textContent = zh ? cn : en;
+        button.textContent = zh ? "English" : "中文";
+      };
+      button.addEventListener("click", () => { zh = !zh; apply(); });
+      apply();
+    })();
     (function () {
       const ua = navigator.userAgent.toLowerCase();
       const map = [

@@ -181,8 +181,8 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
         },
         {
           num: "02",
-          title: "用本地口令或扫码配对",
-          desc: "首次打开会在本地生成一组私密口令，在另一台设备扫码或粘贴加入链接即可配对，无需注册账号。",
+          title: "扫码添加另一台设备",
+          desc: "在第一台电脑点「添加设备」，用另一台设备扫码或粘贴邀请。第一台电脑会弹窗询问，确认两边的 8 位代码相同后点「允许」。邀请 5 分钟内有效，无需注册账号。",
         },
         {
           num: "03",
@@ -239,7 +239,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           requirements: "支持 iPhone 与 iPad（iOS 16 及以上版本）",
           checklist: [
             "目前提供未上架 App Store 的测试安装包（.ipa），可使用自己的免费 Apple ID 通过 Sideloadly、AltStore 或 SideStore 安装到手机或 iPad。",
-            "打开应用后点击右上角工作区图标，使用相机扫描电脑端 FastDesk 里的配对二维码即可加入同一工作区。",
+            "在电脑上点「添加设备」显示二维码，用手机上的 FastDesk 扫码，再在电脑上核对代码并点「允许」。",
             "针对 iPhone 竖屏、横屏与 iPad Pro 的尺寸专门调整了画面、悬浮工具条和触控板区域，单手或搭配键盘都能顺畅操作。",
           ],
           callout: {
@@ -255,7 +255,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk",
           requirements: "支持 Android 8.0 及以上手机与平板设备",
           checklist: [
-            "下载并安装 APK（首次安装按系统提示允许来自当前来源的应用即可），开启相机权限扫一扫电脑端的配对二维码即可出现你的电脑列表。",
+            "下载并安装 APK（首次安装按系统提示允许来自当前来源的应用即可），在电脑上点「添加设备」，用手机扫码，再在电脑上核对代码并点「允许」。",
             "同一 Wi-Fi 下会毫秒级直连；出门使用 4G/5G 热点时会自动寻找直连通道，尽量绕开慢速公网中转。",
             "连接桌面后默认点哪点哪，随时点击底部玻璃栏就能呼出虚拟键盘、快捷键或精准触控板鼠标。",
           ],
@@ -338,7 +338,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
         { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "在多块远端显示器之间毫秒热切换，不中断视频和声音" },
         { keys: ["顶栏图钉按钮"], desc: "切换顶部悬浮条是「常驻显示」还是全屏时「鼠标移到顶部才滑出」" },
         { keys: ["迷你观测窗口"], desc: "把远控窗口拉小至随手挂机尺寸时自动隐藏繁杂控件，保留干净画面" },
-        { keys: ["控制台四大工具"], desc: "没打开全屏桌面也能直接在控制台双向收发文件、同步剪贴板文字/截图，并转发本地开发端口" },
+        { keys: ["控制台四大工具"], desc: "没打开全屏桌面也能直接在控制台双向收发文件、同步剪贴板文字/截图，并为每台设备保存端口转发规则（使用 SSH，断线自动重连）" },
       ],
       mobileTitle: "用手机或 iPad 怎么操作最顺手",
       mobileModes: [
@@ -634,8 +634,8 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
         },
         {
           num: "02",
-          title: "Pair with Local Secret or QR",
-          desc: "First launch creates a private passphrase locally. Scan the QR code or paste the join link on your second device with zero cloud account signup.",
+          title: "Add Your Other Device",
+          desc: "Choose Add Device on the first computer, then scan the QR code or paste the invitation on the other device. The first computer asks you to compare an eight-character code and choose Allow. Invitations last five minutes, and no account is needed.",
         },
         {
           num: "03",
@@ -692,7 +692,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           requirements: "iPhone and iPad running iOS 16 or later",
           checklist: [
             "Download the unsigned .ipa release and sideload it with a free Apple ID via Sideloadly, AltStore, or SideStore.",
-            "Open the top-right Workspace menu and grant camera access to scan the pairing QR code shown on your desktop.",
+            "Choose Add Device on your computer to show the QR code, scan it in FastDesk on the phone, then compare the code and choose Allow on the computer.",
             "Layouts adapt automatically between iPhone Portrait, iPhone Landscape, and full-screen iPad Pro.",
           ],
           callout: {
@@ -708,7 +708,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           artifactHref: "https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk",
           requirements: "Android 8.0 or later",
           checklist: [
-            "Install the universal APK directly (allow installing from your browser/files app when prompted) and scan your desktop's QR code to sync your device list.",
+            "Install the universal APK directly (allow installing from your browser/files app when prompted), scan the QR code from Add Device on your computer, then compare the code and choose Allow there.",
             "Connects directly on the same Wi-Fi and automatically negotiates fast peer-to-peer links over cellular or external networks.",
             "Tap anywhere on the remote desktop directly by default, or pop open the bottom glass bar anytime for the keyboard and precision trackpad.",
           ],
@@ -791,7 +791,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
         { keys: ["⌃⌘1..9", "Ctrl+Alt+1..9"], desc: "Jump across connected host displays instantly without reconnecting" },
         { keys: ["Topbar Pin Button"], desc: "Keep the glass topbar pinned or auto-hide it cleanly at the top edge in fullscreen" },
         { keys: ["Mini Window Mode"], desc: "Shrink the window for side-by-side monitoring with controls neatly tucked away" },
-        { keys: ["Console Utilities"], desc: "Transfer folders/files, sync text or screenshots, and forward local dev ports even before opening video" },
+        { keys: ["Console Utilities"], desc: "Transfer folders/files, sync text or screenshots, and save port forwarding rules per device even before opening video. Forwarding uses SSH and reconnects after a drop" },
       ],
       mobileTitle: "Controlling Desktops from Phone & iPad",
       mobileModes: [

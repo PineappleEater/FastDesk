@@ -12,6 +12,10 @@ import { COPY, type Lang } from "./i18n";
 import { runViewTransition } from "./lib/motion";
 
 function detectInitialLang(): Lang {
+  // Links such as /?lang=en from the READMEs open the matching language.
+  const asked = new URLSearchParams(window.location.search).get("lang")?.toLowerCase();
+  if (asked?.startsWith("zh")) return "zh";
+  if (asked?.startsWith("en")) return "en";
   try {
     const saved = localStorage.getItem("fastdesk_lang");
     if (saved === "zh" || saved === "en") return saved;
@@ -34,6 +38,16 @@ export default function App() {
 
   const copy = COPY[lang];
 
+  function toggleLang() {
+    // Drop ?lang= so a reload keeps the visitor's own choice.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.delete("lang");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    setLang((l) => (l === "zh" ? "en" : "zh"));
+  }
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
@@ -41,10 +55,11 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
     document.title = page === "privacy" ? copy.privacy.pageTitle : copy.pageTitle;
+    document.querySelector('meta[name="description"]')?.setAttribute("content", copy.pageDescription);
     try {
       localStorage.setItem("fastdesk_lang", lang);
     } catch {}
-  }, [lang, page, copy.pageTitle, copy.privacy.pageTitle]);
+  }, [lang, page, copy.pageTitle, copy.pageDescription, copy.privacy.pageTitle]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -95,7 +110,7 @@ export default function App() {
           runViewTransition(() => setTheme((t) => (t === "light" ? "dark" : "light")))
         }
         lang={lang}
-        onToggleLang={() => setLang((l) => (l === "zh" ? "en" : "zh"))}
+        onToggleLang={toggleLang}
         detectedOs={detectedOs}
         downloadHref={primaryItem.url}
         activePage={page}

@@ -7549,3 +7549,9 @@ html[lang="zh-CN"] .hero-title {
     filter: brightness(0.9);
   }
 }
+
+/* The language button and the download button do not both fit on a phone with their labels. */
+@media (max-width: 480px) {
+  .nav-cta-btn { padding-inline: 10px; }
+  .nav-cta-btn span { display: none; }
+}
