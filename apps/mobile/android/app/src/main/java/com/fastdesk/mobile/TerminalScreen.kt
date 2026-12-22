@@ -234,7 +234,7 @@ fun TerminalScreen(
             loadError = null
             stickToBottom = true
         } else {
-            loadError = parsed?.error ?: "无法新建终端会话"
+            loadError = parsed?.error ?: words("无法新建终端会话", "Could not open a terminal")
         }
     }
 
@@ -262,7 +262,7 @@ fun TerminalScreen(
                 }
             }
         } else if (sessions.isEmpty()) {
-            loadError = parsed?.error ?: "连接远端终端失败"
+            loadError = parsed?.error ?: words("连接远端终端失败", "Could not reach the terminal")
         }
     }
 
@@ -735,7 +735,7 @@ fun TerminalScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "返回",
+                        contentDescription = words("返回", "Back"),
                         tint = TermFg,
                         modifier = Modifier.size(20.dp)
                     )
@@ -804,7 +804,7 @@ fun TerminalScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
-                                            contentDescription = "关闭",
+                                            contentDescription = words("关闭", "Close"),
                                             tint = TermMuted,
                                             modifier = Modifier.size(13.dp)
                                         )
@@ -830,7 +830,7 @@ fun TerminalScreen(
                         } else {
                             Icon(
                                 imageVector = Icons.Outlined.Add,
-                                contentDescription = "新建终端",
+                                contentDescription = words("新建终端", "New terminal"),
                                 tint = TermFg,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -1152,7 +1152,7 @@ fun TerminalScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = loadError ?: "无活跃终端会话",
+                                text = loadError ?: words("无活跃终端会话", "No open terminal"),
                                 color = TermMuted,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp
@@ -1169,7 +1169,7 @@ fun TerminalScreen(
                                 }
                             ) {
                                 Text(
-                                    text = if (loadError != null) "重试" else "新建终端",
+                                    text = if (loadError != null) words("重试", "Try again") else words("新建终端", "New terminal"),
                                     color = TermAccent,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 13.sp
@@ -1289,7 +1289,7 @@ fun TerminalScreen(
                 TerminalKeyButton("/") { sendWithStickyCtrl("/") }
                 TerminalKeyButton("|") { sendWithStickyCtrl("|") }
                 TerminalKeyButton("~") { sendWithStickyCtrl("~") }
-                TerminalKeyButton("粘贴") {
+                TerminalKeyButton(words("粘贴", "Paste")) {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val clip = cm?.primaryClip
                     val txt = if (clip != null && clip.itemCount > 0) {
@@ -1311,9 +1311,9 @@ fun TerminalScreen(
             containerColor = TermBarBg,
             titleContentColor = TermFg,
             textContentColor = TermMuted,
-            title = { Text("终止终端会话？") },
+            title = { Text(words("终止终端会话？", "End this terminal?")) },
             text = {
-                Text("将结束宿主机上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。")
+                Text(words("将结束宿主机上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。", "This ends “${sess.title.ifBlank { sess.shell }}” on the computer. Go back to keep it running."))
             },
             confirmButton = {
                 TextButton(
@@ -1328,12 +1328,12 @@ fun TerminalScreen(
                         }
                     }
                 ) {
-                    Text("终止", color = TermRed)
+                    Text(words("终止", "End"), color = TermRed)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteSession = null }) {
-                    Text("取消", color = TermMuted)
+                    Text(words("取消", "Cancel"), color = TermMuted)
                 }
             }
         )

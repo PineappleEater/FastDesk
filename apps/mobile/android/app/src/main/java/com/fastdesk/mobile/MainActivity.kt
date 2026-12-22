@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
 
     private var incomingDeepLink by mutableStateOf<DeepLink?>(null)
 
+    override fun attachBaseContext(base: Context) = super.attachBaseContext(AppLanguage.wrap(base))
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIntent(intent)

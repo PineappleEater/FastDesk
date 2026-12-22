@@ -9,10 +9,12 @@ rises to 480 at accessibility text sizes (1.5× font scale on Android). A 390
 point phone shows one column, an 834 point window shows two and a 1194 point
 window shows three at the default size.
 
-The home screen has two pages, Devices and Settings, with one floating bar.
-On iOS the system draws it, as Liquid Glass from iOS 26, and may move it to the
-top on iPad. A separate round button starts a voice task. It is an action, not a
-page. Put connection defaults first in Settings, never below the device list.
+The home screen has one floating bar. On iOS its pages are Devices, Files, Tools
+and Settings. On Android they are Devices and Settings. On iOS the system draws
+the bar, as Liquid Glass from iOS 26, and may move it to the top on iPad. Files
+and Tools share one choice of computer at the top of the page. Voice never
+appears here. It is a button on the open desktop, because it acts on the
+computer the user is looking at. Put connection defaults first in Settings, never below the device list.
 Defaults apply to every device. Show the bare mark beside the page name.
 
 Limit a single online device to a 720 pt/dp column. Group the hostname, OS, presence and route above the screenshot.

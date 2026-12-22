@@ -21,7 +21,10 @@ import {
 } from "./theme";
 import {
   I18nProvider,
+  followsSystemLanguage,
   loadSavedLanguage,
+  saveFollowsSystemLanguage,
+  systemLanguage,
   normalizeLanguage,
   saveLanguageLocal,
 } from "./i18n";
@@ -89,6 +92,7 @@ export default function App() {
   const [accentColor, setAccentColor] = useState<string>(loadSavedAccent);
   const [surfaceColor, setSurfaceColor] = useState<string>(loadSavedSurface);
   const [language, setLanguage] = useState<AppLang>(loadSavedLanguage);
+  const [systemLang, setSystemLang] = useState<boolean>(followsSystemLanguage);
   const [uiZoom, setUiZoom] = useState<number>(loadSavedZoom);
   const [uiRadius, setUiRadius] = useState<number>(loadSavedRadius);
 
@@ -166,7 +170,9 @@ export default function App() {
           const norm = saveSurfaceLocal(cfg.surface_color);
           setSurfaceColor(norm);
         }
-        if (cfg?.language) {
+        if (systemLang) {
+          if (!isOrb) handleChangeLanguage("system");
+        } else if (cfg?.language) {
           const norm = saveLanguageLocal(cfg.language);
           setLanguage(norm);
         }
@@ -251,8 +257,10 @@ export default function App() {
       .catch(() => {});
   }
 
-  function handleChangeLanguage(next: AppLang) {
-    const norm = saveLanguageLocal(normalizeLanguage(next));
+  function handleChangeLanguage(next: AppLang | "system") {
+    saveFollowsSystemLanguage(next === "system");
+    setSystemLang(next === "system");
+    const norm = saveLanguageLocal(next === "system" ? systemLanguage() : normalizeLanguage(next));
     setLanguage(norm);
     invoke<string>("set_app_language", { language: norm })
       .then((saved) => {
@@ -296,6 +304,7 @@ export default function App() {
           surfaceColor={surfaceColor}
           onChangeSurface={handleChangeSurface}
           language={language}
+          languageChoice={systemLang ? "system" : language}
           onChangeLanguage={handleChangeLanguage}
           uiZoom={uiZoom}
           onChangeZoom={handleChangeZoom}

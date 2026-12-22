@@ -233,11 +233,11 @@ fun DeviceListScreen(
                     .filter { it.online }
                     .mapTo(hashSetOf(), PeerDevice::discoveryId)
                 discoveryError = when {
-                    !lanOk && !rvOk -> "局域网和云端扫描均失败。检查网络连接后重试。"
+                    !lanOk && !rvOk -> words("局域网和云端扫描均失败。检查网络连接后重试。", "Could not search the local network or online. Check the network and try again.")
                     advertisedOnline.isEmpty() && !rvOk ->
-                        "云端扫描失败。检查网络连接或工作区设置后重试。"
+                        words("云端扫描失败。检查网络连接或工作区设置后重试。", "Could not search online. Check the network or workspace settings and try again.")
                     advertisedOnline.isEmpty() && !lanOk ->
-                        "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
+                        words("局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
                     else -> null
                 }
                 if (!lanOk && !rvOk) {
@@ -289,14 +289,14 @@ fun DeviceListScreen(
                         nextWakeMessages = nextWakeMessages - key
                     } else {
                         nextWakeMessages = nextWakeMessages + (
-                            key to "${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                            key to words("${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。", "${check.sentSummary}. It may take 10–30 seconds to start. Pull down to refresh.")
                         )
                     }
                 }
                 wakeMessages = nextWakeMessages
                 wakingIds = wakingIds - checks.keys
                 if (onlineHostnames.isNotEmpty()) {
-                    infoMsg = "${onlineHostnames.joinToString("、")} 已上线。"
+                    infoMsg = words("${onlineHostnames.joinToString("、")} 已上线。", "${onlineHostnames.joinToString(", ")} is online.")
                 }
             } finally {
                 if (discoveryScope.wakeCheckJob === coroutineContext[Job]) {
@@ -435,7 +435,7 @@ fun DeviceListScreen(
                                     onClick = { infoMsg = null },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -464,7 +464,7 @@ fun DeviceListScreen(
                                     onClick = { errorMsg = null },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -496,20 +496,20 @@ fun DeviceListScreen(
                                     )
                                 }
                                 Text(
-                                    if (discoveryError != null) "设备扫描遇到问题" else "暂未发现在线桌面",
+                                    if (discoveryError != null) words("设备扫描遇到问题", "Could not search for devices") else words("暂未发现在线桌面", "No computers online"),
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     discoveryError ?: if (peers.isEmpty()) {
-                                        "请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。"
+                                        words("请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。", "Open FastDesk on your computer and join the same workspace. Computers on the same Wi-Fi are found automatically.")
                                     } else {
-                                        "可以唤醒支持网络唤醒的离线桌面，或重新扫描。"
+                                        words("可以唤醒支持网络唤醒的离线桌面，或重新扫描。", "Wake an offline computer that supports it, or search again.")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 FilledTonalButton(onClick = { refreshPeers() }) {
-                                    Text("重新扫描")
+                                    Text(words("重新扫描", "Search again"))
                                 }
                             }
                         }
@@ -615,14 +615,14 @@ fun DeviceListScreen(
                                         scheduleWakeCheck()
                                     } else {
                                         wakeMessages = wakeMessages + (
-                                            peerKey to "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
+                                            peerKey to words("唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。", "Could not send the wake request. Check Wi-Fi and try again.")
                                         )
                                     }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
                                     if (!discoveryScope.disposed) {
-                                        wakeMessages = wakeMessages + (peerKey to "唤醒请求发送失败，请重试。")
+                                        wakeMessages = wakeMessages + (peerKey to words("唤醒请求发送失败，请重试。", "Could not send the wake request. Try again."))
                                     }
                                 } finally {
                                     if (discoveryScope.wakeSendJobs[peerKey] === coroutineContext[Job]) {
@@ -687,7 +687,7 @@ fun DeviceListScreen(
                                 runCatching {
                                     NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                 }.getOrNull()?.takeIf { it.ok }
-                            } ?: return@withContext UnlockDesktopResp(ok = false, error = "侧通道连接失败")
+                            } ?: return@withContext UnlockDesktopResp(ok = false, error = words("侧通道连接失败", "Could not connect"))
                             try {
                                 val raw = NativeCore.sidecarUnlockDesktop(
                                     tun.sidecarBaseUrl(),
@@ -696,7 +696,7 @@ fun DeviceListScreen(
                                 )
                                 runCatching {
                                     NativeCore.json.decodeFromString(UnlockDesktopResp.serializer(), raw)
-                                }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁响应解析失败") }
+                                }.getOrElse { UnlockDesktopResp(ok = false, error = words("解锁响应解析失败", "Unexpected answer")) }
                             } finally {
                                 if (reused == null) {
                                     NativeCore.disconnectPeer(tun.session_id)
@@ -706,9 +706,9 @@ fun DeviceListScreen(
                         if (res.ok) {
                             if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
                             unlockTargetPeer = null
-                            infoMsg = "${target.hostname}：${res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"}"
+                            infoMsg = "${target.hostname}: " + (res.message?.ifBlank { null } ?: words("已发送解锁指令", "Unlock request sent"))
                         } else {
-                            unlockError = res.error ?: res.message ?: "解锁失败"
+                            unlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
@@ -905,27 +905,27 @@ fun UnlockDesktopDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Outlined.LockOpen, contentDescription = null)
-                Text("解锁 $hostName")
+                Text(words("解锁 $hostName", "Unlock $hostName"))
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "通过加密连接发送 Windows 登录密码并解锁桌面。",
+                    words("通过加密连接发送 Windows 登录密码并解锁桌面。", "Sends the Windows password over the encrypted connection."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("系统登录密码 / PIN") },
+                    label = { Text(words("系统登录密码 / PIN", "Password or PIN")) },
                     singleLine = true,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { reveal = !reveal }) {
                             Icon(
                                 if (reveal) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = "显示密码"
+                                contentDescription = words("显示密码", "Show password")
                             )
                         }
                     },
@@ -942,7 +942,7 @@ fun UnlockDesktopDialog(
                         onCheckedChange = { rememberPw = it }
                     )
                     Text(
-                        "仅在本机加密保存，用于解锁",
+                        words("仅在本机加密保存，用于解锁", "Stored encrypted on this device only"),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -955,7 +955,7 @@ fun UnlockDesktopDialog(
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                     ) {
-                        Text("清除已保存的本机密码", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        Text(words("清除已保存的本机密码", "Remove saved password"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -972,13 +972,13 @@ fun UnlockDesktopDialog(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                 } else {
-                    Text("立即解锁")
+                    Text(words("立即解锁", "Unlock"))
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !unlocking) {
-                Text("取消")
+                Text(words("取消", "Cancel"))
             }
         }
     )

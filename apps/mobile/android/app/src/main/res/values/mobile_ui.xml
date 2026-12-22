@@ -154,6 +154,9 @@
     <string name="home_my_devices">My devices and guest access</string>
     <string name="home_workspace">Workspace</string>
     <string name="home_appearance">Appearance</string>
+    <string name="home_language">Language</string>
+    <string name="home_language_zh" translatable="false">简体中文</string>
+    <string name="home_language_en" translatable="false">English</string>
     <string name="home_theme_system">System</string>
     <string name="home_theme_light">Light</string>
     <string name="home_theme_dark">Dark</string>

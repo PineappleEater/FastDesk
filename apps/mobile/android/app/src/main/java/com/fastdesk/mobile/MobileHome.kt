@@ -110,11 +110,12 @@ private fun HomeSettings(
                 ThemePreference.LIGHT -> R.string.home_theme_light
                 ThemePreference.DARK -> R.string.home_theme_dark
             }), onThemeCycle)
+            LanguageRow()
             SettingsRow(Icons.Outlined.TouchApp, R.string.mobile_shortcuts_gesture_guide) { gestures = !gestures }
             if (gestures) Text(stringResource(R.string.mobile_pad_help), Modifier.padding(start = 40.dp, bottom = 12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             UpdateAction { check -> SettingsRow(Icons.Outlined.ArrowCircleUp, R.string.check_update, onClick = check) }
-            SettingsRow(Icons.Outlined.Language, R.string.open_website) {
+            SettingsRow(Icons.Outlined.Public, R.string.open_website) {
                 runCatching { browser.openUri("https://fastdesk.pages.dev") }
             }
             Spacer(Modifier.navigationBarsPadding().height(HOME_BAR_SPACE))
@@ -264,6 +265,29 @@ private fun SelectionRow(icon: ImageVector, title: Int, labels: List<Int>, curre
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageRow() {
+    val context = LocalContext.current
+    val now = AppLanguage.current(context)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        SettingsRow(Icons.Outlined.Language, R.string.home_language, stringResource(now.label)) { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            AppLanguage.entries.forEach { language ->
+                DropdownMenuItem(text = { Text(stringResource(language.label)) }, onClick = {
+                    open = false
+                    if (language != now) {
+                        AppLanguage.save(context, language)
+                        var owner = context
+                        while (owner is android.content.ContextWrapper && owner !is android.app.Activity) owner = owner.baseContext
+                        (owner as? android.app.Activity)?.recreate()
+                    }
+                })
             }
         }
     }

@@ -762,7 +762,7 @@ fun StreamScreen(
         reconnectAttempt = 0
         if (reconnectCancelled) {
             nativeSession.stop()
-            streamStatus = StreamStatusResp(stage = "stopped", status_text = "已取消重连")
+            streamStatus = StreamStatusResp(stage = "stopped", status_text = words("已取消重连", "Reconnecting was stopped"))
             return@LaunchedEffect
         }
         streamStatus = null
@@ -861,7 +861,7 @@ fun StreamScreen(
                 trace.failed()
                 streamStatus = StreamStatusResp(
                     stage = "error",
-                    status_text = launchResult?.error ?: "无法启动视频流，请检查连接配置后重试"
+                    status_text = launchResult?.error ?: words("无法启动视频流，请检查连接配置后重试", "Could not start the picture. Check the connection and try again.")
                 )
                 break
             }
@@ -1169,7 +1169,7 @@ fun StreamScreen(
         }
         inputDispatcher.sendEvents(evs)
         consumeOneShotStickyModifiers()
-        toastMsg = "已发送 $label"
+        toastMsg = words("已发送 $label", "Sent $label")
     }
 
     fun sendKeyChord(
@@ -1203,7 +1203,7 @@ fun StreamScreen(
         inputDispatcher.sendEvents(events)
         consumeOneShotStickyModifiers()
         if (!label.isNullOrBlank()) {
-            toastMsg = "已发送 $label"
+            toastMsg = words("已发送 $label", "Sent $label")
         }
     }
 
@@ -1215,7 +1215,7 @@ fun StreamScreen(
                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
             }.getOrNull()
             if (res?.ok == false && !res.error.isNullOrBlank()) {
-                scope.launch { toastMsg = "文本输入失败: ${res.error}" }
+                scope.launch { toastMsg = words("文本输入失败: ${res.error}", "Could not send the text: ${res.error}") }
             }
         }
     }
@@ -1309,10 +1309,10 @@ fun StreamScreen(
                 }
             }
             if (res?.ok == true) {
-                toastMsg = if (next) "防窥已开启" else "防窥已关闭"
+                toastMsg = if (next) words("防窥已开启", "Privacy screen on") else words("防窥已关闭", "Privacy screen off")
             } else {
                 options = options.copy(privacyScreen = prev)
-                toastMsg = res?.error ?: "防窥切换失败"
+                toastMsg = res?.error ?: words("防窥切换失败", "Could not change the privacy screen")
             }
         }
     }
@@ -1516,7 +1516,7 @@ fun StreamScreen(
             onDismissRequest = { showGestureHelp = false },
             title = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
             text = { Text(stringResource(R.string.mobile_pad_help), Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { showGestureHelp = false }) { Text("知道了") } }
+            confirmButton = { TextButton(onClick = { showGestureHelp = false }) { Text(words("知道了", "OK")) } }
         )
     }
 
@@ -2243,9 +2243,9 @@ fun StreamScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (reconnectAttempt > 0) {
-                        Text("连接中断，正在重连（$reconnectAttempt/3）", color = Color.White)
+                        Text(words("连接中断，正在重连（$reconnectAttempt/3）", "Connection lost. Reconnecting ($reconnectAttempt/3)"), color = Color.White)
                         OutlinedButton(onClick = { reconnectCancelled = true }) {
-                            Text("取消重连", color = Color.White)
+                            Text(words("取消重连", "Stop reconnecting"), color = Color.White)
                         }
                     } else if (failed) {
                         Icon(
@@ -2255,21 +2255,21 @@ fun StreamScreen(
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
-                            streamStatus?.status_text?.ifBlank { "视频流连接失败" } ?: "视频流连接失败",
+                            streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Row {
                             Button(onClick = { reconnectCancelled = false; retryToken++ }) {
-                                Text("重试连接")
+                                Text(words("重试连接", "Try again"))
                             }
-                            TextButton(onClick = onDisconnect) { Text("返回", color = Color.White) }
+                            TextButton(onClick = onDisconnect) { Text(words("返回", "Back"), color = Color.White) }
                         }
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            TextButton(onClick = { showTerminal = true }) { Text("终端", color = Color.White) }
-                            TextButton(onClick = { showFiles = true }) { Text("文件", color = Color.White) }
-                            TextButton(onClick = { showClipboard = true }) { Text("剪贴板", color = Color.White) }
+                            TextButton(onClick = { showTerminal = true }) { Text(words("终端", "Terminal"), color = Color.White) }
+                            TextButton(onClick = { showFiles = true }) { Text(words("文件", "Files"), color = Color.White) }
+                            TextButton(onClick = { showClipboard = true }) { Text(words("剪贴板", "Clipboard"), color = Color.White) }
                         }
 
                     }
@@ -2443,7 +2443,7 @@ fun StreamScreen(
                                             .clickable {
                                                 if (macro.command.isNotEmpty()) {
                                                     sendUnicodeTextViaSidecar(macro.command)
-                                                    toastMsg = "已输入 ${macro.label}"
+                                                    toastMsg = words("已输入 ${macro.label}", "Typed ${macro.label}")
                                                 }
                                             }
                                     ) {
@@ -2460,7 +2460,7 @@ fun StreamScreen(
                                             )
                                             Icon(
                                                 imageVector = Icons.Outlined.Close,
-                                                contentDescription = "删除宏",
+                                                contentDescription = words("删除宏", "Delete macro"),
                                                 tint = Color.White.copy(alpha = 0.65f),
                                                 modifier = Modifier
                                                     .size(13.dp)
@@ -2471,7 +2471,7 @@ fun StreamScreen(
                                         }
                                     }
                                 }
-                                AccessoryKeyButton(label = "+ 添加宏") {
+                                AccessoryKeyButton(label = words("+ 添加宏", "+ Add macro")) {
                                     showAddMacroDialog = true
                                 }
                             }
@@ -2551,7 +2551,7 @@ fun StreamScreen(
                                     showFnRow = !showFnRow
                                     if (showFnRow) showMacroRow = false
                                 }
-                                AccessoryKeyButton("宏", active = showMacroRow) {
+                                AccessoryKeyButton(words("宏", "Macros"), active = showMacroRow) {
                                     showMacroRow = !showMacroRow
                                     if (showMacroRow) showFnRow = false
                                 }
@@ -3003,15 +3003,15 @@ fun StreamScreen(
                                         UnlockDesktopResp.serializer(),
                                         NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password)
                                     )
-                                }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁请求失败") }
+                                }.getOrElse { UnlockDesktopResp(ok = false, error = words("解锁请求失败", "The unlock request failed")) }
                             }
                         }
                         if (res.ok) {
                             if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
                             showQuickUnlock = false
-                            toastMsg = res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"
+                            toastMsg = res.message?.ifBlank { words("已发送解锁指令", "Unlock request sent") } ?: words("已发送解锁指令", "Unlock request sent")
                         } else {
-                            quickUnlockError = res.error ?: res.message ?: "解锁失败"
+                            quickUnlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
@@ -3030,20 +3030,20 @@ fun StreamScreen(
         var textInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAddMacroDialog = false },
-            title = { Text("添加自定义快捷宏") },
+            title = { Text(words("添加自定义快捷宏", "Add a macro")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = labelInput,
                         onValueChange = { labelInput = it },
-                        label = { Text("按钮名称（如 邮箱 / 常用路径）") },
+                        label = { Text(words("按钮名称（如 邮箱 / 常用路径）", "Button name, for example Email")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = textInput,
                         onValueChange = { textInput = it },
-                        label = { Text("要输入到远端的文本") },
+                        label = { Text(words("要输入到远端的文本", "Text to type")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -3067,12 +3067,12 @@ fun StreamScreen(
                     },
                     enabled = textInput.isNotEmpty()
                 ) {
-                    Text("保存")
+                    Text(words("保存", "Save"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAddMacroDialog = false }) {
-                    Text("取消")
+                    Text(words("取消", "Cancel"))
                 }
             }
         )

@@ -62,7 +62,7 @@ fun FileTransferSheet(
                 listing = parsed
                 statusMsg = null
             } else {
-                statusMsg = parsed?.error ?: "读取目录失败"
+                statusMsg = parsed?.error ?: words("读取目录失败", "Could not open the folder")
             }
             loading = false
         }
@@ -75,16 +75,16 @@ fun FileTransferSheet(
             statusMsg = null
             try {
                 val fileName = resolveFileName(context, uri)
-                transferLabel = "正在读取 $fileName..."
+                transferLabel = words("正在读取 $fileName...", "Reading $fileName…")
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 }
                 if (bytes == null) {
-                    statusMsg = "无法读取所选文件：$fileName"
+                    statusMsg = words("无法读取所选文件：$fileName", "Could not read $fileName")
                     return@launch
                 }
                 val sizeLabel = formatByteSize(bytes.size.toLong())
-                transferLabel = "正在上传 $fileName ($sizeLabel)..."
+                transferLabel = words("正在上传 $fileName ($sizeLabel)...", "Uploading $fileName ($sizeLabel)…")
                 val targetDir = listing?.current_dir ?: "::desktop"
                 val raw = withContext(Dispatchers.IO) {
                     NativeCore.sidecarUploadFile(baseUrl, trustToken, targetDir, fileName, bytes)
@@ -93,10 +93,10 @@ fun FileTransferSheet(
                     NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                 }.getOrNull()
                 if (res?.ok == true) {
-                    statusMsg = "已上传 $fileName ($sizeLabel)"
+                    statusMsg = words("已上传 $fileName ($sizeLabel)", "Uploaded $fileName ($sizeLabel)")
                     loadDir(targetDir)
                 } else {
-                    statusMsg = res?.error ?: "上传 $fileName 失败"
+                    statusMsg = res?.error ?: words("上传 $fileName 失败", "Could not upload $fileName")
                 }
             } finally {
                 transferring = false
@@ -138,7 +138,7 @@ fun FileTransferSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "文件传输 · $hostName",
+                    words("文件传输 · $hostName", "Files · $hostName"),
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
                     modifier = Modifier.weight(1f),
@@ -156,7 +156,7 @@ fun FileTransferSheet(
                     ) {
                         Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("相册", fontSize = 12.sp)
+                        Text(words("相册", "Photos"), fontSize = 12.sp)
                     }
                     Button(
                         onClick = { documentUploadLauncher.launch(arrayOf("*/*")) },
@@ -165,7 +165,7 @@ fun FileTransferSheet(
                     ) {
                         Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("文件", fontSize = 12.sp)
+                        Text(words("文件", "Files"), fontSize = 12.sp)
                     }
                 }
             }
@@ -191,7 +191,7 @@ fun FileTransferSheet(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("桌面" to "::desktop", "下载" to "::downloads", "文档" to "::documents").forEach { (lbl, p) ->
+                listOf(words("桌面", "Desktop") to "::desktop", words("下载", "Downloads") to "::downloads", words("文档", "Documents") to "::documents").forEach { (lbl, p) ->
                     FilterChip(
                         selected = currentPath == p,
                         onClick = { loadDir(p) },
@@ -202,7 +202,7 @@ fun FileTransferSheet(
                     FilterChip(
                         selected = false,
                         onClick = { loadDir(parent) },
-                        label = { Text("上一级", fontSize = 12.sp) }
+                        label = { Text(words("上一级", "Up"), fontSize = 12.sp) }
                     )
                 }
             }
@@ -250,7 +250,7 @@ fun FileTransferSheet(
                                 } else {
                                     scope.launch {
                                         transferring = true
-                                        transferLabel = "正在下载 ${entry.name} (${entry.formattedSize()})..."
+                                        transferLabel = words("正在下载 ${entry.name} (${entry.formattedSize()})...", "Downloading ${entry.name} (${entry.formattedSize()})…")
                                         try {
                                             val bytes = withContext(Dispatchers.IO) {
                                                 NativeCore.sidecarDownloadFile(baseUrl, trustToken, entry.path)
@@ -262,9 +262,9 @@ fun FileTransferSheet(
                                                     ?: context.cacheDir
                                                 val dest = File(outDir, safeName)
                                                 withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
-                                                statusMsg = "已保存至下载目录: ${dest.name} (${entry.formattedSize()})"
+                                                statusMsg = words("已保存至下载目录: ${dest.name} (${entry.formattedSize()})", "Saved to Downloads: ${dest.name} (${entry.formattedSize()})")
                                             } else {
-                                                statusMsg = "下载失败，请检查远端文件权限或网络连接"
+                                                statusMsg = words("下载失败，请检查远端文件权限或网络连接", "Download failed. Check the file permissions and the network.")
                                             }
                                         } finally {
                                             transferring = false
@@ -328,11 +328,11 @@ fun ClipboardSyncSheet(
     fun sendText(text: String, fromEditor: Boolean) {
         if (busy || !sessionReady) return
         if (text.isEmpty() || '\u0000' in text) {
-            statusMsg = "请提供有效的纯文本"
+            statusMsg = words("请提供有效的纯文本", "Enter plain text")
             return
         }
         busy = true
-        statusMsg = "正在发送…"
+        statusMsg = words("正在发送…", "Sending…")
         scope.launch {
             try {
                 val response = withContext(Dispatchers.IO) {
@@ -345,9 +345,9 @@ fun ClipboardSyncSheet(
                 }
                 if (response?.ok == true) {
                     if (fromEditor && composeText == text) composeText = ""
-                    statusMsg = "文本已复制到桌面剪贴板"
+                    statusMsg = words("文本已复制到桌面剪贴板", "Text sent to the remote clipboard")
                 } else {
-                    statusMsg = response?.error ?: "未收到桌面确认，请检查远端剪贴板"
+                    statusMsg = response?.error ?: words("未收到桌面确认，请检查远端剪贴板", "No confirmation. Check the remote clipboard.")
                 }
             } finally {
                 busy = false
@@ -363,8 +363,8 @@ fun ClipboardSyncSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("剪贴板 · $hostName", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            if (!sessionReady) Text("等待串流连接…", style = MaterialTheme.typography.bodySmall)
+            Text(words("剪贴板 · $hostName", "Clipboard · $hostName"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            if (!sessionReady) Text(words("等待串流连接…", "Waiting for the connection…"), style = MaterialTheme.typography.bodySmall)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -375,20 +375,20 @@ fun ClipboardSyncSheet(
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = runCatching { cm.primaryClip }.getOrNull()
                         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                        if (text.isNullOrEmpty()) statusMsg = "本机剪贴板中没有可发送的文本"
+                        if (text.isNullOrEmpty()) statusMsg = words("本机剪贴板中没有可发送的文本", "There is no text on this clipboard")
                         else sendText(text, fromEditor = false)
                     },
                     enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("发送本机剪贴板", fontSize = 12.sp)
+                    Text(words("发送本机剪贴板", "Send this clipboard"), fontSize = 12.sp)
                 }
 
                 OutlinedButton(
                     onClick = {
                         if (busy || !sessionReady) return@OutlinedButton
                         busy = true
-                        statusMsg = "正在读取…"
+                        statusMsg = words("正在读取…", "Reading…")
                         scope.launch {
                             try {
                                 // A manual pull must fetch the current content even if the
@@ -402,15 +402,15 @@ fun ClipboardSyncSheet(
                                 val text = res?.payload?.text
                                 remotePreview = null
                                 statusMsg = when {
-                                    res?.ok != true -> res?.error ?: "无法读取桌面剪贴板"
-                                    !res.changed || res.payload == null -> "桌面剪贴板没有可读取的内容"
-                                    text == null -> "桌面剪贴板内容不是文本"
+                                    res?.ok != true -> res?.error ?: words("无法读取桌面剪贴板", "Could not read the remote clipboard")
+                                    !res.changed || res.payload == null -> words("桌面剪贴板没有可读取的内容", "The remote clipboard is empty")
+                                    text == null -> words("桌面剪贴板内容不是文本", "The remote clipboard holds no text")
                                     else -> runCatching {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("FastDesk", text))
                                         remotePreview = text
-                                        "文本已复制到本机剪贴板"
-                                    }.getOrDefault("本机剪贴板写入失败")
+                                        words("文本已复制到本机剪贴板", "Text copied to this device")
+                                    }.getOrDefault(words("本机剪贴板写入失败", "Could not copy to this device"))
                                 }
                             } finally {
                                 busy = false
@@ -420,20 +420,20 @@ fun ClipboardSyncSheet(
                     enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("拉取桌面剪贴板", fontSize = 12.sp)
+                    Text(words("拉取桌面剪贴板", "Get the remote clipboard"), fontSize = 12.sp)
                 }
             }
 
             OutlinedTextField(
                 value = composeText,
                 onValueChange = { composeText = it },
-                label = { Text("输入文本直接推送至远端") },
+                label = { Text(words("输入文本直接推送至远端", "Type text to send")) },
                 trailingIcon = {
                     TextButton(
                         onClick = { sendText(composeText, fromEditor = true) },
                         enabled = ready && composeText.isNotEmpty()
                     ) {
-                        Text("发送")
+                        Text(words("发送", "Send"))
                     }
                 },
                 modifier = Modifier.fillMaxWidth()

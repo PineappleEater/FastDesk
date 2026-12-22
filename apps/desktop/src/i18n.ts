@@ -12,7 +12,31 @@ export function normalizeLanguage(raw?: string | null): AppLang {
   return "zh-CN";
 }
 
+const LANG_SYSTEM_KEY = "fastdesk_lang_system_v1";
+
+export function systemLanguage(): AppLang {
+  return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+}
+
+/** True when the user chose System, or has not chosen a language yet. */
+export function followsSystemLanguage(): boolean {
+  try {
+    return localStorage.getItem(LANG_SYSTEM_KEY) === "1" || localStorage.getItem(LANG_STORAGE_KEY) === null;
+  } catch {
+    return false;
+  }
+}
+
+export function saveFollowsSystemLanguage(on: boolean) {
+  try {
+    localStorage.setItem(LANG_SYSTEM_KEY, on ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
 export function loadSavedLanguage(): AppLang {
+  if (followsSystemLanguage()) return systemLanguage();
   try {
     return normalizeLanguage(localStorage.getItem(LANG_STORAGE_KEY));
   } catch {

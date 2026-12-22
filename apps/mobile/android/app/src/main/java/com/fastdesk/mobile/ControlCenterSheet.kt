@@ -191,7 +191,7 @@ internal fun ControlCenterSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("帧率上限")
+                                Text(words("帧率上限", "Frame rate limit"))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     listOf(60, 120).forEach { fpsVal ->
                                         GlassOption(
@@ -210,14 +210,14 @@ internal fun ControlCenterSheet(
                                             val res = runCatching {
                                                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                             }.getOrNull()
-                                            notice = if (res?.ok == true) "已请求刷新" else (res?.error ?: "刷新失败")
+                                            notice = if (res?.ok == true) words("已请求刷新", "Refreshing the picture") else (res?.error ?: words("刷新失败", "Could not refresh"))
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 ) {
                                     Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("刷新画面", style = MaterialTheme.typography.labelLarge)
+                                    Text(words("刷新画面", "Refresh picture"), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -229,7 +229,7 @@ internal fun ControlCenterSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("显示模式", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(words("显示模式", "Display mode"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 }
 
                                 FlowRow(
@@ -265,11 +265,11 @@ internal fun ControlCenterSheet(
                                                             NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                                         }.getOrNull()
                                                         if (res?.ok == true) {
-                                                            notice = "已切换为「${mode.title}」"
+                                                            notice = words("已切换为「${mode.title}」", "Using ${mode.title}")
                                                             delay(350)
                                                             refreshCoreDisplays()
                                                         } else {
-                                                            notice = res?.error ?: "切换显示模式失败"
+                                                            notice = res?.error ?: words("切换显示模式失败", "Could not change the display mode")
                                                         }
                                                     } else {
                                                         val raw = withContext(Dispatchers.IO) {
@@ -279,9 +279,9 @@ internal fun ControlCenterSheet(
                                                             NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                                         }.getOrNull()
                                                         notice = if (res?.ok == true) {
-                                                            "已应用「${mode.title}」（兼容模式）"
+                                                            words("已应用「${mode.title}」（兼容模式）", "Using ${mode.title} (compatibility mode)")
                                                         } else {
-                                                            res?.error ?: "兼容模式切换失败"
+                                                            res?.error ?: words("兼容模式切换失败", "Could not change the display mode")
                                                         }
                                                     }
                                                 }
@@ -306,7 +306,7 @@ internal fun ControlCenterSheet(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("显示器", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(words("显示器", "Displays"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                         IconButton(
                                             onClick = { scope.launch { refreshCoreDisplays() } },
                                             enabled = !loadingDisplays, modifier = Modifier.size(48.dp)
@@ -314,14 +314,14 @@ internal fun ControlCenterSheet(
                                             if (loadingDisplays) {
                                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                             } else {
-                                                Icon(Icons.Outlined.Refresh, contentDescription = "刷新显示器", modifier = Modifier.size(22.dp))
+                                                Icon(Icons.Outlined.Refresh, contentDescription = words("刷新显示器", "Refresh displays"), modifier = Modifier.size(22.dp))
                                             }
                                         }
                                     }
 
                                     if (remoteDisplays.isEmpty()) {
                                         Text(
-                                            "暂未获取显示器",
+                                            words("暂未获取显示器", "No displays found"),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -352,8 +352,8 @@ internal fun ControlCenterSheet(
                                                         Text(displayName, maxLines = 2, fontWeight = FontWeight.Medium,
                                                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                                                         val details = listOfNotNull(
-                                                            if (disp.is_primary) "主屏" else null,
-                                                            if (disp.is_virtual) "虚拟屏" else null,
+                                                            if (disp.is_primary) words("主屏", "Main") else null,
+                                                            if (disp.is_virtual) words("虚拟屏", "Virtual") else null,
                                                             "${disp.width} × ${disp.height} · ${disp.fps} Hz"
                                                         )
                                                         Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
@@ -372,11 +372,11 @@ internal fun ControlCenterSheet(
                                                                     NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                                                 }.getOrNull()
                                                                 if (res?.ok == true) {
-                                                                    notice = "${disp.name.ifBlank { disp.id }} 已${if (enable) "启用" else "关闭"}"
+                                                                    notice = words("${disp.name.ifBlank { disp.id }} 已${if (enable) "启用" else "关闭"}", "${disp.name.ifBlank { disp.id }} turned ${if (enable) "on" else "off"}")
                                                                     delay(300)
                                                                     refreshCoreDisplays()
                                                                 } else {
-                                                                    notice = res?.error ?: "显示器开关失败"
+                                                                    notice = res?.error ?: words("显示器开关失败", "Could not change the display")
                                                                 }
                                                             }
                                                         }
@@ -392,9 +392,9 @@ internal fun ControlCenterSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("防窥")
+                                    Text(words("防窥", "Privacy screen"))
                                     Text(
-                                        "关闭远端实体屏显示",
+                                        words("关闭远端实体屏显示", "Keeps the remote display dark"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -428,10 +428,10 @@ internal fun ControlCenterSheet(
                                                 }
                                             }
                                             if (res?.ok == true) {
-                                                notice = if (enabled) "防窥已开启" else "防窥已关闭"
+                                                notice = if (enabled) words("防窥已开启", "Privacy screen on") else words("防窥已关闭", "Privacy screen off")
                                             } else {
                                                 onOptionsChange(options.copy(privacyScreen = prev))
-                                                notice = res?.error ?: "防窥切换失败"
+                                                notice = res?.error ?: words("防窥切换失败", "Could not change the privacy screen")
                                             }
                                         }
                                     }
@@ -439,7 +439,7 @@ internal fun ControlCenterSheet(
                             }
                             if (isWindowsHost) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("显示缩放", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(words("显示缩放", "Scaling"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         dpiOptions.forEach { pct ->
                                             GlassOption(
@@ -455,10 +455,10 @@ internal fun ControlCenterSheet(
                                                             NativeCore.json.decodeFromString(DisplayScaleResp.serializer(), raw)
                                                         }.getOrNull()
                                                         if (res?.ok == true) {
-                                                            notice = "远端 DPI 已设为 $pct%"
+                                                            notice = words("远端 DPI 已设为 $pct%", "Scaling set to $pct%")
                                                         } else {
                                                             onOptionsChange(options.copy(dpiPercent = prev))
-                                                            notice = res?.error ?: "设置远端 DPI 失败"
+                                                            notice = res?.error ?: words("设置远端 DPI 失败", "Could not change the scaling")
                                                         }
                                                     }
                                                 },
@@ -505,7 +505,7 @@ internal fun ControlCenterSheet(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("键盘和鼠标", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(words("键盘和鼠标", "Keyboard and mouse"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -513,9 +513,9 @@ internal fun ControlCenterSheet(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Caps Lock 映射为 Esc", fontSize = 14.sp)
+                                            Text(words("Caps Lock 映射为 Esc", "Caps Lock as Esc"), fontSize = 14.sp)
                                             Text(
-                                                "适配无独立 Esc 键的平板磁吸或蓝牙键盘",
+                                                words("适配无独立 Esc 键的平板磁吸或蓝牙键盘", "For keyboards without an Esc key"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -533,9 +533,9 @@ internal fun ControlCenterSheet(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text("将 Meta 映射为 Ctrl", fontSize = 14.sp)
+                                                Text(words("将 Meta 映射为 Ctrl", "Meta as Ctrl"), fontSize = 14.sp)
                                                 Text(
-                                                    "外接键盘 ⌘/Meta 快捷键按 Ctrl 发送",
+                                                    words("外接键盘 ⌘/Meta 快捷键按 Ctrl 发送", "Shortcuts with ⌘ or Meta are sent as Ctrl"),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -553,9 +553,9 @@ internal fun ControlCenterSheet(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("显示顶部状态栏", fontSize = 14.sp)
+                                            Text(words("显示顶部状态栏", "Show top bar"), fontSize = 14.sp)
                                             Text(
-                                                "显示帧率和连接延迟",
+                                                words("显示帧率和连接延迟", "Frame rate and latency"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -575,7 +575,7 @@ internal fun ControlCenterSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("本机静音")
+                                Text(words("本机静音", "Mute on this device"))
                                 Switch(
                                     checked = options.localAudioMuted,
                                     onCheckedChange = { onOptionsChange(options.copy(localAudioMuted = it)) }
@@ -587,7 +587,7 @@ internal fun ControlCenterSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("远端静音")
+                                Text(words("远端静音", "Mute remote speakers"))
                                 Switch(
                                     checked = options.hostAudioMuted,
                                     onCheckedChange = { muted ->
@@ -607,7 +607,7 @@ internal fun ControlCenterSheet(
                                             }.getOrNull()
                                             if (res?.ok != true) {
                                                 onOptionsChange(options.copy(hostAudioMuted = prev))
-                                                notice = res?.error ?: "主机静音设置失败"
+                                                notice = res?.error ?: words("主机静音设置失败", "Could not change the remote sound")
                                             }
                                         }
                                     }
@@ -615,7 +615,7 @@ internal fun ControlCenterSheet(
                             }
                             HorizontalDivider()
 
-                            Text("系统操作", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(words("系统操作", "System"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
 
                             if (isWindowsHost) {
                                 Row(
@@ -630,7 +630,7 @@ internal fun ControlCenterSheet(
                                     ) {
                                         Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("解锁", style = MaterialTheme.typography.labelLarge)
+                                        Text(words("解锁", "Unlock"), style = MaterialTheme.typography.labelLarge)
                                     }
                                     FilledTonalButton(
                                         shape = RoundedCornerShape(8.dp),
@@ -653,13 +653,13 @@ internal fun ControlCenterSheet(
                                                 val res = runCatching {
                                                     NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                                 }.getOrNull()
-                                                notice = if (res?.ok == true) "已发送任务管理器指令" else (res?.error ?: "发送指令失败")
+                                                notice = if (res?.ok == true) words("已发送任务管理器指令", "Task Manager opened") else (res?.error ?: words("发送指令失败", "The command failed"))
                                             }
                                         },
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                                     ) {
-                                        Text("任务管理器", style = MaterialTheme.typography.labelLarge)
+                                        Text(words("任务管理器", "Task Manager"), style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -674,7 +674,7 @@ internal fun ControlCenterSheet(
                                             onSendShortcut("win_d")
                                             onDismiss()
                                         },
-                                        label = { Text("Win+D 显示桌面", style = MaterialTheme.typography.labelLarge) }
+                                        label = { Text(words("Win+D 显示桌面", "Win+D Show desktop"), style = MaterialTheme.typography.labelLarge) }
                                     )
                                 }
                                 ShortcutButton(
@@ -682,7 +682,7 @@ internal fun ControlCenterSheet(
                                         onSendShortcut("alt_tab")
                                         onDismiss()
                                     },
-                                    label = { Text(if (isMacHost) "⌘+Tab 切换窗口" else "Alt+Tab 切换窗口", style = MaterialTheme.typography.labelLarge) }
+                                    label = { Text(if (isMacHost) words("⌘+Tab 切换窗口", "⌘+Tab Switch windows") else words("Alt+Tab 切换窗口", "Alt+Tab Switch windows"), style = MaterialTheme.typography.labelLarge) }
                                 )
                                 ShortcutButton(
                                     onClick = {
@@ -707,7 +707,7 @@ internal fun ControlCenterSheet(
                                             val res = runCatching {
                                                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                                             }.getOrNull()
-                                            notice = if (res?.ok == true) "远端已锁屏" else (res?.error ?: "锁屏指令失败")
+                                            notice = if (res?.ok == true) words("远端已锁屏", "Locked") else (res?.error ?: words("锁屏指令失败", "Could not lock"))
                                         }
                                     },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
@@ -715,28 +715,28 @@ internal fun ControlCenterSheet(
                                 ) {
                                     Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("锁屏", style = MaterialTheme.typography.labelLarge)
+                                    Text(words("锁屏", "Lock"), style = MaterialTheme.typography.labelLarge)
                                 }
                                 FilledTonalButton(
                                     shape = RoundedCornerShape(8.dp),
-                                    onClick = { pendingPowerAction = "sleep" to "睡眠" },
+                                    onClick = { pendingPowerAction = "sleep" to words("睡眠", "Sleep") },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
                                     Icon(Icons.Outlined.Bedtime, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("睡眠", style = MaterialTheme.typography.labelLarge)
+                                    Text(words("睡眠", "Sleep"), style = MaterialTheme.typography.labelLarge)
                                 }
                                 FilledTonalButton(
                                     shape = RoundedCornerShape(8.dp),
-                                    onClick = { pendingPowerAction = "reboot" to "重启" },
+                                    onClick = { pendingPowerAction = "reboot" to words("重启", "Restart") },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                                 ) {
                                     Icon(Icons.Outlined.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("重启", style = MaterialTheme.typography.labelLarge)
+                                    Text(words("重启", "Restart"), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                             HorizontalDivider()
@@ -789,15 +789,15 @@ internal fun ControlCenterSheet(
                                         UnlockDesktopResp.serializer(),
                                         NativeCore.sidecarUnlockDesktop(sidecarBaseUrl, trustToken, password)
                                     )
-                                }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁请求失败") }
+                                }.getOrElse { UnlockDesktopResp(ok = false, error = words("解锁请求失败", "The unlock request failed")) }
                             }
                         }
                         if (res.ok) {
                             if (rememberLocally) SecurePasswordStore.savePassword(context, peerEndpointId, password)
                             showUnlockDialog = false
-                            notice = res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"
+                            notice = res.message?.ifBlank { words("已发送解锁指令", "Unlock request sent") } ?: words("已发送解锁指令", "Unlock request sent")
                         } else {
-                            unlockError = res.error ?: res.message ?: "解锁失败"
+                            unlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
@@ -814,13 +814,13 @@ internal fun ControlCenterSheet(
     pendingPowerAction?.let { (actionKey, actionTitle) ->
         AlertDialog(
             onDismissRequest = { pendingPowerAction = null },
-            title = { Text("确认让 $hostName $actionTitle？") },
+            title = { Text(words("确认让 $hostName $actionTitle？", "$actionTitle $hostName?")) },
             text = {
                 Text(
                     if (actionKey == "reboot") {
-                        "将立即重启远端主机，当前串流和终端连接会暂时中断，未保存的工作可能丢失。"
+                        words("将立即重启远端主机，当前串流和终端连接会暂时中断，未保存的工作可能丢失。", "The computer restarts at once. The connection is interrupted and unsaved work may be lost.")
                     } else {
-                        "将使远端主机进入睡眠状态，当前连接将断开（后续可通过 WOL 网络唤醒恢复）。"
+                        words("将使远端主机进入睡眠状态，当前连接将断开（后续可通过 WOL 网络唤醒恢复）。", "The connection ends when the computer sleeps. You can wake it from the device list.")
                     }
                 )
             },
@@ -836,22 +836,22 @@ internal fun ControlCenterSheet(
                                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
                             }.getOrNull()
                             notice = if (res?.ok == true) {
-                                "已发送「$actionTitle」电源指令"
+                                words("已发送「$actionTitle」电源指令", "Sent: $actionTitle")
                             } else {
-                                res?.error ?: "发送「$actionTitle」指令失败"
+                                res?.error ?: words("发送「$actionTitle」指令失败", "Could not send: $actionTitle")
                             }
                         }
                     }
                 ) {
                     Text(
-                        "确认$actionTitle",
+                        words("确认$actionTitle", "$actionTitle"),
                         color = if (actionKey == "reboot") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingPowerAction = null }) {
-                    Text("取消")
+                    Text(words("取消", "Cancel"))
                 }
             }
         )

@@ -116,7 +116,8 @@ interface ConsoleViewProps {
   surfaceColor: string;
   onChangeSurface: (next: string) => void;
   language: AppLang;
-  onChangeLanguage: (next: AppLang) => void;
+  languageChoice: AppLang | "system";
+  onChangeLanguage: (next: AppLang | "system") => void;
   uiZoom: number;
   onChangeZoom: (next: number) => number;
   uiRadius: number;
@@ -444,6 +445,7 @@ export default function ConsoleView({
   surfaceColor,
   onChangeSurface,
   language,
+  languageChoice,
   onChangeLanguage,
   uiZoom,
   onChangeZoom,
@@ -5027,12 +5029,13 @@ export default function ConsoleView({
                             <LiquidTabs
                               size="xs"
                               ariaLabel={tr("界面语言", "Interface Language")}
-                              activeId={language}
+                              activeId={languageChoice}
                               items={[
+                                { id: "system", label: tr("跟随系统", "System") },
                                 { id: "zh-CN", label: "中文" },
                                 { id: "en", label: "English" },
                               ]}
-                              onSelect={(id) => onChangeLanguage(id as AppLang)}
+                              onSelect={(id) => onChangeLanguage(id as AppLang | "system")}
                             />
                           </div>
                           <div className="fd-settings-item">
