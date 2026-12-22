@@ -24,29 +24,33 @@ enum LayoutTests {
         }
         var checks = 0
         for (width, height, _, _, _) in cases + [(830, 420, true, false, 2), (1210,782,true,false,2)] {
-            let size = CGSize(width: CGFloat(width), height: CGFloat(height))
-            let minimum = size.height > size.width ? min(360, size.height * 0.39) : min(120, size.height * 0.3)
+            let wide = width > height
+            let size = CGSize(width: CGFloat(width) - (wide ? TrackpadLayout.rail : 0), height: CGFloat(height))
+            let minimum = min(360, size.height * 0.39)
             for video in [CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1600),
                           CGSize(width: 1080, height: 1920), CGSize(width: 3440, height: 1440)] {
                 let fitBelow = min(size.width / video.width, (size.height - minimum) / video.height)
-                let fitBeside = min((size.width - 240) / video.width, size.height / video.height)
-                let expectedSide = width > height && fitBeside > fitBelow
+                let fitBeside = min((size.width - min(180, size.width * 0.40)) / video.width, size.height / video.height)
                 var previous = size
                 for zoom: CGFloat in [1, 1.25, 1.5, 2, 3, 4, 5] {
-                    let pad = TrackpadLayout(in: size, video: video, zoom: zoom)
-                    precondition(pad.onRight == expectedSide && pad.visible)
+                    let pad = TrackpadLayout(in: size, video: video, zoom: zoom, landscape: wide)
+                    precondition(pad.onRight == wide && pad.visible)
                     precondition(pad.bottom <= previous.height && pad.right <= previous.width)
                     precondition((pad.bottom == 0) != (pad.right == 0))
                     let fit = min(pad.viewport.width / video.width, pad.viewport.height / video.height)
-                    precondition(abs(fit - (expectedSide ? fitBeside : fitBelow)) < 0.0001)
+                    precondition(abs(fit - (wide ? fitBeside : fitBelow)) < 0.0001)
                     precondition(abs(size.width - pad.viewport.width - pad.right) < 0.001)
                     precondition(abs(size.height - pad.viewport.height - pad.bottom) < 0.001)
-                    precondition(!TrackpadLayout(in: size, video: video, zoom: zoom, enabled: false).visible)
+                    precondition(!TrackpadLayout(in: size, video: video, zoom: zoom, enabled: false, landscape: wide).visible)
                     previous = CGSize(width: pad.right, height: pad.bottom)
                     checks += 1
                 }
             }
         }
+        let reduced = CGSize(width: 440, height: 300)
+        let desktop = CGSize(width: 1920, height: 1080)
+        precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: false).bottom > 0)
+        precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: true).right > 0)
         print("Verified \(checks) trackpad placements")
         for os in ["darwin", "Darwin 25", "macOS", "Linux"] { precondition(!isWindowsDesktop(os)) }
         for os in ["Win32", "Windows 11"] { precondition(isWindowsDesktop(os)) }

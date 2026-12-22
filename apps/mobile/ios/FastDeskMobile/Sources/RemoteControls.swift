@@ -64,6 +64,9 @@ struct TrackpadControls: View {
     let videoSize: CGSize
     let zoom: CGFloat
     private var zoomed: Bool { zoom > 1.02 }
+    let landscape: Bool
+    let topBar: Bool
+    let toggleOrientation: () -> Void
     let toggleKeyboard: () -> Void
     let toggleFit: () -> Void
     let toggleHold: () -> Void
@@ -75,76 +78,131 @@ struct TrackpadControls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let pad = TrackpadLayout(in: proxy.size, video: videoSize, zoom: zoom,
-                                     enabled: mode == .trackpadRelative)
-            let width = pad.onRight ? pad.right : proxy.size.width
-            let height = pad.onRight ? proxy.size.height : pad.bottom
-            ZStack(alignment: .bottom) {
+            let rail = landscape && mode == .trackpadRelative ? TrackpadLayout.rail : 0
+            let inputSize = CGSize(width: max(1, proxy.size.width - rail), height: proxy.size.height)
+            let pad = TrackpadLayout(in: inputSize, video: videoSize, zoom: zoom,
+                                     enabled: mode == .trackpadRelative, landscape: landscape)
+            ZStack(alignment: .bottomLeading) {
                 if pad.visible {
-                    HStack(spacing: 8) {
-                        // Leave the whole pad transparent to the canvas's
-                        // multi-touch handler, apart from the scroll strip.
-                        VStack {
-                            if height > 140 {
-                                Image(systemName: "hand.draw")
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .padding(.bottom, 48)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .remoteSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                        .allowsHitTesting(false)
-                        Image(systemName: "arrow.up.arrow.down")
-                            .frame(width: 48)
-                            .frame(maxHeight: .infinity)
-                            .contentShape(Capsule())
-                            .remoteSurface(Capsule(), interactive: true)
-                            .gesture(DragGesture(minimumDistance: 0)
-                                .updating($scrolling) { _, active, _ in active = true }
-                                .onChanged { value in
-                                    stopScroll()
-                                    let delta = value.translation.height - previous
-                                    previous = value.translation.height
-                                    scroll(Int16(clamping: Int((delta * ScrollMomentum.wheelPerPoint).rounded())))
-                                }
-                                .onEnded { value in
-                                    // SwiftUI predicts the remaining distance from the system gesture.
-                                    if !holding { coast(value.predictedEndTranslation.height - value.translation.height) }
-                                })
-                            .onChange(of: scrolling) { if !$0 { previous = 0 } }
-                            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
-                            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+                    padSurface(height: pad.onRight ? proxy.size.height : pad.bottom)
+                        .frame(width: pad.onRight ? pad.right : proxy.size.width,
+                               height: pad.onRight ? proxy.size.height : pad.bottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+                if landscape {
+                    let reservedTop: CGFloat = topBar ? 58 : 0
+                    let space = max(1, proxy.size.height - reservedTop)
+                    ViewThatFits(in: .vertical) {
+                        railButtons.fixedSize(horizontal: false, vertical: true)
+                        ScrollView(.vertical, showsIndicators: false) { railButtons }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .frame(height: height)
-                    HStack(spacing: 0) {
-                        padButton(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                                  label: zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
-                                                : mobileActionLabel("填满画面", "Fill video area"),
-                                  action: toggleFit)
-                        if width >= 300 {
-                            padButton("keyboard", label: mobileActionLabel("键盘", "Keyboard"),
-                                      action: toggleKeyboard)
-                                .padding(.leading, 8)
-                        }
+                    .frame(width: TrackpadLayout.rail, height: space)
+                } else if pad.visible {
+                    HStack(spacing: 8) {
+                        rotateButton
+                        fitButton
+                        if proxy.size.width >= 362 { keyboardButton }
                         Spacer(minLength: 0)
-                        holdButton(compact: width < 380)
+                        holdButton(compact: proxy.size.width < 436)
                         Spacer(minLength: 0)
                     }
                     .padding(.leading, 18)
                     .padding(.trailing, 122)
                     .padding(.bottom, 12)
                 } else {
-                    holdButton(compact: false).padding(.bottom, 8)
+                    rotateButton.padding(.leading, 12).padding(.bottom, 8)
+                    if mode == .fullTrackpad {
+                        holdButton(compact: false)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.bottom, 8)
+                    }
                 }
             }
-            .frame(width: width, height: pad.visible ? height : proxy.size.height, alignment: .bottom)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
     }
+
+    private var railButtons: some View {
+        VStack(spacing: 10) {
+            rotateButton
+            fitButton
+            keyboardButton
+            if mode != .directTouch { holdButton(compact: true) }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var rotateButton: some View {
+        Button(action: toggleOrientation) {
+            VStack(spacing: 1) {
+                Image(systemName: landscape ? "rotate.left" : "rotate.right")
+                    .font(.system(size: 16, weight: .medium))
+                Text(landscape ? mobileActionLabel("竖屏", "Portrait") : mobileActionLabel("横屏", "Rotate"))
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+            .remoteSurface(Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream.rotate")
+        .accessibilityLabel(landscape ? mobileActionLabel("切换竖屏", "Switch to portrait")
+                                       : mobileActionLabel("切换横屏", "Switch to landscape"))
+    }
+
+    private var fitButton: some View {
+        padButton(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                  label: zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
+                                : mobileActionLabel("填满画面", "Fill video area"),
+                  action: toggleFit)
+    }
+
+    private var keyboardButton: some View {
+        padButton("keyboard", label: mobileActionLabel("键盘", "Keyboard"), action: toggleKeyboard)
+    }
+
+    private func padSurface(height: CGFloat) -> some View {
+        HStack(spacing: 8) {
+            // All pointer contacts outside the scroll strip reach the canvas.
+            ZStack {
+                if height > 140 {
+                    Image(systemName: "hand.draw").font(.title3).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.bottom, landscape ? 0 : 48)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .remoteSurface(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .allowsHitTesting(false)
+
+            Image(systemName: "arrow.up.arrow.down")
+                .frame(width: 48)
+                .frame(maxHeight: .infinity)
+                .contentShape(Capsule())
+                .remoteSurface(Capsule(), interactive: true)
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($scrolling) { _, active, _ in active = true }
+                    .onChanged { value in
+                        stopScroll()
+                        let delta = value.translation.height - previous
+                        previous = value.translation.height
+                        let step = Int16(clamping: Int((delta * ScrollMomentum.wheelPerPoint).rounded()))
+                        if step != 0 { scroll(step) }
+                    }
+                    .onEnded { value in
+                        if !holding { coast(value.predictedEndTranslation.height - value.translation.height) }
+                    })
+                .onChange(of: scrolling) { if !$0 { previous = 0 } }
+                .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+                .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+                .padding(.top, landscape ? min(topBar ? 116 : 56, max(0, height - 64)) : 0)
+        }
+        .padding(.leading, landscape ? 8 : 12)
+        .padding(.trailing, landscape ? 8 : 12)
+        .padding(.vertical, 8)
+    }
+
 
     private func padButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

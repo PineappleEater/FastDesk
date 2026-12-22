@@ -287,6 +287,14 @@ final class VideoCanvasUIView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
     let decoder: HardwareSampleVideoDecoder
 
+    var landscapeControls = false {
+        didSet {
+            if oldValue != landscapeControls {
+                releaseInput()
+                updateViewportIfNeeded()
+            }
+        }
+    }
     var touchMode: TouchControlMode = .directTouch {
         didSet {
             if oldValue != touchMode {
@@ -485,7 +493,7 @@ final class VideoCanvasUIView: UIView {
 
     private var padLayout: TrackpadLayout {
         TrackpadLayout(in: bounds.size, video: streamSize, zoom: currentZoom,
-                       enabled: touchMode == .trackpadRelative)
+                       enabled: touchMode == .trackpadRelative, landscape: landscapeControls)
     }
 
     // Keep the full input view alive across the edge of the video and pad.
@@ -1083,6 +1091,7 @@ final class VideoCanvasUIView: UIView {
 }
 
 struct MetalVideoCanvas: UIViewRepresentable {
+    var landscape: Bool
     var touchMode: TouchControlMode
     var streamSize: CGSize
     var dragLock: Bool
@@ -1103,6 +1112,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
 
     func makeUIView(context: Context) -> VideoCanvasUIView {
         let v = VideoCanvasUIView(frame: .zero)
+        v.landscapeControls = landscape
         v.touchMode = touchMode
         v.streamSize = streamSize
         v.focusScale = focusScale
@@ -1115,6 +1125,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: VideoCanvasUIView, context: Context) {
+        uiView.landscapeControls = landscape
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
         uiView.focusScale = focusScale

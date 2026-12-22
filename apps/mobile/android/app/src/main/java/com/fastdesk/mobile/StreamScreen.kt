@@ -1,6 +1,9 @@
 package com.fastdesk.mobile
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -45,7 +48,6 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -1273,10 +1275,14 @@ fun StreamScreen(
     val availableHeight = (rootSizePx.height - safeIme).coerceAtLeast(0)
     val sideDock = keyboardVisible && safeIme > 0 && rootSizePx.width > 3 * availableHeight
     val dockWidth = with(density) { (rootSizePx.width * 0.4f).toDp().coerceAtMost(320.dp) }
-    val inputWidth = rootSizePx.width - if (sideDock) with(density) { dockWidth.roundToPx() } else 0
+    val landscape = rootSizePx.width > rootSizePx.height
+    val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
+    val railWidth = if (landscape && separate) 64.dp else 0.dp
+    val inputWidth = rootSizePx.width - with(density) { railWidth.roundToPx() } -
+        if (sideDock) with(density) { dockWidth.roundToPx() } else 0
     val inputHeight = availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0
     val pad = TrackpadLayout(inputWidth / density.density, inputHeight / density.density,
-        effectiveStreamW, effectiveStreamH, zoom, options.touchMode == TouchControlMode.TRACKPAD_RELATIVE)
+        effectiveStreamW, effectiveStreamH, zoom, separate, landscape)
     val padInsetPx by rememberUpdatedState(with(density) { pad.bottom.dp.roundToPx() })
     val rightInsetPx by rememberUpdatedState(with(density) { pad.right.dp.roundToPx() })
     val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
@@ -1288,6 +1294,38 @@ fun StreamScreen(
             )
         } else Modifier)
         .clipToBounds()
+
+    val inputViewport = viewport.absolutePadding(left = railWidth)
+    val activity = remember(context) {
+        generateSequence<Context>(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()
+    }
+    var pendingOrientation by remember { mutableStateOf<Int?>(null) }
+    val originalOrientation = remember(activity) { activity?.requestedOrientation }
+    DisposableEffect(activity) {
+        onDispose {
+            if (activity != null && originalOrientation != null && pendingOrientation != null &&
+                activity.requestedOrientation == pendingOrientation) {
+                activity.requestedOrientation = originalOrientation
+            }
+        }
+    }
+    val rotate: () -> Unit = {
+        releaseTouches()
+        systemKeyboardActive = false
+        showQuickMenu = false
+        val target = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (activity == null || activity.isInMultiWindowMode) {
+            toastMsg = context.getString(R.string.mobile_rotation_unavailable)
+        } else {
+            runCatching {
+                activity.requestedOrientation = target
+                pendingOrientation = target
+            }.onFailure { toastMsg = context.getString(R.string.mobile_rotation_unavailable) }
+        }
+    }
+    LaunchedEffect(landscape) { releaseTouches() }
 
     if (confirmDisconnect) {
         AlertDialog(
@@ -1581,7 +1619,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport.videoSource(lens).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
+            modifier = inputViewport.videoSource(lens).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -2008,87 +2046,39 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = viewport
+            modifier = inputViewport
         )
 
-        if (pictureReady && streamGeneration != 0L && options.touchMode != TouchControlMode.DIRECT_TOUCH
-            && (streamStatus?.frames_received ?: 0L) > 0L
-        ) {
-            Box(viewport, contentAlignment = AbsoluteAlignment.BottomRight) {
-                val dock = when {
-                    pad.right > 0 -> Modifier.width(pad.right.dp).fillMaxHeight()
-                    pad.bottom > 0 -> Modifier.fillMaxWidth().height(pad.bottom.dp)
-                    else -> Modifier.fillMaxSize()
-                }
-                Box(dock, contentAlignment = Alignment.BottomCenter) {
-                    if (pad.visible) {
-                        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // The pad itself passes all pointers through to the shared translator.
-                            Box(Modifier.weight(1f).fillMaxHeight()
-                                .glass(RoundedCornerShape(12.dp), overVideo = true))
-                            Box(Modifier.width(48.dp).fillMaxHeight()
-                                .glass(CircleShape, overVideo = true)
-                                .pointerInteropFilter { event -> momentum.strip(event, options.dragLock) }, contentAlignment = Alignment.Center) {
-                                Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
-                                    tint = Color.White)
-                            }
-                        }
-                        FilledTonalIconButton(
-                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 10.dp),
-                            onClick = {
-                                momentum.stop()
-                                if (zoom > 1.02f) {
-                                    resetViewportZoom()
-                                } else {
-                                    val x = pad.maxVideoWidth / effectiveStreamW
-                                    val y = pad.maxVideoHeight / effectiveStreamH
-                                    val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
-                                    val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
-                                    val change = runCatching {
-                                        NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
-                                    }.getOrNull()
-                                    if (change != null) {
-                                        zoom = change.zoom
-                                        panX = change.pan_x
-                                        panY = change.pan_y
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(if (zoom > 1.02f) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn,
-                                stringResource(if (zoom > 1.02f) R.string.mobile_reset_zoom else R.string.mobile_fill_video))
-                        }
-                    }
-                    val controlsWidth = if (pad.right > 0) pad.right else inputWidth / density.density
-                    val keyboardButton = pad.visible && controlsWidth >= 308
-                    if (keyboardButton) {
-                        FilledTonalIconButton(
-                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 70.dp, bottom = 10.dp),
-                            onClick = { latestToggleSystemKeyboard() }
-                        ) {
-                            Icon(Icons.Outlined.Keyboard, stringResource(R.string.mobile_shortcuts_keyboard))
-                        }
-                    }
-                    val holdText = stringResource(if (options.dragLock) R.string.mobile_pad_release else R.string.mobile_pad_hold)
-                    val toggleHold = {
-                        setDragLock(!options.dragLock)
-                        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        Unit
-                    }
-                    val holdPosition = Modifier.padding(
-                        start = if (keyboardButton) 122.dp else if (pad.visible) 68.dp else 0.dp,
-                        end = if (pad.visible) 124.dp else 0.dp, bottom = 10.dp)
-                    if (pad.visible && (controlsWidth < 390 || density.fontScale > 1.3f)) {
-                        FilledTonalIconToggleButton(checked = options.dragLock, onCheckedChange = { toggleHold() },
-                            modifier = holdPosition) {
-                            Icon(if (options.dragLock) Icons.Outlined.PanTool else Icons.Outlined.TouchApp, holdText)
-                        }
+        if (pictureReady && streamGeneration != 0L && (streamStatus?.frames_received ?: 0L) > 0L) {
+            StreamTouchControls(
+                viewport = viewport, pad = pad, mode = options.touchMode, wide = landscape,
+                topBar = options.showTopHud, zoomed = zoom > 1.02f, holding = options.dragLock,
+                rotate = rotate, keyboard = { latestToggleSystemKeyboard() },
+                hold = {
+                    setDragLock(!options.dragLock)
+                    touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                },
+                strip = { event -> momentum.strip(event, options.dragLock) },
+                fit = {
+                    momentum.stop()
+                    if (zoom > 1.02f) {
+                        resetViewportZoom()
                     } else {
-                        FilledTonalButton(onClick = toggleHold, modifier = holdPosition) { Text(holdText) }
+                        val x = pad.maxVideoWidth / effectiveStreamW
+                        val y = pad.maxVideoHeight / effectiveStreamH
+                        val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
+                        val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
+                        val change = runCatching {
+                            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
+                        }.getOrNull()
+                        if (change != null) {
+                            zoom = change.zoom
+                            panX = change.pan_x
+                            panY = change.pan_y
+                        }
                     }
                 }
-            }
+            )
         }
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
         if (!failed && reconnectAttempt == 0 && !pictureReady) {
@@ -2459,9 +2449,13 @@ fun StreamScreen(
             val minY = with(density) { 12.dp.toPx() }
             val maxY = (rootSizePx.height - ballSizePx - minY).coerceAtLeast(minY)
             val onPad = pad.visible && !movedShortcut
-            val snappedX = if (onPad) (maxX - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
+            val snappedX = if (onPad && !landscape) (maxX - with(density) { 60.dp.toPx() }).coerceAtLeast(minX)
                 else minX + (maxX - minX) * ballXFraction
-            val snappedY = if (onPad) maxY else minY + (maxY - minY) * ballYFraction
+            val snappedY = when {
+                onPad && landscape -> with(density) { (if (options.showTopHud) 70.dp else 10.dp).toPx() }.coerceIn(minY, maxY)
+                onPad -> maxY
+                else -> minY + (maxY - minY) * ballYFraction
+            }
 
             val latestSnappedX by rememberUpdatedState(snappedX)
             val latestSnappedY by rememberUpdatedState(snappedY)

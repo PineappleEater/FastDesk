@@ -1,0 +1,122 @@
+package com.fastdesk.mobile
+
+import android.view.MotionEvent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+internal fun StreamTouchControls(
+    viewport: Modifier,
+    pad: TrackpadLayout,
+    mode: TouchControlMode,
+    wide: Boolean,
+    topBar: Boolean,
+    zoomed: Boolean,
+    holding: Boolean,
+    rotate: () -> Unit,
+    keyboard: () -> Unit,
+    hold: () -> Unit,
+    strip: (MotionEvent) -> Boolean,
+    fit: () -> Unit
+) {
+    BoxWithConstraints(viewport) {
+        val availableWidth = maxWidth
+        val holdText = stringResource(if (holding) R.string.mobile_pad_release else R.string.mobile_pad_hold)
+        val fitText = stringResource(if (zoomed) R.string.mobile_reset_zoom else R.string.mobile_fill_video)
+        val keyboardText = stringResource(R.string.mobile_shortcuts_keyboard)
+        val rotateText = stringResource(if (wide) R.string.mobile_portrait else R.string.mobile_landscape)
+        if (pad.visible) {
+            val dock = if (wide) Modifier.width(pad.right.dp).fillMaxHeight()
+                else Modifier.fillMaxWidth().height(pad.bottom.dp)
+            val gap = if (!wide) 0.dp else minOf(if (topBar) 124.dp else 60.dp,
+                (maxHeight - 64.dp).coerceAtLeast(0.dp))
+            Row(dock.align(AbsoluteAlignment.BottomRight)
+                .padding(horizontal = if (wide) 10.dp else 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The underlying input view owns the pad, apart from the scroll strip.
+                Box(Modifier.weight(1f).fillMaxHeight().glass(RoundedCornerShape(12.dp), overVideo = true))
+                Box(Modifier.width(48.dp).fillMaxHeight().padding(top = gap)
+                    .glass(CircleShape, overVideo = true)
+                    .pointerInteropFilter { strip(it) }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = Color.White)
+                }
+            }
+        }
+        val rotateButton: @Composable () -> Unit = {
+            FilledTonalButton(onClick = rotate, modifier = Modifier.size(48.dp),
+                contentPadding = PaddingValues(0.dp), shape = CircleShape) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(if (wide) Icons.Outlined.RotateLeft else Icons.Outlined.RotateRight,
+                        null, modifier = Modifier.size(18.dp))
+                    Text(rotateText, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                }
+            }
+        }
+        val fitButton: @Composable () -> Unit = {
+            FilledTonalIconButton(onClick = fit) {
+                Icon(if (zoomed) Icons.Outlined.ZoomOutMap else Icons.Outlined.ZoomIn, fitText)
+            }
+        }
+        val keyboardButton: @Composable () -> Unit = {
+            FilledTonalIconButton(onClick = keyboard) { Icon(Icons.Outlined.Keyboard, keyboardText) }
+        }
+        val holdButton: @Composable () -> Unit = {
+            FilledTonalIconToggleButton(checked = holding, onCheckedChange = { hold() }) {
+                Icon(if (holding) Icons.Outlined.PanTool else Icons.Outlined.TouchApp, holdText)
+            }
+        }
+        if (wide) {
+            Column(Modifier.align(AbsoluteAlignment.CenterLeft).width(64.dp)
+                .padding(top = if (topBar) 56.dp else 0.dp)
+                .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                rotateButton()
+                fitButton()
+                keyboardButton()
+                if (mode != TouchControlMode.DIRECT_TOUCH) holdButton()
+            }
+        } else if (pad.visible) {
+            Row(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .padding(start = 16.dp, end = 122.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                rotateButton()
+                fitButton()
+                if (availableWidth >= 364.dp) keyboardButton()
+                Spacer(Modifier.weight(1f))
+                if (availableWidth >= 448.dp) {
+                    FilledTonalButton(onClick = hold) { Text(holdText, maxLines = 1) }
+                } else {
+                    holdButton()
+                }
+                Spacer(Modifier.weight(1f))
+            }
+        } else {
+            Box(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 10.dp)) {
+                rotateButton()
+            }
+            if (mode == TouchControlMode.FULL_TRACKPAD) {
+                FilledTonalButton(onClick = hold, modifier = Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)) { Text(holdText) }
+            }
+        }
+    }
+}

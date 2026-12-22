@@ -6,7 +6,8 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
-- The separate trackpad moves to the right in landscape only when the entire desktop fits at a larger size. Switch input modes on the device list and see the resolution and refresh rate of the selected preset.
+- Rotate the remote view with an on-screen button. In landscape, actions sit on the left and the separate trackpad and scroll strip sit on the right. In portrait, the trackpad stays below the desktop.
+- Switch input modes on the device list and see the resolution and refresh rate of the selected preset.
 
 - The mobile shortcut follows the finger directly. The trackpad uses spare height below the desktop and makes room for the picture during a pinch.
 - Drag the mobile control panel by its header or place the shortcut anywhere on screen. Settings tabs fade between pages and no longer refresh with frame counts. On iOS 17 or later video submission runs off the main thread.
