@@ -9,13 +9,16 @@ final class VoiceMicrophone: @unchecked Sendable {
     private let lock = NSLock()
     private var request: Request?
     private let pcm: AsyncStream<Data>.Continuation?
+    /// Speaks and listens at the same time, with the phone's own voice cancelled out.
+    private let conversation: Bool
     private let notify: @Sendable (Bool) -> Void
     private var tapInstalled = false
     private var active = false
     private var observers: [NSObjectProtocol] = []
 
-    init(pcm: AsyncStream<Data>.Continuation?, notify: @escaping @Sendable (Bool) -> Void) {
+    init(pcm: AsyncStream<Data>.Continuation?, conversation: Bool = false, notify: @escaping @Sendable (Bool) -> Void) {
         self.pcm = pcm
+        self.conversation = conversation
         self.notify = notify
     }
 
@@ -32,14 +35,22 @@ final class VoiceMicrophone: @unchecked Sendable {
             #if os(iOS)
             let session = AVAudioSession.sharedInstance()
             #if compiler(>=6.2)
-            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+            let headset = AVAudioSession.CategoryOptions.allowBluetoothHFP
             #else
-            try session.setCategory(.record, mode: .measurement, options: [.allowBluetooth])
+            let headset = AVAudioSession.CategoryOptions.allowBluetooth
             #endif
+            if conversation {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [headset, .defaultToSpeaker])
+            } else {
+                try session.setCategory(.record, mode: .measurement, options: headset)
+            }
             try session.setActive(true)
             active = true
             #endif
             let input = engine.inputNode
+            #if os(iOS)
+            if conversation { try input.setVoiceProcessingEnabled(true) }
+            #endif
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else { notify(false); return }
 

@@ -55,6 +55,7 @@ struct DeviceListView: View {
     @State private var utilityTunnel: TunnelConnectionInfo?
     @State private var utilityPeer: PeerDevice?
     @State private var showFilesSheet: Bool = false
+    @State private var showTask = TalkIntent.pending
     @State private var showClipboardSheet: Bool = false
     @State private var showTerminalSheet: Bool = false
 
@@ -191,6 +192,8 @@ struct DeviceListView: View {
                     .accessibilityElement(children: .combine)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showTask = true } label: { Image(systemName: "mic") }
+                        .accessibilityLabel(mobileActionLabel("说一件事", "Say a task"))
                     UpdateAction()
                     Menu {
                         Button { Task { await refreshPeers() } } label: {
@@ -264,6 +267,11 @@ struct DeviceListView: View {
                     )
                 }
             }
+            .fullScreenCover(isPresented: Binding(get: { showTask && !peers.isEmpty }, set: { showTask = $0 })) {
+                TaskView(config: config, peers: peers)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: TalkIntent.asked)) { _ in showTask = true }
+            .onChange(of: showTask) { shown in if shown { TalkIntent.pending = false } }
             .sheet(item: $unlockPromptPeer) { targetPeer in
                 unlockPasswordSheet(for: targetPeer)
             }

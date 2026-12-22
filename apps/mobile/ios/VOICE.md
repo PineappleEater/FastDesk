@@ -1,5 +1,21 @@
 # Voice control on iPhone, iPad and Mac
 
+There are two ways to use your voice. **Say a task** gives a whole job to Codex on your Mac. **Voice control** works the open desktop step by step and is described further down.
+
+## Say a task
+
+Tap the microphone on **My Devices**, or ask Siri to “Talk to FastDesk”, and say what you need: “Find the latest report on my PC and tell me what it says.” FastDesk sends the sentence when you pause for a moment, reads the answer aloud and listens again. You can add to a task while it runs.
+
+Say **停** or **Stop**, or press the stop button, to stop the task, including a command it started. If the Mac does not confirm the stop, FastDesk says so.
+
+It needs a Mac in your workspace that is online and has FastDesk and [Codex](https://developers.openai.com/codex/) signed in. Codex can only use the computers turned on under **Settings → AI** on that Mac. See [what this permits](../../../docs/local-agent.md#what-this-permits).
+
+Speech is turned into text on the phone, and FastDesk does not send or save audio. The text goes to your Mac over the encrypted workspace connection. Codex sends it, along with what it sees on the computer, to OpenAI under your own account.
+
+The page has to stay open for now. When it closes, the phone stops listening and the task on the Mac goes on.
+
+# Voice control
+
 Connect to a desktop and tap the microphone in the remote toolbar. Speak Mandarin or English. On iOS, open **More → Voice and focus** or the gear in the listening bar to change language and focus settings. On Mac the microphone appears in an interactive FastDesk Core session and follows the interface language.
 
 The first use requests system access to the microphone and speech recognition. Local mode requires the on-device language pack. Remote audio pauses while listening. A missing language pack stops local recognition without enabling any cloud service.

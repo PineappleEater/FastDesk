@@ -173,6 +173,8 @@ jobs:
         run: |
           swiftc -parse-as-library FastDeskMobile/Sources/{VoiceCommands,VoiceTargets,VoiceRealtime}.swift Tests/VoiceTests.swift -o "$RUNNER_TEMP/voice-tests"
           "$RUNNER_TEMP/voice-tests"
+          swiftc -parse-as-library FastDeskMobile/Sources/{VoiceCommands,VoiceTargets,TaskTalk}.swift Tests/TaskTests.swift -o "$RUNNER_TEMP/task-tests"
+          "$RUNNER_TEMP/task-tests"
       - name: Build unsigned iOS app & verify static linkage
         working-directory: apps/mobile/ios
         run: |
