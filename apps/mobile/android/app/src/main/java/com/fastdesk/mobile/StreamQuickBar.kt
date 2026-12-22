@@ -11,6 +11,8 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -171,13 +173,16 @@ internal fun DisplayShortcut(
     label: String,
     supported: Boolean,
     switching: Boolean,
+    canPreview: Boolean,
+    onOverview: (CoreDisplaysSnapshotResp) -> Unit,
     onSelect: (RemoteDisplayInfo) -> Unit,
     onSettings: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        QuickBarActionItem(icon = Icons.Outlined.Monitor, label = label, active = expanded) {
-            if (!switching) expanded = true
+        IconButton(onClick = { expanded = true }, enabled = !switching,
+            modifier = Modifier.size(48.dp).glass(CircleShape, overVideo = true)) {
+            Icon(Icons.Outlined.Monitor, label, tint = Color.White)
         }
         if (expanded) {
             // Read the control channel's cached list only when the menu opens.
@@ -192,6 +197,11 @@ internal fun DisplayShortcut(
                         Text(stringResource(if (supported) R.string.mobile_screen_empty else R.string.mobile_screen_unsupported))
                     }, enabled = false, onClick = {})
                 } else {
+                    if (canPreview && snapshot.visibleDisplays.size > 1) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.mobile_all_displays)) },
+                            leadingIcon = { Icon(Icons.Outlined.Monitor, null) },
+                            onClick = { expanded = false; onOverview(snapshot) })
+                    }
                     snapshot.displays.forEach { display ->
                         val current = display.id == snapshot.active_display_id
                         DropdownMenuItem(

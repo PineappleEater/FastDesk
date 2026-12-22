@@ -1539,6 +1539,8 @@ struct StreamView: View {
     @State private var showGestureGuide: Bool = false
     @State private var showDisconnectConfirmation: Bool = false
     @State private var panelPosition = CGPoint(x: 0.5, y: 0.5)
+    @State private var pickingDisplay = false
+    @State private var showingOverview = false
     @State private var displayChoices: CoreDisplaysSnapshotModel?
     @State private var openDisplays = false
     @State private var switchingDisplay = false
@@ -1564,7 +1566,7 @@ struct StreamView: View {
 
     private var anyModalSheetPresented: Bool {
         showVoiceOptions || showControlCenter || showTerminal || showFiles || showClipboard ||
-            showGestureGuide || showDisconnectConfirmation
+            showGestureGuide || showDisconnectConfirmation || showingOverview || pickingDisplay
     }
 
     private var videoSize: CGSize {
@@ -1609,7 +1611,7 @@ struct StreamView: View {
         }
     }
 
-    private func streamLayers(landscape: Bool, typingWindow: CGSize?) -> some View {
+    private func streamLayers(landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets) -> some View {
         let leading = landscape && options.touchMode == .trackpadRelative ? TrackpadLayout.rail : 0
         return ZStack {
             // Native iOS/iPadOS IME responder + docked PC accessory strip + hardware keyboard catcher
@@ -1685,6 +1687,7 @@ struct StreamView: View {
             VStack(spacing: 6) {
                 if options.showTopHUD {
                     topOverlayBar
+                        .padding(.horizontal, landscape ? max(60, edges.leading) : 0)
                         .transition(accessibilityReduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 } else if currentZoom > 1.02 && !landscape && options.touchMode != .trackpadRelative {
                     HStack {
@@ -1704,7 +1707,7 @@ struct StreamView: View {
                             .remoteSurface(Capsule(), interactive: true)
                         }
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.trailing, 68)
                     .padding(.top, 8)
                 }
 
@@ -1752,7 +1755,7 @@ struct StreamView: View {
 
             if streamHasVideo && !voice.visible {
                 TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, typing: typingWindow != nil, topBar: options.showTopHUD,
+                    landscape: landscape, typing: typingWindow != nil, topBar: options.showTopHUD, edges: edges,
                     toggleOrientation: { rotateStream(landscape: landscape) },
                     toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
@@ -1793,10 +1796,18 @@ struct StreamView: View {
 
             // Draggable shortcuts above the input surface
             floatingOrbOverlay(landscape: landscape)
+                .padding(.bottom, landscape ? 0 : edges.bottom)
+                .padding(.horizontal, landscape && typingWindow != nil ? edges.leading : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(!showControlCenter)
-        .accessibilityHidden(showControlCenter)
+        .allowsHitTesting(!showControlCenter && !showingOverview)
+        .accessibilityHidden(showControlCenter || showingOverview)
+        .overlay {
+            if showingOverview, let snapshot = displayChoices, let canvas = inputSession.canvas {
+                DisplayOverview(snapshot: snapshot, generation: streamGeneration, canvas: canvas,
+                                edges: edges, dismiss: { showingOverview = false }, select: selectDisplay)
+            }
+        }
         .overlay { controlCenterOverlay }
     }
 
@@ -1806,15 +1817,24 @@ struct StreamView: View {
             // iPad size class can stay unchanged across a 90-degree rotation.
             let inset = systemKeyboardActive ? dockedKeyboardInset : 0
             let physicalWide = bounds.size.width > bounds.size.height
-            let size = CGSize(width: bounds.size.width, height: max(1, bounds.size.height - inset))
-            let full = localQuarterTurn ? CGSize(width: bounds.size.height, height: bounds.size.width) : bounds.size
-            streamLayers(landscape: physicalWide != localQuarterTurn, typingWindow: inset > 0 ? full : nil)
+            // Extend the video and its input coordinates together under the home
+            // indicator. Keep the portrait camera and docked keyboard outside.
+            let wide = physicalWide && !localQuarterTurn
+            let safe = bounds.safeAreaInsets
+            let edges = EdgeInsets(top: 0, leading: wide ? safe.leading : 0,
+                                   bottom: localQuarterTurn || inset > 0 ? 0 : safe.bottom,
+                                   trailing: wide ? safe.trailing : 0)
+            let size = CGSize(width: bounds.size.width + edges.leading + edges.trailing,
+                              height: max(1, bounds.size.height + edges.bottom - inset))
+            let full = localQuarterTurn ? CGSize(width: bounds.size.height, height: bounds.size.width)
+                : CGSize(width: size.width, height: bounds.size.height + safe.bottom)
+            streamLayers(landscape: physicalWide != localQuarterTurn, typingWindow: inset > 0 ? full : nil, edges: edges)
                 .onAppear { desktopWindow = full }
                 .onChange(of: full) { desktopWindow = $0 }
                 .frame(width: localQuarterTurn ? size.height : size.width,
                        height: localQuarterTurn ? size.width : size.height)
                 .rotationEffect(localQuarterTurn ? .degrees(90) : .zero)
-                .position(x: size.width * 0.5, y: size.height * 0.5)
+                .position(x: size.width * 0.5 - edges.leading, y: size.height * 0.5)
                 .onChange(of: physicalWide) { _ in
                     rotationRequest &+= 1
                     localQuarterTurn = false
@@ -1853,7 +1873,11 @@ struct StreamView: View {
         .onChange(of: voiceAllowed) { allowed in
             if !allowed { cancelVoice(); voice.fullAccess = false }
         }
-        .onChange(of: streamStatus?.active_display_id) { _ in cancelVoice() }
+        .onChange(of: streamStatus?.active_display_id) { _ in cancelVoice(); showingOverview = false }
+        .onChange(of: streamGeneration) { _ in showingOverview = false; pickingDisplay = false }
+        .onChange(of: streamHasVideo) { ready in
+            if !ready { showingOverview = false; pickingDisplay = false }
+        }
         .onChange(of: streamStatus?.width) { _ in cancelVoice() }
         .onChange(of: streamStatus?.height) { _ in cancelVoice() }
         .onChange(of: anyModalSheetPresented) { presented in
@@ -1868,7 +1892,7 @@ struct StreamView: View {
         }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
-            if phase != .active { trace.backdrop = nil }
+            if phase != .active { trace.backdrop = nil; showingOverview = false }
             if phase == .background { voice.fullAccess = false }
             if phase == .background || (phase == .inactive && voice.phase != .permission) { cancelVoice() }
             if phase == .active {
@@ -1996,7 +2020,7 @@ struct StreamView: View {
 
     private func floatingOrbOverlay(landscape: Bool) -> some View {
         GeometryReader { geo in
-            let safeTop = min(28, geo.size.height * 0.5)
+            let safeTop = min(landscape ? 44 : 30, geo.size.height * 0.5)
             let safeBottom = geo.size.height - safeTop
             let leftSafe = min(10, geo.size.width * 0.5)
             let rightSafe = geo.size.width - leftSafe
@@ -2007,7 +2031,7 @@ struct StreamView: View {
             let onPad = separate && (landscape ? geo.size.height >= 116 : geo.size.height >= 230)
             let initialX = onPad && !landscape ? max(minX, maxX - 60) : maxX
             let initialY = landscape
-                ? (onPad ? min(safeBottom, options.showTopHUD ? 92 : 32) : geo.size.height * 0.5)
+                ? safeBottom
                 : (onPad ? max(safeTop, safeBottom - 6) : safeTop + (safeBottom - safeTop) * 0.62)
             let liveX = shortcutPosition.map { minX + (maxX - minX) * $0.x } ?? initialX
             let liveY = shortcutPosition.map { safeTop + (safeBottom - safeTop) * $0.y } ?? initialY
@@ -2031,6 +2055,12 @@ struct StreamView: View {
                             ? .opacity
                             : .scale(scale: 0.88, anchor: orbEdgeRight ? .trailing : .leading).combined(with: .opacity)
                     )
+                }
+
+                if streamHasVideo && !isFloatingMenuOpen && !voice.visible {
+                    let y = min(safeBottom, safeTop + (options.showTopHUD && !landscape ? 58 : 0))
+                    let nearOrb = abs(liveY - y) < 54 && abs(liveX - maxX) < 54
+                    displayMenu.position(x: nearOrb ? maxX - 60 : maxX, y: y)
                 }
 
                 StreamShortcut(
@@ -2068,9 +2098,6 @@ struct StreamView: View {
 
     private func toggleShortcuts() {
         cancelVoice()
-        if !isFloatingMenuOpen {
-            displayChoices = streamStatus?.isCoreEngine == true ? RustCoreBridge.coreGetDisplays() : nil
-        }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         wakeOrb()
         withAnimation(
@@ -2131,8 +2158,6 @@ struct StreamView: View {
         quickBarItem(icon: "mic", label: mobileActionLabel("语音", "Voice")) { openVoice() }
             .disabled(!voiceAllowed)
 
-        displayMenu
-
         Menu {
             Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
                 ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
@@ -2151,43 +2176,49 @@ struct StreamView: View {
     }
 
     private var displayMenu: some View {
-        Menu {
-            if let snapshot = displayChoices, snapshot.active == true {
-                ForEach(snapshot.displays ?? []) { display in
-                    let current = snapshot.active_display_id == display.id
-                    Button {
-                        collapseFloatingMenuIfOpen()
-                        Task {
-                            if !(await switchDisplay(display)) {
-                                flash(mobileActionLabel("远端未确认换屏，请重试", "Display not confirmed. Try again."))
-                            }
-                        }
-                    } label: {
-                        Label(display.name.isEmpty ? display.id : display.name,
-                              systemImage: current ? "checkmark" : "display")
-                        Text(display.resolutionLabel)
-                    }
-                    .disabled(current || !display.isEnabled || display.id.isEmpty)
-                }
-                if snapshot.displays?.isEmpty != false {
-                    Text(mobileActionLabel("未收到屏幕列表", "No displays reported"))
-                }
-            } else {
-                Text(mobileActionLabel("当前连接不支持换屏", "Display switching unavailable"))
-            }
-            Button {
-                collapseFloatingMenuIfOpen()
-                openDisplays = true
-                showControlCenter = true
-            } label: {
-                Label(mobileActionLabel("显示设置", "Display settings"), systemImage: "slider.horizontal.3")
-            }
+        let title = mobileActionLabel("屏幕", "Displays")
+        return Button {
+            displayChoices = streamStatus?.isCoreEngine == true ? RustCoreBridge.coreGetDisplays() : nil
+            pickingDisplay = true
         } label: {
-            quickBarLabel(icon: "display.2", label: mobileActionLabel("屏幕", "Displays"))
+            Image(systemName: "display.2")
+                .font(.system(size: 18, weight: .medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+                .remoteSurface(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("stream.displays")
-        .disabled(switchingDisplay || !streamHasVideo)
+        .accessibilityLabel(title)
+        .disabled(switchingDisplay)
+        .confirmationDialog(title, isPresented: $pickingDisplay, titleVisibility: .hidden) {
+            if let snapshot = displayChoices, snapshot.active == true {
+                if activeLinkMode != "guest", snapshot.visibleDisplays.count > 1 {
+                    Button(mobileActionLabel("全部显示器", "All displays")) { showingOverview = true }
+                }
+                ForEach(snapshot.displays ?? []) { display in
+                    let current = snapshot.active_display_id == display.id
+                    let name = display.name.isEmpty ? display.id : display.name
+                    Button((current ? "✓ " : "") + name + "   " + display.resolutionLabel) { selectDisplay(display) }
+                        .disabled(current || !display.isEnabled || display.id.isEmpty)
+                }
+            }
+            Button(mobileActionLabel("显示设置", "Display settings")) {
+                openDisplays = true
+                showControlCenter = true
+            }
+            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
+        }
+    }
+
+    private func selectDisplay(_ display: RemoteDisplayInfo) {
+        showingOverview = false
+        guard display.id != displayChoices?.active_display_id else { return }
+        Task {
+            if !(await switchDisplay(display)) {
+                flash(mobileActionLabel("远端未确认换屏，请重试", "Display not confirmed. Try again."))
+            }
+        }
     }
 
     @MainActor

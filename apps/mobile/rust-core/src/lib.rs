@@ -1444,7 +1444,9 @@ mod tests {
                                     enabled: true,
                                 },
                             ],
-                            active_display_id: "\\\\.\\DISPLAY2".into(),
+                            active_display_id: if hello.requested.secondary_display {
+                                hello.requested.target_display_id.clone().unwrap()
+                            } else { "\\\\.\\DISPLAY2".into() },
                             pre_unlock_attempted: false,
                             pre_unlock_ok: false,
                             deferred_display_pending: false,
@@ -1454,6 +1456,21 @@ mod tests {
                             return;
                         }
 
+                        if hello.requested.secondary_display {
+                            assert_eq!(hello.requested.display_mode, DisplayMode::Physical);
+                            assert!(hello.unlock_password.is_none());
+                            let mut video = conn.open_uni().await.unwrap();
+                            let meta = VideoFrameMeta {
+                                frame_id: 1, codec: VideoCodec::H264,
+                                flags: VIDEO_FLAG_KEYFRAME, capture_ts_us: 20_000,
+                            };
+                            let packet = encode_uni_video_frame(meta,
+                                &[0,0,1,0x67,1,0,0,1,0x68,2,0,0,1,0x65,3]);
+                            video.write_all(&packet).await.unwrap();
+                            video.finish().unwrap();
+                            let _ = conn.closed().await;
+                            return;
+                        }
                         let ctrl_send = Arc::new(tokio::sync::Mutex::new(ctrl_send));
                         let ctrl_uni = Arc::clone(&ctrl_send);
                         let conn_in = conn.clone();
@@ -1732,6 +1749,25 @@ mod tests {
             assert!(tokio::time::timeout(Duration::from_millis(40), &mut clipboard_send).await.is_err());
             clipboard_ack_ready.notify_one();
             assert_eq!(clipboard_send.await, Ok(true));
+
+            // The overview reads a second video stream without retargeting
+            // the desktop being controlled or replacing the primary decoder.
+            let other = r"\\.\DISPLAY1";
+            let wire = crate::stream_engine::WIRE_HVCC_AVCC;
+            assert_eq!(core_client::overview::open(session_gen + 1, other, wire), 0);
+            assert_eq!(core_client::overview::open(session_gen, r"\\.\DISPLAY2", wire), 0);
+            let tile = core_client::overview::open(session_gen, other, wire);
+            assert_ne!(tile, 0);
+            assert_eq!(core_client::overview::open(session_gen, other, wire), 0);
+            let frames = tokio::task::spawn_blocking(move || {
+                (0..125).filter_map(|_| core_client::overview::poll(tile)).take(2).collect::<Vec<_>>()
+            }).await.unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_ne!(frames[0].flags & crate::stream_engine::FRAME_FLAG_CONFIG, 0);
+            assert_eq!(frames[1].payload, [0, 0, 0, 2, 0x65, 3]);
+            core_client::overview::close(tile);
+            assert!(core_client::overview::poll(tile).is_none());
+            assert_eq!(core_get_displays().active_display_id, r"\\.\DISPLAY2");
 
             assert!(core_client::resize_virtual_display(session_gen + 1, 984, 1920).await.is_err());
             core_client::resize_virtual_display(session_gen, 984, 1920).await.unwrap();

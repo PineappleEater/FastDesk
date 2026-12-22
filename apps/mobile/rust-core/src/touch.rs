@@ -184,6 +184,11 @@ pub struct TouchInputTranslator {
 
     fingers: HashMap<u32, TrackedFinger>,
     max_fingers_in_gesture: usize,
+    // During a drag the original contact owns the remote button. Only the
+    // two additional contacts contribute to the local viewport transform.
+    drag_owner: Option<u32>,
+    drag_anchor: Option<(i16, i16)>,
+    drag_offset: (i32, i32),
     two_finger_moved: bool,
     last_two_finger_dist: Option<f32>,
     last_two_finger_mid: Option<(f32, f32)>,
@@ -228,6 +233,9 @@ impl TouchInputTranslator {
             drag_lock_active: false,
             fingers: HashMap::new(),
             max_fingers_in_gesture: 0,
+            drag_owner: None,
+            drag_anchor: None,
+            drag_offset: (0, 0),
             two_finger_moved: false,
             last_two_finger_dist: None,
             last_two_finger_mid: None,
@@ -326,6 +334,9 @@ impl TouchInputTranslator {
 
     fn reset_gesture_state(&mut self) {
         self.fingers.clear();
+        self.drag_owner = None;
+        self.drag_anchor = None;
+        self.drag_offset = (0, 0);
         self.last_tap_up_ms = None;
         self.max_fingers_in_gesture = 0;
         self.two_finger_moved = false;
@@ -481,6 +492,39 @@ impl TouchInputTranslator {
         out
     }
 
+    fn drag_coords(&self, x: f32, y: f32) -> (i16, i16) {
+        let (sx, sy) = self.view_to_stream_coords(x, y);
+        (
+            (i32::from(sx) + self.drag_offset.0).clamp(0, i32::from(self.stream_w)) as i16,
+            (i32::from(sy) + self.drag_offset.1).clamp(0, i32::from(self.stream_h)) as i16,
+        )
+    }
+
+    fn helper_pair(&self) -> Option<(f32, f32, f32)> {
+        let mut others = self.fingers.iter()
+            .filter_map(|(&id, f)| (Some(id) != self.drag_owner).then_some(f));
+        let a = others.next()?;
+        let b = others.next()?;
+        Some(((a.last_x - b.last_x).hypot(a.last_y - b.last_y),
+              (a.last_x + b.last_x) * 0.5, (a.last_y + b.last_y) * 0.5))
+    }
+
+    fn adjust_during_drag(&mut self, slop: f32) -> Option<MoonlightInputEvent> {
+        let (dist, x, y) = self.helper_pair()?;
+        let (base, px, py) = self.pinch_anchor?;
+        if !self.pinching && (dist - base).abs() < slop && (x - px).hypot(y - py) < slop {
+            return None;
+        }
+        self.pinching = true;
+        self.pinch_anchor = Some((dist, x, y));
+        let ratio = if base > slop && dist > 0.0 { dist / base } else { 1.0 };
+        let scale = (self.zoom * ratio).clamp(1.0, 5.0) / self.zoom;
+        let dx = x - px + (1.0 - scale) * (px - self.view_w * 0.5 - self.pan_x);
+        let dy = y - py + (1.0 - scale) * (py - self.view_h * 0.5 - self.pan_y);
+        if dx == 0.0 && dy == 0.0 && scale == 1.0 { return None; }
+        Some(self.apply_pinch_pan(scale, dx, dy))
+    }
+
     pub fn process_touches(
         &mut self,
         points: &[TouchPoint],
@@ -497,6 +541,9 @@ impl TouchInputTranslator {
             match pt.phase {
                 TouchPhase::Began => {
                     if self.fingers.is_empty() {
+                        self.drag_owner = Some(pt.id);
+                        self.drag_anchor = None;
+                        self.drag_offset = (0, 0);
                         self.edge_deadline = None;
                         self.max_fingers_in_gesture = 1;
                         self.two_finger_moved = false;
@@ -527,12 +574,22 @@ impl TouchInputTranslator {
                     );
                     self.max_fingers_in_gesture =
                         self.max_fingers_in_gesture.max(self.fingers.len());
+                    if self.fingers.len() == 3 && (self.direct_dragging || self.drag_lock_active) {
+                        self.pinching = false;
+                        self.pinch_anchor = self.helper_pair();
+                        self.two_finger_moved = true;
+                        moved_single = None;
+                        continue;
+                    }
                     if self.fingers.len() == 2 {
                         self.last_tap_up_ms = None;
                         self.accum_scroll_v = 0.0;
                         self.accum_scroll_h = 0.0;
-                        if self.mode != TouchMode::DirectTouch && self.direct_dragging {
-                            // Overlapping finger handoff: neither scroll nor drop the button.
+                        if self.direct_dragging {
+                            // Freeze the hit point until the auxiliary fingers lift.
+                            if let Some(owner) = self.drag_owner.and_then(|id| self.fingers.get(&id)) {
+                                self.drag_anchor = Some(self.drag_coords(owner.last_x, owner.last_y));
+                            }
                             moved_single = None;
                             self.two_finger_moved = true;
                             continue;
@@ -556,14 +613,6 @@ impl TouchInputTranslator {
                         // A new pair cancels a pending tap-drag.
                         if self.double_tap_drag_holding && !self.drag_lock_active {
                             self.double_tap_drag_holding = false;
-                        }
-                        if self.direct_dragging {
-                            self.two_finger_moved = true;
-                            self.direct_dragging = false;
-                            out.push(MoonlightInputEvent::MouseButton {
-                                action: BUTTON_ACTION_RELEASE,
-                                button: BUTTON_LEFT,
-                            });
                         }
                     }
                 }
@@ -614,10 +663,33 @@ impl TouchInputTranslator {
                     }
                     let removed = self.fingers.remove(&pt.id);
                     if let Some(f) = removed {
-                        if pt.phase == TouchPhase::Ended && self.mode != TouchMode::DirectTouch
-                            && self.direct_dragging && self.fingers.len() == 1
+                        let held = self.direct_dragging || self.drag_lock_active;
+                        let helper_gesture = self.max_fingers_in_gesture >= 3;
+                        if held && !self.fingers.is_empty() && self.max_fingers_in_gesture >= 2 {
+                            moved_single = None;
+                            if pt.phase == TouchPhase::Cancelled
+                                || (Some(pt.id) == self.drag_owner && (helper_gesture || self.mode == TouchMode::DirectTouch))
+                            {
+                                out.extend(self.release_active_drag_events());
+                                self.max_fingers_in_gesture = 3;
+                                self.drag_owner = None;
+                                continue;
+                            }
+                        }
+                        if pt.phase == TouchPhase::Ended && self.fingers.len() == 1
+                            && (self.direct_dragging || (self.drag_lock_active && helper_gesture))
+                            && self.drag_owner.is_some()
                         {
-                            let next = self.fingers.values_mut().next().unwrap();
+                            let (&id, next) = self.fingers.iter().next().unwrap();
+                            if self.mode == TouchMode::DirectTouch {
+                                if let Some((sx, sy)) = self.drag_anchor {
+                                    let (x, y) = self.view_to_stream_coords(next.last_x, next.last_y);
+                                    self.drag_offset = (i32::from(sx) - i32::from(x), i32::from(sy) - i32::from(y));
+                                }
+                            }
+                            self.drag_owner = Some(id);
+                            self.drag_anchor = None;
+                            let next = self.fingers.get_mut(&id).unwrap();
                             next.start_x = next.last_x;
                             next.start_y = next.last_y;
                             next.down_ms = now_ms;
@@ -649,7 +721,7 @@ impl TouchInputTranslator {
                                     self.direct_dragging = false;
                                     self.double_tap_drag_holding = false;
                                     if self.mode == TouchMode::DirectTouch {
-                                        let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
+                                        let (sx, sy) = self.drag_coords(pt.x, pt.y);
                                         out.push(MoonlightInputEvent::MouseMoveAbs {
                                             x: sx,
                                             y: sy,
@@ -674,7 +746,7 @@ impl TouchInputTranslator {
                                     let second = self.double_tap_drag_holding;
                                     self.double_tap_drag_holding = false;
                                     if self.mode == TouchMode::DirectTouch {
-                                        let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
+                                        let (sx, sy) = self.drag_coords(pt.x, pt.y);
                                         out.push(MoonlightInputEvent::MouseMoveAbs {
                                             x: sx,
                                             y: sy,
@@ -751,6 +823,15 @@ impl TouchInputTranslator {
             }
         }
 
+        if self.fingers.len() == 3 && self.max_fingers_in_gesture == 3
+            && self.drag_owner.is_some() && (self.direct_dragging || self.drag_lock_active)
+        {
+            if let Some(event) = self.adjust_during_drag(self.touch_slop * units) {
+                out.push(event);
+            }
+            return out;
+        }
+
         // Single-finger movement handling
         if let Some((dx, dy, cur_x, cur_y)) = moved_single {
             if self.fingers.len() == 1 {
@@ -793,7 +874,7 @@ impl TouchInputTranslator {
                         }
                     }
                     TouchMode::DirectTouch => {
-                        let (sx, sy) = self.view_to_stream_coords(cur_x, cur_y);
+                        let (sx, sy) = self.drag_coords(cur_x, cur_y);
                         if let Some((x, y)) = drag_origin.filter(|_| f_moved && !self.direct_dragging) {
                             let (start_x, start_y) = self.view_to_stream_coords(x, y);
                             self.direct_dragging = true;

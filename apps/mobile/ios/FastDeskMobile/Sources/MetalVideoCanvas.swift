@@ -18,7 +18,10 @@ final class HardwareSampleVideoDecoder {
     // samples directly on the ordered video callback instead of the UI queue.
     private let renderSample: ((CMSampleBuffer) -> Bool)?
 
-    init(layer: AVSampleBufferDisplayLayer) {
+    private let requestRefresh: () -> Void
+
+    init(layer: AVSampleBufferDisplayLayer, requestRefresh: @escaping () -> Void = { RustCoreBridge.requestIdrFrame() }) {
+        self.requestRefresh = requestRefresh
         if #available(iOS 17.0, *) {
             let renderer = layer.sampleBufferRenderer
             renderSample = { sample in
@@ -184,7 +187,7 @@ final class HardwareSampleVideoDecoder {
             if needsKeyframe {
                 DispatchQueue.main.async { [weak self] in
                     if self?.isResetGenerationCurrent(expectedGen) == true {
-                        RustCoreBridge.requestIdrFrame()
+                        self?.requestRefresh()
                     }
                 }
             }
@@ -196,7 +199,7 @@ final class HardwareSampleVideoDecoder {
             }
             if displayLayer.status == .failed || displayLayer.requiresFlushToResumeDecoding {
                 displayLayer.flush()
-                RustCoreBridge.requestIdrFrame()
+                self.requestRefresh()
             }
             if displayLayer.isReadyForMoreMediaData {
                 displayLayer.enqueue(sampleBuffer)
@@ -510,7 +513,24 @@ final class VideoCanvasUIView: UIView {
     // Keep the full input view alive across the edge of the video and pad.
     private var effectiveCanvasSize: CGSize { padLayout.viewport }
 
+    func moveVideo(to target: UIView?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        displayLayer.removeAnimation(forKey: "focus")
+        displayLayer.removeFromSuperlayer()
+        if let target {
+            target.layer.insertSublayer(displayLayer, at: 0)
+            displayLayer.setAffineTransform(.identity)
+            displayLayer.frame = target.bounds
+        } else {
+            videoBounds.insertSublayer(displayLayer, at: 0)
+            layoutDisplayLayer()
+        }
+        CATransaction.commit()
+    }
+
     private func layoutDisplayLayer() {
+        guard displayLayer.superlayer === videoBounds else { return }
         let eff = effectiveCanvasSize
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -904,6 +924,7 @@ final class VideoCanvasUIView: UIView {
     }
 
     private func applyViewportTransform() {
+        guard displayLayer.superlayer === videoBounds else { return }
         let t = CGAffineTransform(translationX: currentPan.x, y: currentPan.y)
             .scaledBy(x: currentZoom, y: currentZoom)
         displayLayer.setAffineTransform(t)
@@ -988,6 +1009,7 @@ final class VideoCanvasUIView: UIView {
                     wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2),
                     displayScale: traitCollection.displayScale, inputSize: bounds.size)
             } else if touchIds.count > 2 {
+                if explicitHold || heldButtons.contains(1) { suppressThreeFingerTap = true }
                 blockCoast = true
             }
         }

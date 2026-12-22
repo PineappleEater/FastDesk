@@ -407,6 +407,12 @@ char *fastdesk_mobile_core_set_display(
     int32_t dpi_percent
 );
 
+/* Overview-only video. Poll on a worker, free every packet with fastdesk_mobile_free_bytes. */
+uint64_t fastdesk_mobile_monitor_open(uint64_t generation, const char *id);
+FdByteBuffer fastdesk_mobile_monitor_next(uint64_t token);
+void fastdesk_mobile_monitor_refresh(uint64_t token);
+void fastdesk_mobile_monitor_close(uint64_t token);
+
 /* Resize the current virtual display without changing privacy or selecting another monitor. */
 char *fastdesk_mobile_resize_virtual_display(uint64_t session_gen, uint32_t width, uint32_t height);
 
