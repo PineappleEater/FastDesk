@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import HelpTip from "./components/HelpTip";
 import { listen } from "@tauri-apps/api/event";
 import {
   Shield,
@@ -2841,10 +2842,7 @@ export default function OrbView() {
                       }}
                     >
                       <div className="cc-route-copy">
-                        <span className="cc-route-name">{tr("虚拟屏", "Virtual Display")}</span>
-                        <span className="cc-route-detail">
-                          {tr("在远端新增一块屏幕，物理屏熄灭", "Adds a display on the host; its monitors turn off")}
-                        </span>
+                        <span className="fd-tip-title"><span className="cc-route-name">{tr("虚拟屏", "Virtual Display")}</span><HelpTip inline label={tr("虚拟屏说明", "Virtual display help")}>{tr("在远端新增一块屏幕，物理屏熄灭", "Adds a display on the host; its monitors turn off")}</HelpTip></span>
                       </div>
                       {displayMode === "super_screen" && <Check size={13.5} />}
                     </button>
@@ -2862,10 +2860,7 @@ export default function OrbView() {
                       }}
                     >
                       <div className="cc-route-copy">
-                        <span className="cc-route-name">{tr("物理屏", "Physical Display")}</span>
-                        <span className="cc-route-detail">
-                          {tr("使用远端现有屏幕，可开启防窥", "Uses the host's monitors; privacy screen available")}
-                        </span>
+                        <span className="fd-tip-title"><span className="cc-route-name">{tr("物理屏", "Physical Display")}</span><HelpTip inline label={tr("物理屏说明", "Physical display help")}>{tr("使用远端现有屏幕，可开启防窥", "Uses the host's monitors; privacy screen available")}</HelpTip></span>
                       </div>
                       {isPhysicalMode && <Check size={13.5} />}
                     </button>
@@ -2898,10 +2893,7 @@ export default function OrbView() {
                           }}
                         >
                           <div className="cc-route-copy">
-                            <span className="cc-route-name">{tr("虚拟扩展屏", "Extended Virtual")}</span>
-                            <span className="cc-route-detail">
-                              {tr("物理屏保持点亮，另加一块虚拟屏", "Monitors stay on; adds a virtual display")}
-                            </span>
+                            <span className="fd-tip-title"><span className="cc-route-name">{tr("虚拟扩展屏", "Extended Virtual")}</span><HelpTip inline label={tr("虚拟扩展屏说明", "Extended virtual help")}>{tr("物理屏保持点亮，另加一块虚拟屏", "Monitors stay on; adds a virtual display")}</HelpTip></span>
                           </div>
                           {displayMode === "virtual_extended" && <Check size={13.5} />}
                         </button>
@@ -3192,9 +3184,10 @@ export default function OrbView() {
                 key="filter"
               >
                 <div className="cc-section-head-row">
-                  <span className="cc-section-label" style={{ padding: 0 }}>
+                  <span className="fd-tip-title"><span className="cc-section-label" style={{ padding: 0 }}>
                     {tr("画面滤镜", "Display Filter")}
                   </span>
+                  <HelpTip label={tr("滤镜说明", "Filter help")}>{tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)}</HelpTip></span>
                   {filterMode > 0 && (
                     <button
                       type="button"
@@ -3208,8 +3201,7 @@ export default function OrbView() {
                 {DISPLAY_FILTERS.map((preset) => {
                   const active = filterMode === preset.id;
                   return (
-                    <button
-                      key={preset.id}
+                    <button key={preset.id}
                       type="button"
                       className={`cc-item cc-item-multi cc-filter-item ${
                         active ? "active" : ""
@@ -3217,10 +3209,7 @@ export default function OrbView() {
                       onClick={() => handleSelectFilter(preset.id)}
                     >
                       <div className="cc-item-stack">
-                        <span>{isEn ? preset.en : preset.zh}</span>
-                        <span className="cc-item-sub">
-                          {isEn ? preset.subEn : preset.subZh}
-                        </span>
+                        <span className="fd-tip-title"><span>{isEn ? preset.en : preset.zh}</span>{preset.id !== 0 && <HelpTip inline label={tr(`${preset.zh}说明`, `${preset.en} help`)}>{isEn ? preset.subEn : preset.subZh}</HelpTip>}</span>
                       </div>
                       {active && <Check size={13.5} />}
                     </button>
@@ -3246,7 +3235,6 @@ export default function OrbView() {
                     </div>
                   </>
                 )}
-                <div className="cc-filter-note">{tr(FILTER_SCOPE.zh, FILTER_SCOPE.en)}</div>
               </div>
             )}
 
@@ -3348,10 +3336,7 @@ export default function OrbView() {
                   onClick={() => pushStreamOptions({ audioMuted: !muted })}
                 >
                   <div className="cc-item-stack">
-                    <span>{tr("本机播放静音", "Mute Local Playback")}</span>
-                    <span className="cc-item-sub">
-                      {tr("仅静音当前设备声音", "Silence audio on this device")}
-                    </span>
+                    <span className="fd-tip-title"><span>{tr("本机播放静音", "Mute Local Playback")}</span><HelpTip inline label={tr("本机静音说明", "Local mute help")}>{tr("仅静音当前设备声音", "Silence audio on this device")}</HelpTip></span>
                   </div>
                   {muted && <Check size={13.5} />}
                 </button>
@@ -3361,10 +3346,7 @@ export default function OrbView() {
                   onClick={() => pushWindowOptions({ hostMuted: !hostMuted })}
                 >
                   <div className="cc-item-stack">
-                    <span>{tr("远端物理扬声器静音", "Mute Remote Speakers")}</span>
-                    <span className="cc-item-sub">
-                      {tr("静音被控端外放，断开自动恢复", "Silence host speakers; restored on disconnect")}
-                    </span>
+                    <span className="fd-tip-title"><span>{tr("远端物理扬声器静音", "Mute Remote Speakers")}</span><HelpTip inline label={tr("远端静音说明", "Remote mute help")}>{tr("静音被控端外放，断开自动恢复", "Silence host speakers; restored on disconnect")}</HelpTip></span>
                   </div>
                   {hostMuted && <Check size={13.5} />}
                 </button>
@@ -3499,7 +3481,6 @@ export default function OrbView() {
                     <div className="cc-section-label">{tr("语音与 AI", "Voice & AI")}</div>
                     <button type="button" className="cc-item" data-testid="agent-text-paste"
                       aria-pressed={pasteLongText}
-                      title={tr("临时使用 Windows 剪贴板，内容可能进入剪贴板历史", "Temporarily uses the Windows clipboard. Text may enter clipboard history.")}
                       onClick={async () => {
                         try {
                           const enabled = await invoke<boolean>("windows_text_paste", { enabled: !pasteLongText });
@@ -3511,7 +3492,7 @@ export default function OrbView() {
                           flashNotice(tr("无法保存输入偏好", "Could not save input preference"));
                         }
                       }}>
-                      <span>{tr("用剪贴板粘贴长文本", "Paste long text via clipboard")}</span>
+                      <span className="fd-tip-title"><span>{tr("用剪贴板粘贴长文本", "Paste long text via clipboard")}</span><HelpTip inline label={tr("粘贴说明", "Paste help")}>{tr("临时使用 Windows 剪贴板，内容可能进入剪贴板历史", "Temporarily uses the Windows clipboard. Text may enter clipboard history.")}</HelpTip></span>
                       {pasteLongText && <Check size={13.5} />}
                     </button>
                   </>
@@ -3652,8 +3633,7 @@ export default function OrbView() {
                 <button type="button" data-testid="agent-allow" onClick={() => void changeAgent("allow")}>
                   <Bot size={17} />
                   <span>
-                    <strong>{tr("允许 AI 使用这台电脑", "Let AI use this computer")}</strong>
-                    <small>{tr("允许一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。可在设置里关闭。", "Stays on until you turn it off in Settings. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider.")}</small>
+                    <span className="fd-tip-title"><strong>{tr("一直允许 AI 使用这台电脑", "Always let AI use this computer")}</strong><HelpTip inline label={tr("AI 授权说明", "AI access help")}>{tr("允许一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。可在设置里关闭。", "Stays on until you turn it off in Settings. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider.")}</HelpTip></span>
                   </span>
                 </button>
                 <div className="cc-divider" />
@@ -3666,17 +3646,14 @@ export default function OrbView() {
                 <button type="button" data-testid="voice-cloud" onClick={() => startVoice(true)}>
                   <Cloud size={17} />
                   <span>
-                    <strong>{tr("开启云端原声", "Start cloud voice")}</strong>
-                    <small>{tr("麦克风声音和说话时的远端画面会发给 OpenAI，按用量计费。",
-                      "Send microphone audio and remote screenshots when speaking to OpenAI. API charges apply.")}</small>
+                    <span className="fd-tip-title"><strong>{tr("开启云端原声（OpenAI 计费）", "Start cloud voice (billed by OpenAI)")}</strong><HelpTip inline label={tr("云端语音说明", "Cloud voice help")}>{tr("麦克风声音和说话时的远端画面会发给 OpenAI，按用量计费。", "Send microphone audio and remote screenshots when speaking to OpenAI. API charges apply.")}</HelpTip></span>
                   </span>
                 </button>
                 <div className="cc-divider" />
                 <button type="button" data-testid="voice-on-device" onClick={() => startVoice(false)}>
                   <Laptop size={17} />
                   <span>
-                    <strong>{tr("本机语音", "On-device voice")}</strong>
-                    <small>{tr("在 Mac 上识别指令和画面文字", "Recognize commands and labels on this Mac.")}</small>
+                    <span className="fd-tip-title"><strong>{tr("本机语音", "On-device voice")}</strong><HelpTip inline label={tr("本机语音说明", "On-device voice help")}>{tr("在 Mac 上识别指令和画面文字", "Recognize commands and labels on this Mac.")}</HelpTip></span>
                   </span>
                 </button>
               </div>

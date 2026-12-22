@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy } from "lucide-react";
+import HelpTip from "./components/HelpTip";
 import type { PeerDevice } from "./types";
 
 const COMMAND = "/Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp";
@@ -23,7 +24,7 @@ export function AgentSettings({ tr, devices, nameOf, onToast }: Props) {
   async function access(change = {}) {
     setBusy(true);
     try {
-      setAllowed(await invoke<string[]>("agent_access", change));
+      setAllowed(await invoke<string[]>("agent_access", change) ?? []);
       setError("");
     } catch { setError(tr("没有保存，请重试", "Not saved. Try again.")); }
     finally { setBusy(false); }
@@ -39,7 +40,13 @@ export function AgentSettings({ tr, devices, nameOf, onToast }: Props) {
   ];
   return <>
     <div className="fd-settings-group">
-      <span className="fd-settings-group-title">{tr("允许 AI 使用的电脑", "Computers AI may use")}</span>
+      <div className="fd-tip-title">
+        <span className="fd-settings-group-title">{tr("允许 AI 使用的电脑", "Computers AI may use")}</span>
+        <HelpTip label={tr("AI 授权说明", "AI access help")}>{tr(
+          "开启一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。你一动远端的键鼠，AI 就会让开。",
+          "Stays on until you turn it off. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider. AI steps aside when you use the remote desktop."
+        )}</HelpTip>
+      </div>
       <div className="fd-settings-card">
         {rows.map(({ id, name }) => {
           const on = allowed.some(a => same(a, id));
@@ -52,14 +59,15 @@ export function AgentSettings({ tr, devices, nameOf, onToast }: Props) {
         {!rows.length && <div className="fd-settings-item">
           <span className="fd-settings-sub">{tr("还没有其他电脑", "No other computers yet")}</span></div>}
       </div>
-      <span className="fd-settings-sub">{tr(
-        "开启一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。你一动远端的键鼠，AI 就会让开。",
-        "Stays on until you turn it off. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider. AI steps aside when you use the remote desktop."
-      )}</span>
       {error && <span className="fd-settings-sub" role="alert">{error}</span>}
     </div>
     <div className="fd-settings-group">
-      <span className="fd-settings-group-title">{tr("添加到 AI 应用", "Add to an AI app")}</span>
+      <div className="fd-tip-title">
+        <span className="fd-settings-group-title">{tr("添加到 AI 应用", "Add to an AI app")}</span>
+        <HelpTip label={tr("添加说明", "Setup help")}>
+          {tr("复制命令，在终端里运行一次。", "Copy the command and run it once in Terminal.")}
+        </HelpTip>
+      </div>
       <div className="fd-settings-card">
         {APPS.map(([app, command]) => <div key={app} className="fd-settings-item">
           <div className="fd-settings-copy"><span>{app}</span>

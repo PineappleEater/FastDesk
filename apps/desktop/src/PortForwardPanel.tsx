@@ -163,16 +163,18 @@ export function PortForwardPanel({ tr, devices, selected, views, nameOf, onSelec
       </div>
 
       {access && <form className="fd-pf-form" onSubmit={saveAccess}>
-        <label className="wide">{tr("地址", "Address")}
-          <input className="fd-input" value={access.host} placeholder={tr("自动", "Automatic")} spellCheck={false}
-            onChange={e => setAccess({ ...access, host: e.target.value })} /></label>
+        <div className="fd-pf-field wide"><span className="fd-pf-label"><label htmlFor="pf-ssh-host">{tr("地址", "Address")}</label>
+          <HelpTip label={tr("地址说明", "Address help")}>
+            {tr("地址可以填 IP、主机名，或 ~/.ssh/config 里的名称。", "The address can be an IP, a host name or a name from ~/.ssh/config.")}
+          </HelpTip></span>
+          <input id="pf-ssh-host" className="fd-input" value={access.host} placeholder={tr("自动", "Automatic")} spellCheck={false}
+            onChange={e => setAccess({ ...access, host: e.target.value })} /></div>
         <label>{tr("用户名", "User")}
           <input className="fd-input" value={access.user} placeholder={tr("自动", "Automatic")} spellCheck={false}
             onChange={e => setAccess({ ...access, user: e.target.value })} /></label>
         <label>{tr("SSH 端口", "SSH port")}
           <input className="fd-input fd-mono" inputMode="numeric" value={access.port || ""} placeholder="22"
             onChange={e => setAccess({ ...access, port: port(e.target.value) })} /></label>
-        <p>{tr("地址可以填 IP、主机名，或 ~/.ssh/config 里的名称。", "The address can be an IP, a host name or a name from ~/.ssh/config.")}</p>
         {error && <p className="fd-pf-error" role="alert">{error}</p>}
         <div className="fd-pf-submit">
           <button type="button" className="fd-btn-sm" onClick={() => setAccess(null)}>{tr("取消", "Cancel")}</button>
@@ -196,9 +198,12 @@ export function PortForwardPanel({ tr, devices, selected, views, nameOf, onSelec
         <label>{tr("本机端口", "Local port")}
           <input className="fd-input fd-mono" inputMode="numeric" required value={form.local_port || ""}
             onChange={e => setForm({ ...form, local_port: port(e.target.value) })} /></label>
-        <label>{tr("远端地址", "Remote address")}
-          <input className="fd-input fd-mono" value={form.remote_host} spellCheck={false}
-            onChange={e => setForm({ ...form, remote_host: e.target.value })} /></label>
+        <div className="fd-pf-field"><span className="fd-pf-label"><label htmlFor="pf-remote-host">{tr("远端地址", "Remote address")}</label>
+          <HelpTip label={tr("远端地址说明", "Remote address help")}>
+            {tr("127.0.0.1 指远端设备自己。也可以填它所在局域网里的其他设备，例如 NAS。", "127.0.0.1 is the remote device itself. You can also enter another machine on its network, such as a NAS.")}
+          </HelpTip></span>
+          <input id="pf-remote-host" className="fd-input fd-mono" value={form.remote_host} spellCheck={false}
+            onChange={e => setForm({ ...form, remote_host: e.target.value })} /></div>
         <label>{tr("类型", "Type")}
           <select className="fd-select" value={form.scheme}
             onChange={e => setForm({ ...form, scheme: e.target.value as ForwardRule["scheme"] })}>
@@ -209,7 +214,6 @@ export function PortForwardPanel({ tr, devices, selected, views, nameOf, onSelec
         <label className="wide fd-pf-check">
           <input type="checkbox" checked={form.auto_start} onChange={e => setForm({ ...form, auto_start: e.target.checked })} />
           {tr("启动 FastDesk 时自动开启", "Turn on when FastDesk starts")}</label>
-        <p>{tr("127.0.0.1 指远端设备自己。也可以填它所在局域网里的其他设备，例如 NAS。", "127.0.0.1 is the remote device itself. You can also enter another machine on its network, such as a NAS.")}</p>
         {error && <p className="fd-pf-error" role="alert">{error}</p>}
         <div className="fd-pf-submit">
           <button type="button" className="fd-btn-sm" onClick={() => setForm(null)}>{tr("取消", "Cancel")}</button>

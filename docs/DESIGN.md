@@ -71,6 +71,10 @@ offsets.
 
 ## Components
 
+- Put explanations in a help mark (`HelpTip`) right after the label, never in a
+  line of their own. The text is `--fs-xs` and fades in and out on hover or
+  focus. Inside a menu item use `inline`. Keep status, errors, empty lists and
+  the consequences in a confirmation visible.
 - Keep the attached sidebar, preview and tool strip. Grow the sidebar with
   the window, keeping names on one line with full text on hover. Pin Settings
   below the scroll area. Align the status dot, device name and route vertically.

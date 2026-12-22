@@ -3632,12 +3632,12 @@ export default function ConsoleView({
                               </div>
                             </div>
                             <div className="fd-perm-footer">
-                              <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)", lineHeight: 1.45, flex: 1, minWidth: 180 }}>
+                              <HelpTip label={tr("授权说明", "Permission help")}>
                                 {tr(
                                   "授权后请重启。若仍未生效，请移除 FastDesk 后重新添加。",
-                                  "Check FastDesk then click Restart on the right; if already toggled on, remove with \"−\" and re-add it."
+                                  "Restart after granting access. If it still does not work, remove FastDesk from the list and add it again."
                                 )}
-                              </span>
+                              </HelpTip>
                               <button
                                 className="fd-btn-primary"
                                 style={{ height: 27, padding: "0 10px", fontSize: "var(--fs-sm)", flexShrink: 0 }}
@@ -4284,9 +4284,12 @@ export default function ConsoleView({
                                 marginBottom: 8,
                               }}
                             >
-                              <strong style={{ fontSize: "var(--fs-md)" }}>
+                              <span className="fd-tip-title"><strong style={{ fontSize: "var(--fs-md)" }}>
                                 {getDeviceDisplayName(unlockModalPeer)} · {tr("锁屏密码", "Lock-Screen Password")}
                               </strong>
+                                <HelpTip label={tr("锁屏密码说明", "Password help")}>
+                                  {tr("密码用本机工作区密钥加密保存，传输全程端到端加密。", "The password is encrypted with your local workspace key and sent end-to-end encrypted.")}
+                                </HelpTip></span>
                               <button
                                 className="fd-btn-sm"
                                 onClick={() => {
@@ -4298,19 +4301,6 @@ export default function ConsoleView({
                                 <X size={13} />
                               </button>
                             </div>
-                            <p
-                              style={{
-                                fontSize: "var(--fs-sm)",
-                                color: "var(--text-3)",
-                                margin: "0 0 10px 0",
-                                lineHeight: 1.5,
-                              }}
-                            >
-                              {tr(
-                                "密码用本机工作区密钥加密保存，传输全程端到端加密。",
-                                "The password is encrypted with your local workspace key and sent end-to-end encrypted."
-                              )}
-                            </p>
                             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                               <input
                                 type="password"
@@ -4952,13 +4942,7 @@ export default function ConsoleView({
                                 }}
                               >
                                 <div className="fd-settings-copy">
-                                  <span>{tr("虚拟屏", "Virtual Display")}</span>
-                                  <span className="fd-settings-sub">
-                                    {tr(
-                                      "远端实体屏熄灭",
-                                      "Adds a display on the host and turns its monitors off"
-                                    )}
-                                  </span>
+                                  <span>{tr("虚拟屏", "Virtual Display")}</span><HelpTip inline label={tr("虚拟屏说明", "Virtual display help")}>{tr("远端实体屏熄灭", "Adds a display on the host and turns its monitors off")}</HelpTip>
                                 </div>
                                 {displayMode === "super_screen" && (
                                   <Check size={14} className="fd-route-check" />
@@ -4977,13 +4961,7 @@ export default function ConsoleView({
                                 }}
                               >
                                 <div className="fd-settings-copy">
-                                  <span>{tr("实体屏", "Physical Display")}</span>
-                                  <span className="fd-settings-sub">
-                                    {tr(
-                                      "使用远端现有屏幕",
-                                      "Uses the host's monitors; privacy screen from the top bar"
-                                    )}
-                                  </span>
+                                  <span>{tr("实体屏", "Physical Display")}</span><HelpTip inline label={tr("实体屏说明", "Physical display help")}>{tr("使用远端现有屏幕", "Uses the host's monitors; privacy screen from the top bar")}</HelpTip>
                                 </div>
                                 {(displayMode === "physical" ||
                                   displayMode === "physical_privacy") && (
@@ -5022,13 +5000,7 @@ export default function ConsoleView({
                                     }}
                                   >
                                     <div className="fd-settings-copy">
-                                      <span>{tr("虚拟扩展屏", "Extended Virtual")}</span>
-                                      <span className="fd-settings-sub">
-                                        {tr(
-                                          "保留实体屏，另开虚拟屏",
-                                          "Keeps the host's monitors on and adds a virtual display"
-                                        )}
-                                      </span>
+                                      <span>{tr("虚拟扩展屏", "Extended Virtual")}</span><HelpTip inline label={tr("虚拟扩展屏说明", "Extended virtual help")}>{tr("保留实体屏，另开虚拟屏", "Keeps the host's monitors on and adds a virtual display")}</HelpTip>
                                     </div>
                                     {displayMode === "virtual_extended" && (
                                       <Check size={14} className="fd-route-check" />
@@ -5384,12 +5356,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("连接时自动解锁", "Auto-Unlock on Connect")}</span>
-                              <span className="fd-settings-sub">
-                                {tr(
-                                  "已存密码的 Windows 锁屏自动解锁",
-                                  "Unlock saved Windows host automatically"
-                                )}
-                              </span>
+                              <HelpTip label={tr("自动解锁说明", "Auto-unlock help")}>
+                                {tr("已存密码的 Windows 锁屏自动解锁", "Unlock saved Windows host automatically")}
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${
@@ -5582,9 +5551,9 @@ export default function ConsoleView({
                             <div className="fd-settings-item">
                               <div className="fd-settings-copy">
                                 <span>{tr("屏幕录制", "Screen Recording")}</span>
-                                <span className="fd-settings-sub">
+                                <HelpTip label={tr("屏幕录制说明", "Screen recording help")}>
                                   {tr("被远控时传输画面", "Required to share screen when controlled")}
-                                </span>
+                                </HelpTip>
                               </div>
                               {hostStatus.screen_recording_granted ? (
                                 <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
@@ -5605,9 +5574,9 @@ export default function ConsoleView({
                             <div className="fd-settings-item">
                               <div className="fd-settings-copy">
                                 <span>{tr("辅助功能", "Accessibility")}</span>
-                                <span className="fd-settings-sub">
+                                <HelpTip label={tr("辅助功能说明", "Accessibility help")}>
                                   {tr("被远控时响应键鼠输入", "Required for remote mouse & keyboard")}
-                                </span>
+                                </HelpTip>
                               </div>
                               {hostStatus.accessibility_granted ? (
                                 <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
@@ -5628,9 +5597,12 @@ export default function ConsoleView({
                             {(!hostStatus.screen_recording_granted ||
                               !hostStatus.accessibility_granted) && (
                               <div className="fd-settings-item">
-                                <span className="fd-settings-sub" style={{ flex: 1 }}>
-                                  {tr("勾选 FastDesk 后需重启生效", "Restart FastDesk after granting access")}
-                                </span>
+                                <div className="fd-settings-copy">
+                                  <span>{tr("重启后生效", "Restart to apply")}</span>
+                                  <HelpTip label={tr("重启说明", "Restart help")}>
+                                    {tr("先在系统设置里勾选 FastDesk，再重启", "Turn on FastDesk in System Settings, then restart it")}
+                                  </HelpTip>
+                                </div>
                                 <button
                                   className="fd-btn-primary"
                                   style={{ height: 27, fontSize: "var(--fs-sm)" }}
@@ -5655,9 +5627,9 @@ export default function ConsoleView({
                           <div className="fd-settings-item">
                             <div className="fd-settings-copy">
                               <span>{tr("仅限白名单连入", "Strict Peer Allowlist")}</span>
-                              <span className="fd-settings-sub">
+                              <HelpTip label={tr("白名单说明", "Allowlist help")}>
                                 {tr("仅接受已配对设备连接", "Allow connections only from paired peers")}
-                              </span>
+                              </HelpTip>
                             </div>
                             <button
                               className={`fd-switch ${
@@ -5750,9 +5722,9 @@ export default function ConsoleView({
                                     `Removed (${wsConfig.hidden_peers?.length})`
                                   )}
                                 </span>
-                                <span className="fd-settings-sub">
+                                <HelpTip label={tr("已移除设备说明", "Removed devices help")}>
                                   {tr("已隐藏的局域网或同组设备", "Hidden LAN or workspace peers")}
-                                </span>
+                                </HelpTip>
                               </div>
                               <button
                                 className="fd-btn-sm"
@@ -6375,8 +6347,13 @@ export default function ConsoleView({
             {renderedDrawer === "files" && currentDevice && (
               <>
                 <div className="fd-drawer-header">
+                  <span className="fd-tip-title">
                   <span className="fd-drawer-title">
                     {tr("文件传输", "File Transfer")} · {getDeviceDisplayName(currentDevice)}
+                  </span>
+                  <HelpTip label={tr("上传说明", "Upload help")}>
+                    {tr("上传的文件保存到当前打开的远端目录", "Uploads go to the remote folder that is open")}
+                  </HelpTip>
                   </span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
@@ -6444,11 +6421,6 @@ export default function ConsoleView({
                     {uploadingFile
                       ? tr(`正在上传 ${uploadingFile}...`, `Uploading ${uploadingFile}...`)
                       : tr("拖拽文件到此处或点击选择上传", "Drop files here or click to upload")}
-                  </span>
-                  <span style={{ fontSize: "var(--fs-xs)", color: "var(--text-3)" }}>
-                    {uploadingFile
-                      ? tr("正在上传…", "Uploading…")
-                      : tr("将保存到当前打开的远端目录", "Files upload to current remote folder")}
                   </span>
                   <input
                     ref={fileInputRef}
@@ -6540,6 +6512,9 @@ export default function ConsoleView({
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                     <span className="fd-drawer-title">{tr("剪贴板", "Clipboard")}</span>
                     <span className="fd-clip-count fd-num">{clipItems.length}</span>
+                    <HelpTip label={tr("剪贴板记录说明", "Clipboard history help")}>
+                      {tr("本机最多保留 24 条，退出后清除", "Keeps up to 24 items in memory. Cleared when FastDesk quits.")}
+                    </HelpTip>
                   </div>
                   <div className="fd-clip-head-actions">
                     {clipItems.length > 0 && (
@@ -6703,19 +6678,18 @@ export default function ConsoleView({
                   })()}
                 </div>
 
-                <div className="fd-clip-foot">
-                  {tr(
-                    "本机最多保留 24 条，退出后清除",
-                    "Stored in memory only (up to 24 items); cleared on app quit"
-                  )}
-                </div>
               </>
             )}
 
             {renderedDrawer === "workspace" && (
               <>
                 <div className="fd-drawer-header">
-                  <span className="fd-drawer-title">{tr("添加设备", "Add device")}</span>
+                  <span className="fd-tip-title">
+                    <span className="fd-drawer-title">{tr("添加设备", "Add device")}</span>
+                    {!guestMode && !!wsConfig.device_group_id && <HelpTip label={tr("邀请说明", "Invitation help")}>
+                      {tr("5 分钟内扫码，然后在已有设备上确认", "Scan within 5 minutes, then approve on an existing device")}
+                    </HelpTip>}
+                  </span>
                   <button className="fd-btn-sm" onClick={() => setDrawer(null)}>
                     <X size={13} />
                   </button>
@@ -6732,7 +6706,6 @@ export default function ConsoleView({
                   ]}
                 />
                 {guestMode && <div className="fd-host-card fd-group-panel">
-                  <p>{tr("持码人可控制本机一次。5 分钟内连接，断开即失效，最长 1 小时。", "Grants one control session on this computer. Connect within 5 minutes. Ends on disconnect or after 1 hour.")}</p>
                   {guestQr && <div className="fd-qr-box"><div className="fd-qr-svg" dangerouslySetInnerHTML={{__html:guestQr}} /></div>}
                   <div className="fd-group-actions">
                     {guestLink ? <button className="fd-btn-primary" onClick={async () => {
@@ -6740,6 +6713,9 @@ export default function ConsoleView({
                     }}>{tr("复制临时链接", "Copy link")}</button> :
                       <button className="fd-btn-primary" disabled={sharing} onClick={() => void temporaryShare(false)}>{tr("生成一次性链接", "Create one-time link")}</button>}
                     <button className="fd-btn-sm fd-group-remove" disabled={sharing} onClick={() => void temporaryShare(true)}>{tr("结束分享", "Stop sharing")}</button>
+                    <HelpTip label={tr("临时分享说明", "Temporary share help")}>
+                      {tr("持码人可控制本机一次。5 分钟内连接，断开即失效，最长 1 小时。", "Grants one control session on this computer. Connect within 5 minutes. Ends on disconnect or after 1 hour.")}
+                    </HelpTip>
                   </div>
                 </div>}
                 {!guestMode && <>
@@ -6763,12 +6739,9 @@ export default function ConsoleView({
                   <div className="fd-qr-box">
                     {wsQrSvg ? <div className="fd-qr-svg" dangerouslySetInnerHTML={{ __html: wsQrSvg }} />
                       : <div className="fd-qr-svg pending" aria-busy="true" />}
-                    <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
-                      {tr(
-                        wsConfig.device_group_id ? "5 分钟内扫码，在已有设备上确认" : "旧版配对包含长期密钥，仅限自己的设备",
-                        wsConfig.device_group_id ? "Scan within 5 minutes, then approve on an existing device" : "Legacy link includes a permanent key. Share only with your own devices."
-                      )}
-                    </div>
+                    {!wsConfig.device_group_id && <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
+                      {tr("旧版配对包含长期密钥，仅限自己的设备", "Legacy link includes a permanent key. Share only with your own devices.")}
+                    </div>}
                     <div style={{ display: "flex", gap: 6 }}>
                       <button
                         className="fd-btn-primary"
@@ -7128,7 +7101,10 @@ export default function ConsoleView({
                 {tr(
                   "请在远端确认配对码",
                   "Confirm this 4-digit PIN on the remote computer to authorize:"
-                )}
+                )}{" "}
+                {!renderedPairModal.webUrl && <HelpTip label={tr("配对说明", "Pairing help")}>
+                  {tr("也可以粘贴另一台设备的连接码。", "You can also paste the other device’s pairing link.")}
+                </HelpTip>}
               </div>
               <div className="fd-pin-code fd-mono">{renderedPairModal.pin}</div>
               {renderedPairModal.webUrl ? (
@@ -7142,14 +7118,7 @@ export default function ConsoleView({
                   <ExternalLink size={12} />
                   <span>{tr("打开远端配对页", "Open Pairing Page")} ({renderedPairModal.webUrl})</span>
                 </button>
-              ) : (
-                <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)", lineHeight: 1.5 }}>
-                  {tr(
-                    "也可以粘贴另一台设备的连接码。",
-                    "You can also paste the other device’s pairing link."
-                  )}
-                </div>
-              )}
+              ) : null}
               <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
                 {renderedPairModal.status}
               </div>

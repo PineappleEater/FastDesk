@@ -1,13 +1,33 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { CircleHelp } from "lucide-react";
 
-export default function HelpTip({ label, children }: { label: string; children: string }) {
+/** Matches the fade in styles.css. */
+const FADE_MS = 160;
+
+type Props = {
+  label: string; children: string;
+  /** Inside a menu item, which is a button itself. Screen readers get the text as part of the item. */
+  inline?: boolean;
+};
+
+export default function HelpTip({ label, children, inline }: Props) {
   const id = useId();
-  const button = useRef<HTMLButtonElement>(null);
+  const button = useRef<HTMLElement>(null);
   const tip = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [pinned, setPinned] = useState(false);
+  // The text stays mounted while it fades out.
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setMounted(false), FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   useLayoutEffect(() => {
     const anchor = button.current;
@@ -44,12 +64,15 @@ export default function HelpTip({ label, children }: { label: string; children: 
       document.removeEventListener("pointerdown", dismiss, true);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, children]);
+  }, [open, mounted, children]);
 
   return (
     <span className="fd-help" onMouseLeave={() => { if (!pinned) setOpen(false); }}>
-      <button
-        ref={button}
+      {inline ? <span ref={button} className="fd-help-mark" role="img" aria-label={children}
+        onMouseEnter={() => setOpen(true)} onClick={(event) => event.stopPropagation()}>
+        <CircleHelp size={14} strokeWidth={1.7} aria-hidden="true" />
+      </span> : <button
+        ref={button as RefObject<HTMLButtonElement>}
         type="button"
         aria-label={label}
         aria-describedby={open ? id : undefined}
@@ -64,9 +87,9 @@ export default function HelpTip({ label, children }: { label: string; children: 
         }}
       >
         <CircleHelp size={14} strokeWidth={1.7} aria-hidden="true" />
-      </button>
-      {open && createPortal(
-        <span className="fd-help-tip" ref={tip} role="tooltip" id={id}>{children}</span>,
+      </button>}
+      {(open || mounted) && createPortal(
+        <span className={open ? "fd-help-tip" : "fd-help-tip closing"} ref={tip} role="tooltip" id={id}>{children}</span>,
         document.body
       )}
     </span>

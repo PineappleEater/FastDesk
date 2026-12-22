@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import HelpTip from "./components/HelpTip";
 import { Check, Laptop, Monitor, RefreshCw, Smartphone, Star, Trash2 } from "lucide-react";
 
 export type Member = {
@@ -109,9 +110,11 @@ export function DeviceGroupPanel({ tr, data, page, onManage, onUpdated, onLegacy
     </div>)}</div>}
     {page && data?.admitted && <details className="fd-group-recovery" onToggle={e => { if (!e.currentTarget.open) setBackup(""); }}>
       <summary>{tr("恢复密钥", "Recovery key")}</summary>
-      <p>{tr("新密钥会替换旧密钥。请离线保管，恢复时其他设备将全部移除。", "Replaces your old key. Store offline. Restoring removes all other devices.")}</p>
       {backup ? <textarea className="fd-input" readOnly value={backup} onFocus={e => e.target.select()} /> :
-        <button className="fd-btn-sm" disabled={disabled} onClick={() => void run("device_group_recovery")}>{tr("生成新密钥", "Generate new key")}</button>}
+        <span className="fd-tip-title"><button className="fd-btn-sm" disabled={disabled} onClick={() => void run("device_group_recovery")}>{tr("生成新密钥", "Generate new key")}</button>
+          <HelpTip label={tr("恢复密钥说明", "Recovery key help")}>
+            {tr("新密钥会替换旧密钥。请离线保管，恢复时其他设备将全部移除。", "Replaces your old key. Store offline. Restoring removes all other devices.")}
+          </HelpTip></span>}
     </details>}
     {error && <p className="fd-group-error" role="alert">{error}</p>}
   </div>;
