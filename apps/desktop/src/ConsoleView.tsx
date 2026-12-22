@@ -6737,8 +6737,11 @@ export default function ConsoleView({
                     <button className="fd-btn-sm" onClick={() => setRecover("")}>{tr("取消", "Cancel")}</button>
                   </div>
                 </div>}
-                {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <button className="fd-btn-sm"
-                  onClick={() => void renderWorkspaceQr()}>{tr("生成邀请", "New invitation")}</button>}
+                {!wsQrSvg && !qrLoading && wsConfig.device_group_id && !joinCode && !recover && <div className="fd-qr-box">
+                  <button className="fd-btn-primary" onClick={() => void renderWorkspaceQr()}>
+                    <QrCode size={13} />{tr("生成邀请", "New invitation")}
+                  </button>
+                </div>}
                 {showQr && (
                   <div className="fd-qr-box">
                     {wsQrSvg ? <div className="fd-qr-svg" dangerouslySetInnerHTML={{ __html: wsQrSvg }} />
