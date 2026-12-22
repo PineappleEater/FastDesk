@@ -9,8 +9,8 @@ enum VoiceCommand: String, CaseIterable {
     case left, right, higher, lower, click, rightClick, doubleClick, visual, controls
 
     static let phrases: [VoiceCommand: [String]] = [
-        .up: ["往上慢慢翻", "往上", "往上翻", "向上翻", "往上滚", "向上滚动", "往上滚动", "上滑", "往上滑", "往上滑动", "向上滚", "向上滑", "往上滚一点", "scroll up", "go up"],
-        .down: ["往下慢慢翻", "往下", "往下翻", "向下翻", "往下滚", "向下滚动", "往下滚动", "下滑", "往下滑", "往下滑动", "向下滚", "向下滑", "往下滚一点", "scroll down", "go down"],
+        .up: ["往上慢慢翻", "往上", "往上翻", "向上翻", "往上滚", "向上滚动", "往上滚动", "上滑", "往上滑", "往上滑动", "向上滚", "向上滑", "scroll up", "go up"],
+        .down: ["往下慢慢翻", "往下", "往下翻", "向下翻", "往下滚", "向下滚动", "往下滚动", "下滑", "往下滑", "往下滑动", "向下滚", "向下滑", "scroll down", "go down"],
         .slower: ["慢一点", "慢点", "再慢一点", "慢一些", "减速", "slower", "slow down"],
         .faster: ["快一点", "快点", "再快一点", "快一些", "加速", "faster", "speed up"],
         .pause: ["停就这里", "停在这", "stop here", "停", "停下", "暂停", "停止", "等一下", "停一下", "别动", "停在这里", "stop", "pause", "wait"],
@@ -57,6 +57,81 @@ enum VoiceCommand: String, CaseIterable {
     )
 }
 
+/// Recognition often returns another word that sounds the same, or a neighbour
+/// such as 平 for 停. Fixed phrases are therefore also compared by sound.
+enum VoiceSound {
+    /// Pinyin without tones. Sounds that many speakers do not separate count as one.
+    static func syllables(_ text: String) -> [String] {
+        guard let latin = text.applyingTransform(.mandarinToLatin, reverse: false)?
+            .applyingTransform(.stripDiacritics, reverse: false) else { return [] }
+        return latin.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.map { word in
+            var s = word
+            for (from, to) in [("zh", "z"), ("ch", "c"), ("sh", "s")] where s.hasPrefix(from) {
+                s = to + s.dropFirst(2)
+            }
+            return s.hasSuffix("ing") || s.hasSuffix("eng") ? String(s.dropLast()) : s
+        }
+    }
+
+    static func key(_ text: String) -> String { syllables(text).joined(separator: " ") }
+
+    static let phrases: [String: VoiceCommand] = {
+        var all: [String: VoiceCommand] = ["pin": .pause]
+        for (command, words) in VoiceCommand.phrases {
+            for word in words where word.utf8.contains(where: { $0 > 127 }) { all[key(word)] = command }
+        }
+        return all
+    }()
+
+    private static let little = ["一点儿", "一点", "一些", "一下", "点儿"].map(key)
+    private static let page = ["一页", "一屏"].map(key)
+    private static let endings: Set<String> = ["ba", "a", "ya", "la", "le", "ne"]
+
+    /// `amount` is how long a scroll lasts when the user asked for a little or a page.
+    static func command(_ text: String) -> (command: VoiceCommand, amount: Double?)? {
+        guard text.count <= 14 else { return nil }
+        var parts = syllables(text)
+        while parts.count > 1, let last = parts.last, endings.contains(last) { parts.removeLast() }
+        let said = parts.joined(separator: " ")
+        if let command = phrases[said] {
+            return (command, ["上一页"].map(key).contains(said) ? 1.6 : nil)
+        }
+        for (words, seconds) in [(little, 0.7), (page, 1.6)] {
+            for word in words where said.hasSuffix(" " + word) {
+                if let command = phrases[String(said.dropLast(word.count + 1))], command == .up || command == .down {
+                    return (command, seconds)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// True when two labels are the same word heard or read slightly differently.
+    static func close(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let (x, y) = (key(a), key(b))
+        guard x.count >= 3, y.count >= 3 else { return false }
+        if x == y { return true }
+        // Chinese words of similar sound are too often different words.
+        guard a.utf8.allSatisfy({ $0 < 128 }), b.utf8.allSatisfy({ $0 < 128 }), min(a.count, b.count) >= 4 else { return false }
+        return distance(Array(a), Array(b)) <= max(a.count, b.count) / 4
+    }
+
+    private static func distance(_ a: [Character], _ b: [Character]) -> Int {
+        var row = Array(0...b.count)
+        for (i, x) in a.enumerated() {
+            var last = row[0]
+            row[0] = i + 1
+            for (j, y) in b.enumerated() {
+                let next = min(row[j + 1] + 1, row[j] + 1, last + (x == y ? 0 : 1))
+                last = row[j + 1]
+                row[j + 1] = next
+            }
+        }
+        return row[b.count]
+    }
+}
+
 // Apple returns a rolling, revisable transcript. Only consume an entire known
 // phrase, once. Never search arbitrary text for e.g. "find" or "next page".
 struct VoicePhrases {
@@ -68,19 +143,23 @@ struct VoicePhrases {
     private(set) var plan: VoiceTarget.Plan?
     private(set) var selection: Int?
     private(set) var slowly = false
+    private(set) var amount: Double?
     private var changedAt = 0.0
 
-    mutating func update(_ transcript: String, now: TimeInterval) -> VoiceCommand? {
+    /// `moving` is true while the desktop scrolls. Then a stop word counts at the end of any sentence.
+    mutating func update(_ transcript: String, now: TimeInterval, moving: Bool = true) -> VoiceCommand? {
         let text = VoiceCommand.compact(transcript)
         guard transcript != raw else { return nil }
+        // Punctuation that arrives later is not new speech.
+        if text != observed { changedAt = now }
         raw = transcript
         observed = text
-        changedAt = now
         candidate = nil
         payload = nil
         plan = nil
         selection = nil
         slowly = false
+        amount = nil
         if text.hasPrefix(consumed) {
             let suffix = String(text.dropFirst(consumed.count))
             var remaining = transcript[...]
@@ -95,23 +174,26 @@ struct VoicePhrases {
                 default: return nil
                 }
             }
-            if let command = VoiceCommand.lookup[suffix] ?? conversational {
+            let sound = VoiceSound.command(suffix) ?? VoiceSound.command(cleaned).flatMap { [.up, .down, .pause].contains($0.command) ? $0 : nil }
+            if let command = VoiceCommand.lookup[suffix] ?? conversational ?? sound?.command {
                 if command == .pause || command == .finish {
                     consumed = text
                     return command
                 }
                 slowly = suffix.contains("慢慢")
+                amount = sound?.amount
                 candidate = command
                 return nil
             }
             // Keep punctuation, spacing and case in the payload. A nested command
             // is literal text, even if it ends in “stop” or “confirm send”.
-            if suffix.hasPrefix("输入") || suffix.hasPrefix("type") {
+            if VoiceSound.key(String(suffix.prefix(2))) == "su ru" || suffix.hasPrefix("type") {
                 remaining = remaining.drop(while: { $0.isWhitespace || $0.isPunctuation })
-                let zh = remaining.hasPrefix("输入")
+                let zh = !suffix.hasPrefix("type")
                 let body = remaining.dropFirst(zh ? 2 : 4)
                 guard zh || body.first?.isWhitespace == true else { return nil }
-                payload = VoiceDraft.prepare(String(body))
+                // The system ends every sentence with a full stop. The user did not say it.
+                payload = VoiceDraft.prepare(String(body.last == "。" ? body.dropLast() : body))
                 if payload != nil { candidate = .type }
                 return nil
             }
@@ -133,11 +215,28 @@ struct VoicePhrases {
             }
         }
         // Even in a corrected or otherwise unknown partial, stopping is safe.
-        if ["停", "停下", "暂停", "停止", "等一下", "停一下", "停在这里", "stop", "pause"].contains(where: text.hasSuffix) {
+        if moving, ["停", "停下", "暂停", "停止", "等一下", "停一下", "停在这里", "stop", "pause"].contains(where: text.hasSuffix) {
             consumed = text
             return .pause
         }
         return nil
+    }
+
+    /// How long the voice has to rest before the current words count as a sentence.
+    /// Dictation and requests need room for a breath.
+    var rest: Double {
+        switch candidate {
+        case .type, nil: return 1.0
+        case .visual: return plan?.text == nil ? 0.7 : 1.0
+        case .askOff, .send, .confirmSend, .confirmType, .accessOn, .click, .rightClick, .doubleClick: return 0.6
+        default: return 0.4
+        }
+    }
+
+    /// Words that no command has used yet.
+    var leftover: Bool {
+        candidate == nil && observed != consumed && !observed.isEmpty
+            && !(observed.hasPrefix(consumed) && !consumed.isEmpty && VoiceSound.command(observed) != nil)
     }
 
     mutating func discardPending() {
@@ -242,7 +341,7 @@ struct VoiceScroll {
     private var until = 0.0
     var moving: Bool { direction != 0 }
 
-    mutating func apply(_ command: VoiceCommand, now: TimeInterval) {
+    mutating func apply(_ command: VoiceCommand, now: TimeInterval, lasting: Double = 12) {
         switch command {
         case .up: direction = 1
         case .down: direction = -1
@@ -252,7 +351,7 @@ struct VoiceScroll {
         default: direction = 0
         }
         if moving { previous = direction }
-        until = now + 12
+        until = now + lasting
     }
 
     mutating func tick(now: TimeInterval) -> Int16? {

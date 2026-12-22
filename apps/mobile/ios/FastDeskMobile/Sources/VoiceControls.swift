@@ -1,28 +1,48 @@
 import SwiftUI
 
+/// The language the user speaks. Somebody who reads English menus may still speak
+/// Chinese, so every preferred language counts, not only the first.
+enum VoiceLanguage {
+    static let key = "voice.language"
+
+    static var automatic: String {
+        Locale.preferredLanguages.contains { $0.hasPrefix("zh") } ? "zh-CN" : "en-US"
+    }
+
+    static var current: String {
+        let saved = UserDefaults.standard.string(forKey: key) ?? ""
+        return saved.isEmpty ? automatic : saved
+    }
+}
+
+struct VoiceLanguagePicker: View {
+    @AppStorage(VoiceLanguage.key) private var language = ""
+
+    var body: some View {
+        Picker(selection: $language) {
+            Text(mobileActionLabel("自动（\(name(VoiceLanguage.automatic))）", "Automatic (\(name(VoiceLanguage.automatic)))")).tag("")
+            Text(verbatim: name("zh-CN")).tag("zh-CN")
+            Text(verbatim: name("en-US")).tag("en-US")
+        } label: { Label(mobileActionLabel("说话的语言", "Spoken language"), systemImage: "mic") }
+    }
+
+    private func name(_ code: String) -> String { code == "zh-CN" ? "普通话" : "English" }
+}
+
 struct VoiceOptionsSheet: View {
     @ObservedObject var session: VoiceSession
-    let start: (VoiceStart) -> Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("voice.locale") private var locale = mobileActionLabel("zh-CN", "en-US")
-    @State private var key = ""
-    @State private var expanded = false
+    @AppStorage("voice.askBeforeReturn") private var askBeforeReturn = true
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker(mobileActionLabel("识别语言", "Recognition language"), selection: $locale) {
-                        Text("普通话").tag("zh-CN")
-                        Text("English").tag("en-US")
-                    }
-                    Button {
-                        start(VoiceStart(locale: locale))
-                    } label: {
-                        Label(mobileActionLabel("开始语音控制", "Start voice control"), systemImage: "waveform")
-                    }
+                    VoiceLanguagePicker()
+                    Toggle(mobileActionLabel("发送前确认", "Confirm before sending"), isOn: $askBeforeReturn)
                 } footer: {
-                    Text(mobileActionLabel("说「点击设置」或「打开控制中心」。本机识别画面文字，录音时暂停远端声音。", "Say “Click Settings” or “Open control center”. Text recognition stays on device. Remote audio pauses while listening."))
+                    Text(mobileActionLabel("说「发送」会按回车。打开后要再说一次「确认发送」。",
+                                           "“Send” presses Return. With this on, you say “Confirm send” first."))
                 }
                 Section {
                     Toggle(mobileActionLabel("自动聚焦", "Auto Focus"), isOn: $session.focusEnabled)
@@ -36,37 +56,8 @@ struct VoiceOptionsSheet: View {
                 } footer: {
                     Text(mobileActionLabel("跟随鼠标和输入，停下两秒后恢复全屏。", "Follow the pointer and typing. Zoom out after two seconds."))
                 }
-                Section {
-                    Toggle(mobileActionLabel("完全访问", "Full Access"), isOn: $session.fullAccess)
-                    if session.fullAccess {
-                        Toggle(mobileActionLabel("发送前确认", "Confirm before sending"), isOn: $session.askBeforeReturn)
-                    }
-                } footer: {
-                    Text(mobileActionLabel("仅本次连接。说「输入」直接写入，说「发送」按回车。",
-                                           "This connection only. “Type” inserts directly. “Send” presses Return."))
-                }
-                Section {
-                    DisclosureGroup(isExpanded: $expanded) {
-                        Text(mobileActionLabel("此模式将麦克风原声发送到 OpenAI，可能产生费用。不发送屏幕画面。仅支持滚动、缩放和停止。临时凭据仅供本次连接，请勿输入长期密钥。",
-                                               "This mode sends microphone audio to OpenAI and may incur charges. No screen images are sent. Scroll, zoom and stop only. Use a temporary client secret for this connection. Never enter a permanent API key."))
-                            .font(.footnote).foregroundStyle(.secondary)
-                        SecureField(mobileActionLabel("临时凭据 ek_…", "Temporary key ek_…"), text: $key)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button(mobileActionLabel("同意并连接 OpenAI", "Agree and connect to OpenAI")) {
-                            start(VoiceStart(locale: locale, secret: key))
-                            key = ""
-                        }
-                        .disabled(!VoiceRealtime.validSecret(key))
-                    } label: {
-                        Label(mobileActionLabel("原声模式（试验）", "Live audio (preview)"), systemImage: "waveform.and.mic")
-                    }
-                }
             }
-            .onChange(of: expanded) { value in
-                if !value { key = "" }
-            }
-            .navigationTitle(mobileActionLabel("语音控制", "Voice control"))
+            .navigationTitle(mobileActionLabel("语音与聚焦", "Voice and focus"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -77,63 +68,71 @@ struct VoiceOptionsSheet: View {
     }
 }
 
+/// One line for everything voice does: what was heard, what is being done and the answer.
 struct VoiceBar: View {
     @ObservedObject var session: VoiceSession
-
-    let settings: () -> Void
+    @ObservedObject var task: StreamTask
+    let listen: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var listening: Bool { session.phase == .listening }
+
+    private var text: String {
+        if session.input.pending != nil || !session.heard.isEmpty || !task.visible { return session.status }
+        return task.line.isEmpty ? session.status : task.line
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            if session.phase == .listening && !session.cloud && !reduced {
-                TimelineView(.animation(minimumInterval: 1 / 24)) { time in
-                    let t = time.date.timeIntervalSinceReferenceDate * 6
-                    HStack(spacing: 2) {
-                        ForEach(0..<5) { i in
-                            Capsule().frame(width: 3, height: 5 + (session.heard.isEmpty ? 5 : 14) *
-                                abs(sin(t + Double(i) * 0.85)))
-                        }
-                    }
-                }
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 36, height: 26)
-                .accessibilityHidden(true)
-            } else {
-                Image(systemName: session.cloud ? "cloud" : session.phase == .failed ? "exclamationmark.circle" : "mic")
-                    .frame(width: 36)
-            }
+            symbol.frame(width: 40, height: 44)
             VStack(alignment: .leading, spacing: 2) {
                 if case .text = session.input.pending {
                     Text(mobileActionLabel("确认输入？", "Insert text?")).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(verbatim: session.status).font(.subheadline).lineLimit(3)
+                Text(verbatim: text).font(.subheadline).lineLimit(3).minimumScaleFactor(0.85)
                     .multilineTextAlignment(.leading).privacySensitive()
+                    .accessibilityAddTraits(.updatesFrequently)
             }
-            .frame(minWidth: 76, minHeight: 44, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             if session.input.pending != nil {
-                Button { session.confirm() } label: {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).frame(width: 44, height: 44)
-                }.accessibilityLabel(mobileActionLabel("确认", "Confirm"))
+                button("checkmark", mobileActionLabel("确认", "Confirm")) { session.confirm() }
+                button("xmark", mobileActionLabel("取消", "Cancel")) { session.cancelPrompt() }
+            } else if task.running {
+                button("stop.fill", mobileActionLabel("停下", "Stop")) { task.stop() }
             } else {
-                Button(action: settings) {
-                    Image(systemName: !session.askBeforeReturn ? "bolt.fill" : session.fullAccess ? "checkmark.shield.fill" : "gearshape")
-                        .foregroundStyle(session.fullAccess ? Color.accentColor : Color.primary)
-                        .frame(width: 44, height: 44)
-                }.accessibilityLabel(mobileActionLabel("语音与聚焦", "Voice and focus"))
+                if !session.visible { button("mic", mobileActionLabel("说话", "Speak"), action: listen) }
+                button("xmark", mobileActionLabel("关闭", "Close")) { session.stop(); task.dismiss() }
             }
-            Button {
-                if session.input.pending != nil { session.cancelPrompt() } else { session.stop() }
-            } label: {
-                Image(systemName: "xmark").frame(width: 44, height: 44)
-            }
-            .accessibilityLabel(session.input.pending == nil ? mobileActionLabel("退出语音", "Stop voice control")
-                                : mobileActionLabel("取消", "Cancel"))
         }
         .buttonStyle(.plain)
-        .padding(.leading, 8).padding(3)
+        .padding(.leading, 6).padding(3)
         .remoteSurface(RoundedRectangle(cornerRadius: 25, style: .continuous))
         .frame(maxWidth: 470)
         .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder private var symbol: some View {
+        if task.running && session.heard.isEmpty {
+            ProgressView()
+        } else if listening && !reduced {
+            TimelineView(.animation(minimumInterval: 1 / 24)) { time in
+                let t = time.date.timeIntervalSinceReferenceDate * 6
+                HStack(spacing: 2) {
+                    ForEach(0..<5) { i in
+                        Capsule().frame(width: 3, height: 5 + (session.heard.isEmpty ? 5 : 14) * abs(sin(t + Double(i) * 0.85)))
+                    }
+                }
+            }
+            .foregroundStyle(Color.accentColor)
+            .accessibilityHidden(true)
+        } else {
+            Image(systemName: session.phase == .failed ? "exclamationmark.circle" : task.answered ? "text.bubble" : "mic")
+                .foregroundStyle(listening ? Color.accentColor : Color.primary)
+        }
+    }
+
+    private func button(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).frame(width: 44, height: 44).contentShape(Rectangle()) }
+            .accessibilityLabel(title)
     }
 }

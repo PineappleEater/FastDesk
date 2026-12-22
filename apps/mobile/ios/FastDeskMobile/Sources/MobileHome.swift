@@ -64,9 +64,9 @@ struct UpdateAction: View {
     }
 }
 
-enum HomePage: Hashable { case devices, settings, talk }
+enum HomePage: Hashable { case devices, files, tools, settings }
 
-/// Devices and settings, with voice beside them. The system draws the bar: Liquid Glass from iOS 26.
+/// The four pages. The system draws the bar: Liquid Glass from iOS 26.
 struct HomeView: View {
     let config: WorkspaceConfig
     let knownPeers: [PeerDevice]
@@ -76,49 +76,45 @@ struct HomeView: View {
     let onMergeKnownPeers: ([PeerDevice]) -> Void
     let onConnectPeer: (PeerDevice, TunnelConnectionInfo, ConnectionTrace) -> Void
     @State private var page = HomePage.devices
-    @State private var lastPage = HomePage.devices
     @State private var peers: [PeerDevice] = []
-    @State private var showTask = TalkIntent.pending
+    @StateObject private var computer = WorkComputer()
+    @AppStorage("home.computer") private var chosen = ""
+    @AppStorage(AppLanguage.key) private var language = ""
+    @Environment(\.scenePhase) private var scenePhase
 
-    var body: some View {
-        tabs
-            .onChange(of: page) { next in
-                // Voice is an action. Its button never becomes a page of its own.
-                if next == .talk {
-                    page = peers.isEmpty ? .devices : lastPage
-                    showTask = !peers.isEmpty
-                } else {
-                    lastPage = next
-                }
-            }
-            .fullScreenCover(isPresented: Binding(get: { showTask && !peers.isEmpty }, set: { showTask = $0 })) {
-                TaskView(config: config, peers: peers)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: TalkIntent.asked)) { _ in showTask = true }
-            .onChange(of: showTask) { shown in if shown { TalkIntent.pending = false } }
+    /// What the connection for Files and Tools depends on.
+    private struct Work: Equatable { var id: String; var online: Bool }
+    private var wanted: Work? {
+        guard page == .files || page == .tools, scenePhase != .background,
+              let peer = ComputerPicker.current(peers, chosen) else { return nil }
+        return Work(id: peer.id, online: peer.online)
     }
 
-    @ViewBuilder
-    private var tabs: some View {
-        if #available(iOS 18.0, *) {
-            TabView(selection: $page) {
-                Tab(value: HomePage.devices) { deviceList } label: { devicesLabel }
-                Tab(value: HomePage.settings) { settings } label: { settingsLabel }
-                // The role sets this one apart as a round button at the end of the bar.
-                Tab(value: HomePage.talk, role: .search) { Color(uiColor: .systemBackground) } label: { talkLabel }
-            }
-        } else {
-            TabView(selection: $page) {
-                deviceList.tabItem { devicesLabel }.tag(HomePage.devices)
-                settings.tabItem { settingsLabel }.tag(HomePage.settings)
-                Color(uiColor: .systemBackground).tabItem { talkLabel }.tag(HomePage.talk)
-            }
+    var body: some View {
+        TabView(selection: $page) {
+            deviceList.tabItem { devicesLabel }.tag(HomePage.devices)
+            FilesPage(config: config, peers: peers, computer: computer) { reach(again: true) }
+                .tabItem { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }.tag(HomePage.files)
+            ToolsPage(config: config, peers: peers, computer: computer) { reach(again: true) }
+                .tabItem { Label(mobileActionLabel("工具", "Tools"), systemImage: "wrench.and.screwdriver") }.tag(HomePage.tools)
+            settings.tabItem { settingsLabel }.tag(HomePage.settings)
         }
+        // Every label is read again when the language changes.
+        .id(language)
+        .onChange(of: wanted) { _ in reach() }
+        .onDisappear { computer.close() }
+    }
+
+    private func reach(again: Bool = false) {
+        guard wanted != nil else {
+            if scenePhase == .background { computer.close() }
+            return
+        }
+        Task { await computer.open(ComputerPicker.current(peers, chosen), config: config, again: again) }
     }
 
     private var devicesLabel: some View { Label(mobileActionLabel("设备", "Devices"), systemImage: "desktopcomputer") }
     private var settingsLabel: some View { Label(mobileActionLabel("设置", "Settings"), systemImage: "slider.horizontal.3") }
-    private var talkLabel: some View { Label(mobileActionLabel("语音", "Voice"), systemImage: "mic") }
 
     private var deviceList: some View {
         DeviceListView(config: config, knownPeers: knownPeers, namespaceId: namespaceId, peers: $peers, page: $page,
@@ -168,7 +164,7 @@ struct HomeSettings: View {
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
     @AppStorage("remote.fitWindow") private var fitWindow = false
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
-    @AppStorage("voice.locale") private var locale = mobileActionLabel("zh-CN", "en-US")
+    @AppStorage(AppLanguage.key) private var language = ""
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -192,12 +188,14 @@ struct HomeSettings: View {
                     if ownWorkspace {
                         Button(action: onEditWorkspace) { row(mobileActionLabel("工作区", "Workspace"), "key") }
                     }
-                    Picker(selection: $locale) {
-                        Text(verbatim: "普通话").tag("zh-CN")
-                        Text(verbatim: "English").tag("en-US")
-                    } label: { Label(mobileActionLabel("语音识别语言", "Voice language"), systemImage: "mic") }
+                    VoiceLanguagePicker()
                 }
                 Section(mobileActionLabel("通用", "General")) {
+                    Picker(selection: $language) {
+                        Text(mobileActionLabel("跟随系统", "System")).tag("")
+                        Text(verbatim: "简体中文").tag("zh-Hans")
+                        Text(verbatim: "English").tag("en")
+                    } label: { Label(mobileActionLabel("语言", "Language"), systemImage: "globe") }
                     Picker(selection: $themePreference) {
                         Text(mobileActionLabel("跟随系统", "System")).tag(ThemePreference.system)
                         Text(mobileActionLabel("浅色", "Light")).tag(ThemePreference.light)
@@ -208,7 +206,7 @@ struct HomeSettings: View {
                     } label: { Label(mobileActionLabel("手势指南", "Gestures"), systemImage: "hand.draw") }
                     UpdateAction(row: true)
                     Link(destination: URL(string: "https://fastdesk.pages.dev")!) {
-                        row(mobileActionLabel("官网", "Website"), "globe")
+                        row(mobileActionLabel("官网", "Website"), "safari")
                     }
                 }
             }

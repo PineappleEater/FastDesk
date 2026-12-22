@@ -66,6 +66,21 @@ struct StreamControls {
                 y: min(size.height, (landscape ? 44 : 30) + hudHeight))
     }
 
+    /// Landscape only. In portrait the microphone belongs to the button row at the bottom.
+    func voice(_ button: CGFloat) -> CGPoint {
+        let shown = display(button)
+        return CGPoint(x: shown.x - button - 8, y: shown.y)
+    }
+
+    static let voiceHeight: CGFloat = 72
+
+    /// Space below the voice bar: the trackpad or the button row stays free.
+    static func voiceLift(in full: CGSize, landscape: Bool, typing: Bool, separatePad: Bool, bottom: CGFloat) -> CGFloat {
+        if landscape || typing { return 8 }
+        let pad = TrackpadLayout(in: full, video: .zero, zoom: 1, enabled: separatePad, landscape: false)
+        return pad.visible ? pad.bottom : max(8, bottom) + 44 + 8
+    }
+
     func dock(_ button: CGFloat) -> ShortcutDock {
         let half = button / 2
         let margin = min(10 + half, size.width / 2)
@@ -77,14 +92,19 @@ struct StreamControls {
                                                height: size.height - 2 * top), size: button)
         let shown = display(button)
         dock.others = [CGRect(x: shown.x - half, y: shown.y - half, width: button, height: button)]
+        if landscape {
+            let mic = voice(button)
+            dock.others.append(CGRect(x: mic.x - half, y: mic.y - half, width: button, height: button))
+        }
         if hudHeight > 0 {
             dock.others.append(CGRect(x: 0, y: 0, width: size.width, height: hudHeight))
         }
-        if voiceBar {
-            dock.others.append(CGRect(x: 0, y: size.height - 66, width: size.width, height: 66))
-        }
         let full = CGSize(width: max(1, size.width - (landscape ? TrackpadLayout.rail : 0)),
                           height: size.height + (landscape ? 0 : bottom))
+        if voiceBar {
+            let lift = Self.voiceLift(in: full, landscape: landscape, typing: typing, separatePad: separatePad, bottom: bottom)
+            dock.others.append(CGRect(x: 0, y: full.height - lift - Self.voiceHeight, width: size.width, height: Self.voiceHeight))
+        }
         let pad = TrackpadLayout(in: full, video: video, zoom: zoom, enabled: separatePad, landscape: landscape, typing: typing)
         let gap = TrackpadLayout.gap
         if pad.onRight {
@@ -94,13 +114,13 @@ struct StreamControls {
             let surface = pad.surface(safeBottom: bottom)
             let keys = typing ? 0 : pad.keys(safeBottom: bottom)
             let row = full.height - TrackpadLayout.lift(bottom) - TrackpadLayout.row
-            dock.others += [CGRect(x: 18, y: row, width: 148, height: TrackpadLayout.row),
+            dock.others += [CGRect(x: 18, y: row, width: 200, height: TrackpadLayout.row),
                             CGRect(x: size.width - 60, y: full.height - pad.bottom + gap, width: 48, height: surface),
                             CGRect(x: 12, y: row - gap - keys, width: size.width - 80, height: keys)]
             // The free end of the button row.
             dock.slots = [CGPoint(x: size.width - 12 - half, y: row + TrackpadLayout.row / 2)]
         } else if !landscape {
-            dock.others.append(CGRect(x: 12, y: full.height - max(8, bottom) - 44, width: 44, height: 44))
+            dock.others.append(CGRect(x: 12, y: full.height - max(8, bottom) - 44, width: 96, height: 44))
         }
         return dock
     }

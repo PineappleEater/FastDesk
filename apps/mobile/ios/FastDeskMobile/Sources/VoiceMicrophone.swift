@@ -1,33 +1,31 @@
 import AVFoundation
-import Speech
 
 // Engine start/stop run on StreamAudioPlayer's queue. Only the tap touches
 // the converter. No capture buffer is retained or written to disk.
 final class VoiceMicrophone: @unchecked Sendable {
-    typealias Request = SFSpeechAudioBufferRecognitionRequest
     private let engine = AVAudioEngine()
-    private let lock = NSLock()
-    private var request: Request?
     private let pcm: AsyncStream<Data>.Continuation?
-    /// Speaks and listens at the same time, with the phone's own voice cancelled out.
-    private let conversation: Bool
+    private let sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private let notify: @Sendable (Bool) -> Void
     private var tapInstalled = false
     private var active = false
     private var observers: [NSObjectProtocol] = []
 
-    init(pcm: AsyncStream<Data>.Continuation?, conversation: Bool = false, notify: @escaping @Sendable (Bool) -> Void) {
+    init(pcm: AsyncStream<Data>.Continuation? = nil, sink: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil,
+         notify: @escaping @Sendable (Bool) -> Void) {
         self.pcm = pcm
-        self.conversation = conversation
+        self.sink = sink
         self.notify = notify
     }
 
-    func redirect(to next: Request?) {
-        lock.lock()
-        let old = request
-        request = next
-        lock.unlock()
-        old?.endAudio()
+    static func permitted() async -> Bool {
+        await withCheckedContinuation { continuation in
+            #if os(iOS)
+            AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+            #else
+            AVCaptureDevice.requestAccess(for: .audio) { continuation.resume(returning: $0) }
+            #endif
+        }
     }
 
     func start() {
@@ -39,18 +37,12 @@ final class VoiceMicrophone: @unchecked Sendable {
             #else
             let headset = AVAudioSession.CategoryOptions.allowBluetooth
             #endif
-            if conversation {
-                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [headset, .defaultToSpeaker])
-            } else {
-                try session.setCategory(.record, mode: .measurement, options: headset)
-            }
+            // The default mode evens out the volume, so speech from arm's length stays clear.
+            try session.setCategory(.record, mode: .default, options: headset)
             try session.setActive(true)
             active = true
             #endif
             let input = engine.inputNode
-            #if os(iOS)
-            if conversation { try input.setVoiceProcessingEnabled(true) }
-            #endif
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else { notify(false); return }
 
@@ -96,9 +88,7 @@ final class VoiceMicrophone: @unchecked Sendable {
 
     private func receive(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter?) {
         guard let converter, let pcm else {
-            lock.lock()
-            request?.append(buffer)
-            lock.unlock()
+            sink?(buffer)
             return
         }
         let capacity = ceil(Double(buffer.frameLength) * 24_000 / buffer.format.sampleRate) + 128
@@ -127,7 +117,6 @@ final class VoiceMicrophone: @unchecked Sendable {
         observers.removeAll()
         if tapInstalled { engine.inputNode.removeTap(onBus: 0) }
         engine.stop()
-        redirect(to: nil)
         pcm?.finish()
         #if os(iOS)
         if active { try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation]) }

@@ -6,6 +6,8 @@ struct FileTransferSheet: View {
     let hostName: String
     let baseURL: String
     let trustToken: String
+    /// Part of the home screen instead of a sheet of its own.
+    var page = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var currentPath: String = "::desktop"
@@ -21,186 +23,194 @@ struct FileTransferSheet: View {
     @State private var showExporter: Bool = false
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                // Quick directory shortcuts
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        dirChip("桌面", path: "::desktop")
-                        dirChip("下载", path: "::downloads")
-                        dirChip("文档", path: "::documents")
-                        dirChip("主目录", path: "::home")
-                        if let parent = listing?.parent_dir {
-                            Button {
-                                Task { await loadDir(parent) }
-                            } label: {
-                                Label("上一级", systemImage: "arrow.up.left")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .mobileButton()
-                            .controlSize(.small)
+        if page {
+            content
+        } else {
+            NavigationStack {
+                content
+                .navigationTitle(mobileActionLabel("文件传输 · \(hostName)", "Files · \(hostName)"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(mobileActionLabel("关闭", "Close")) { dismiss() }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 10,
+                            matching: .images
+                        ) {
+                            Image(systemName: "photo.on.rectangle.angled")
                         }
+                        .disabled(isUploading)
+
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .disabled(isUploading)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
                 }
-                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+    }
 
-                // Quick upload action bar (Photos Album + iOS Files)
-                HStack(spacing: 10) {
-                    PhotosPicker(
-                        selection: $selectedPhotoItems,
-                        maxSelectionCount: 10,
-                        matching: .images
-                    ) {
-                        Label("上传相册图片", systemImage: "photo.on.rectangle.angled")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+    private var content: some View {
+        VStack(spacing: 0) {
+            // Quick directory shortcuts
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    dirChip(mobileActionLabel("桌面", "Desktop"), path: "::desktop")
+                    dirChip(mobileActionLabel("下载", "Downloads"), path: "::downloads")
+                    dirChip(mobileActionLabel("文档", "Documents"), path: "::documents")
+                    dirChip(mobileActionLabel("主目录", "Home"), path: "::home")
+                    if let parent = listing?.parent_dir {
+                        Button {
+                            Task { await loadDir(parent) }
+                        } label: {
+                            Label(mobileActionLabel("上一级", "Up"), systemImage: "arrow.up.left")
+                                .font(.caption.weight(.medium))
+                        }
+                        .mobileButton()
+                        .controlSize(.small)
                     }
-                    .mobileButton(prominent: true)
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+            .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("上传手机文件", systemImage: "doc.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+            // Quick upload action bar (Photos Album + iOS Files)
+            HStack(spacing: 10) {
+                PhotosPicker(
+                    selection: $selectedPhotoItems,
+                    maxSelectionCount: 10,
+                    matching: .images
+                ) {
+                    Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .mobileButton(prominent: true)
+                .controlSize(.small)
+                .disabled(isUploading)
+
+                Button {
+                    showImporter = true
+                } label: {
+                    Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .mobileButton()
+                .controlSize(.small)
+                .disabled(isUploading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
+            if isUploading {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(uploadLabel)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(Int(uploadProgress * 100))%")
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
                     }
-                    .mobileButton()
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                    ProgressView(value: uploadProgress)
+                        .tint(.accentColor)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(Color.accentColor.opacity(0.08))
+            }
 
-                if isUploading {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            ProgressView()
-                                .controlSize(.mini)
-                            Text(uploadLabel)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(Int(uploadProgress * 100))%")
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundColor(.secondary)
-                        }
-                        ProgressView(value: uploadProgress)
-                            .tint(.accentColor)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color.accentColor.opacity(0.08))
-                }
-
-                if let cur = listing?.current_dir {
-                    HStack {
-                        Text(cur)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
-                }
-
-                if isLoading {
+            if let cur = listing?.current_dir {
+                HStack {
+                    Text(cur)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
                     Spacer()
-                    ProgressView("正在读取远端目录...")
-                    Spacer()
-                } else {
-                    List {
-                        ForEach(listing?.entries ?? []) { entry in
-                            Button {
-                                if entry.is_dir {
-                                    Task { await loadDir(entry.path) }
-                                } else {
-                                    Task { await download(entry) }
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: entry.is_dir ? "folder.fill" : "doc.text.fill")
-                                        .foregroundColor(entry.is_dir ? .accentColor : .secondary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.name)
-                                            .font(.subheadline)
-                                            .foregroundColor(.primary)
-                                            .lineLimit(1)
-                                        Text(entry.formattedSize)
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: entry.is_dir ? "chevron.right" : "arrow.down.circle")
-                                        .font(.caption)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+            }
+
+            if isLoading {
+                Spacer()
+                ProgressView(mobileActionLabel("正在读取远端目录...", "Loading…"))
+                Spacer()
+            } else {
+                List {
+                    ForEach(listing?.entries ?? []) { entry in
+                        Button {
+                            if entry.is_dir {
+                                Task { await loadDir(entry.path) }
+                            } else {
+                                Task { await download(entry) }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: entry.is_dir ? "folder.fill" : "doc.text.fill")
+                                    .foregroundColor(entry.is_dir ? .accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name)
+                                        .font(.subheadline)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text(entry.formattedSize)
+                                        .font(.caption2)
                                         .foregroundColor(.secondary)
                                 }
+                                Spacer()
+                                Image(systemName: entry.is_dir ? "chevron.right" : "arrow.down.circle")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
                 }
+                .listStyle(.insetGrouped)
+            }
 
-                if let statusText {
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                }
+            if let statusText {
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
             }
-            .navigationTitle("文件传输 · \(hostName)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    PhotosPicker(
-                        selection: $selectedPhotoItems,
-                        maxSelectionCount: 10,
-                        matching: .images
-                    ) {
-                        Image(systemName: "photo.on.rectangle.angled")
-                    }
-                    .disabled(isUploading)
-
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                    }
-                    .disabled(isUploading)
-                }
+        }
+        .task {
+            await loadDir(currentPath)
+        }
+        .onChange(of: selectedPhotoItems) { items in
+            guard !items.isEmpty else { return }
+            let picked = items
+            selectedPhotoItems = []
+            Task { await uploadPhotos(items: picked) }
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result {
+                Task { await upload(urls: urls) }
             }
-            .task {
-                await loadDir(currentPath)
-            }
-            .onChange(of: selectedPhotoItems) { items in
-                guard !items.isEmpty else { return }
-                let picked = items
-                selectedPhotoItems = []
-                Task { await uploadPhotos(items: picked) }
-            }
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
-                    Task { await upload(urls: urls) }
-                }
-            }
-            .sheet(isPresented: $showExporter) {
-                if let url = exportedURL {
-                    ShareFileActivityView(fileURL: url)
-                }
+        }
+        .sheet(isPresented: $showExporter) {
+            if let url = exportedURL {
+                ShareFileActivityView(fileURL: url)
             }
         }
     }
@@ -240,16 +250,16 @@ struct FileTransferSheet: View {
         var succeeded = 0
         for (idx, item) in items.enumerated() {
             let seq = idx + 1
-            uploadLabel = "正在读取相册图片 (\(seq)/\(items.count))..."
+            uploadLabel = mobileActionLabel("正在读取相册图片 (\(seq)/\(items.count))...", "Reading photo \(seq) of \(items.count)…")
             uploadProgress = Double(idx) / Double(items.count)
             do {
                 guard let rawData = try await item.loadTransferable(type: Data.self), !rawData.isEmpty else {
-                    statusText = "第 \(seq) 张图片无法读取"
+                    statusText = mobileActionLabel("第 \(seq) 张图片无法读取", "Could not read photo \(seq)")
                     continue
                 }
                 let ext = inferPhotoExtension(item: item, data: rawData)
                 let filename = "IMG_\(stamp)_\(seq).\(ext)"
-                uploadLabel = "正在上传 \(filename) (\(seq)/\(items.count))..."
+                uploadLabel = mobileActionLabel("正在上传 \(filename) (\(seq)/\(items.count))...", "Uploading \(filename) (\(seq)/\(items.count))…")
                 try await RustCoreBridge.uploadFile(
                     baseURL: baseURL,
                     trustToken: trustToken,
@@ -259,14 +269,14 @@ struct FileTransferSheet: View {
                 )
                 succeeded += 1
                 uploadProgress = Double(seq) / Double(items.count)
-                statusText = "已上传 \(filename) (\(seq)/\(items.count))"
+                statusText = mobileActionLabel("已上传 \(filename) (\(seq)/\(items.count))", "Uploaded \(filename) (\(seq)/\(items.count))")
             } catch {
-                statusText = "上传图片失败: \(error.localizedDescription)"
+                statusText = mobileActionLabel("上传图片失败: \(error.localizedDescription)", "Could not upload the photo: \(error.localizedDescription)")
             }
         }
 
         if succeeded > 0 {
-            statusText = "已上传 \(succeeded) 张相册图片到当前目录"
+            statusText = mobileActionLabel("已上传 \(succeeded) 张相册图片到当前目录", "Uploaded \(succeeded) photos to this folder")
             await loadDir(targetDir)
         }
     }
@@ -310,9 +320,9 @@ struct FileTransferSheet: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
-                uploadLabel = "正在上传 \(url.lastPathComponent) (\(seq)/\(urls.count))..."
+                uploadLabel = mobileActionLabel("正在上传 \(url.lastPathComponent) (\(seq)/\(urls.count))...", "Uploading \(url.lastPathComponent) (\(seq)/\(urls.count))…")
                 uploadProgress = Double(idx) / Double(urls.count)
-                statusText = "正在上传 \(url.lastPathComponent)..."
+                statusText = mobileActionLabel("正在上传 \(url.lastPathComponent)...", "Uploading \(url.lastPathComponent)…")
                 try await RustCoreBridge.uploadFile(
                     baseURL: baseURL,
                     trustToken: trustToken,
@@ -322,20 +332,20 @@ struct FileTransferSheet: View {
                 )
                 succeeded += 1
                 uploadProgress = Double(seq) / Double(urls.count)
-                statusText = "已上传 \(url.lastPathComponent)"
+                statusText = mobileActionLabel("已上传 \(url.lastPathComponent)", "Uploaded \(url.lastPathComponent)")
             } catch {
-                statusText = "上传失败: \(error.localizedDescription)"
+                statusText = mobileActionLabel("上传失败: \(error.localizedDescription)", "Upload failed: \(error.localizedDescription)")
             }
         }
         if succeeded > 0 {
-            statusText = "已上传 \(succeeded) 个文件"
+            statusText = mobileActionLabel("已上传 \(succeeded) 个文件", "Uploaded \(succeeded) files")
             await loadDir(targetDir)
         }
     }
 
     private func download(_ entry: RemoteFileEntry) async {
         do {
-            statusText = "正在拉取 \(entry.name)..."
+            statusText = mobileActionLabel("正在拉取 \(entry.name)...", "Downloading \(entry.name)…")
             let data = try await RustCoreBridge.downloadFile(
                 baseURL: baseURL,
                 trustToken: trustToken,
@@ -345,9 +355,9 @@ struct FileTransferSheet: View {
             try data.write(to: tmp)
             exportedURL = tmp
             showExporter = true
-            statusText = "已下载 \(entry.name) (\(entry.formattedSize))"
+            statusText = mobileActionLabel("已下载 \(entry.name) (\(entry.formattedSize))", "Downloaded \(entry.name) (\(entry.formattedSize))")
         } catch {
-            statusText = "下载失败: \(error.localizedDescription)"
+            statusText = mobileActionLabel("下载失败: \(error.localizedDescription)", "Download failed: \(error.localizedDescription)")
         }
     }
 }
@@ -379,17 +389,17 @@ struct ClipboardSyncSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("即时双向同步") {
+                Section(mobileActionLabel("即时双向同步", "Sync now")) {
                     if !sessionReady {
-                        Text("等待串流连接…").font(.caption)
+                        Text(mobileActionLabel("等待串流连接…", "Waiting for the connection…")).font(.caption)
                     } else if busy {
-                        ProgressView("正在同步…")
+                        ProgressView(mobileActionLabel("正在同步…", "Syncing…"))
                     }
                     HStack(spacing: 10) {
                         Button {
                             Task { await pushFromPasteboard() }
                         } label: {
-                            Label("发送本机剪贴板", systemImage: "arrow.up.doc")
+                            Label(mobileActionLabel("发送本机剪贴板", "Send this clipboard"), systemImage: "arrow.up.doc")
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -399,7 +409,7 @@ struct ClipboardSyncSheet: View {
                         Button {
                             Task { await pullFromHost() }
                         } label: {
-                            Label("拉取桌面剪贴板", systemImage: "arrow.down.doc")
+                            Label(mobileActionLabel("拉取桌面剪贴板", "Get the remote clipboard"), systemImage: "arrow.down.doc")
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -409,8 +419,8 @@ struct ClipboardSyncSheet: View {
                     .padding(.vertical, 4)
 
                     HStack {
-                        TextField("直接输入文本推送到远端...", text: $composeText)
-                        Button("推送") {
+                        TextField(mobileActionLabel("直接输入文本推送到远端...", "Type text to send…"), text: $composeText)
+                        Button(mobileActionLabel("推送", "Send")) {
                             let txt = composeText
                             Task { await pushText(txt, clearEditor: true) }
                         }
@@ -427,9 +437,9 @@ struct ClipboardSyncSheet: View {
                     }
                 }
 
-                Section("本次会话同步记录") {
+                Section(mobileActionLabel("本次会话同步记录", "This session")) {
                     if history.isEmpty {
-                        Text("暂无同步记录")
+                        Text(mobileActionLabel("暂无同步记录", "Nothing yet"))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
@@ -453,11 +463,11 @@ struct ClipboardSyncSheet: View {
                     }
                 }
             }
-            .navigationTitle("剪贴板 · \(hostName)")
+            .navigationTitle(mobileActionLabel("剪贴板 · \(hostName)", "Clipboard · \(hostName)"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button(mobileActionLabel("完成", "Done")) { dismiss() }
                 }
             }
         }
@@ -474,14 +484,14 @@ struct ClipboardSyncSheet: View {
             defer { busy = false }
             do {
                 try await RustCoreBridge.pushClipboardPNG(baseURL: baseURL, trustToken: trustToken, data: png)
-                record(dir: "手机 → 桌面", kind: "image", preview: "[图片 · \(png.count / 1024) KB]")
-                statusText = "已推送本机图片到桌面剪贴板"
+                record(dir: mobileActionLabel("手机 → 桌面", "Phone → Computer"), kind: "image", preview: mobileActionLabel("[图片 · \(png.count / 1024) KB]", "[Image · \(png.count / 1024) KB]"))
+                statusText = mobileActionLabel("已推送本机图片到桌面剪贴板", "Image sent to the remote clipboard")
             } catch {
                 statusText = error.localizedDescription
             }
             return
         }
-        statusText = "本机剪贴板为空"
+        statusText = mobileActionLabel("本机剪贴板为空", "This clipboard is empty")
     }
 
     private func pushText(_ txt: String, clearEditor: Bool = false) async {
@@ -493,8 +503,8 @@ struct ClipboardSyncSheet: View {
                 baseURL: baseURL, trustToken: trustToken, text: txt, coreGeneration: coreGeneration
             )
             if clearEditor, composeText == txt { composeText = "" }
-            record(dir: "手机 → 桌面", kind: "text", preview: txt)
-            statusText = "已推送文本到桌面剪贴板"
+            record(dir: mobileActionLabel("手机 → 桌面", "Phone → Computer"), kind: "text", preview: txt)
+            statusText = mobileActionLabel("已推送文本到桌面剪贴板", "Text sent to the remote clipboard")
         } catch {
             statusText = error.localizedDescription
         }
@@ -511,23 +521,23 @@ struct ClipboardSyncSheet: View {
                 sinceSha: ""
             )
             guard res.changed == true, let payload = res.payload else {
-                statusText = "远端剪贴板无更新"
+                statusText = mobileActionLabel("远端剪贴板无更新", "Nothing new on the remote clipboard")
                 return
             }
             if payload.kind == "text", let txt = payload.text {
                 UIPasteboard.general.string = txt
-                record(dir: "桌面 → 手机", kind: "text", preview: txt)
-                statusText = "已拉取文本到本机剪贴板"
+                record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "text", preview: txt)
+                statusText = mobileActionLabel("已拉取文本到本机剪贴板", "Text copied to this device")
             } else if payload.kind == "image",
                       let b64 = payload.png_base64,
                       let data = Data(base64Encoded: b64),
                       let img = UIImage(data: data)
             {
                 UIPasteboard.general.image = img
-                record(dir: "桌面 → 手机", kind: "image", preview: "[截图 · \(data.count / 1024) KB]")
-                statusText = "已拉取图片到本机剪贴板"
+                record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "image", preview: mobileActionLabel("[截图 · \(data.count / 1024) KB]", "[Image · \(data.count / 1024) KB]"))
+                statusText = mobileActionLabel("已拉取图片到本机剪贴板", "Image copied to this device")
             } else {
-                statusText = "远端剪贴板内容无法解析或暂不支持"
+                statusText = mobileActionLabel("远端剪贴板内容无法解析或暂不支持", "This clipboard content is not supported")
             }
         } catch {
             statusText = error.localizedDescription

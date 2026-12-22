@@ -3625,9 +3625,24 @@ async fn stop_command(
 }
 
 #[cfg(target_os = "macos")]
-async fn assistant_status(State(st): State<Arc<SharedState>>, headers: HeaderMap) -> Reply {
+async fn assistant_status(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Query(device): Query<HashMap<String, String>>,
+) -> Reply {
     check_auth(&headers, &st.cfg.trust_token)?;
-    Ok(Json(json!({ "available": assistant::available().await })))
+    let allowed = device.get("device").is_some_and(|id| assistant::allowed(id));
+    Ok(Json(json!({ "available": assistant::available().await, "allowed": allowed })))
+}
+
+#[cfg(target_os = "macos")]
+async fn assistant_done(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(done): Json<assistant::Done>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    Ok(Json(json!({ "ok": st.assistant.done(done) })))
 }
 
 #[cfg(target_os = "macos")]
@@ -3897,8 +3912,9 @@ fn build_router(state: Arc<SharedState>) -> Router {
     #[cfg(target_os = "macos")]
     let router = router
         .route("/v1/assistant", get(assistant_status))
-        .route("/v1/assistant/say", post(assistant_say))
+        .route("/v1/assistant/say", post(assistant_say).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/v1/assistant/events", get(assistant_events))
+        .route("/v1/assistant/done", post(assistant_done).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
         .route("/v1/assistant/stop", post(assistant_stop));
     router
         .with_state(state)

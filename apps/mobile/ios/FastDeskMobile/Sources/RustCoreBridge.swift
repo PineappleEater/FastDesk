@@ -7,7 +7,7 @@ enum RustBridgeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .message(let m): return m
-        case .decodeFailed(let m): return "数据解析失败: \(m)"
+        case .decodeFailed(let m): return mobileActionLabel("数据解析失败: \(m)", "Unexpected answer: \(m)")
         }
     }
 }
@@ -142,7 +142,7 @@ enum RustCoreBridge {
         }
         let resp = try decodeJSON(raw, as: ParseQrResp.self)
         guard resp.ok, let pass = resp.passphrase else {
-            throw RustBridgeError.message(resp.error ?? "二维码解析失败")
+            throw RustBridgeError.message(resp.error ?? mobileActionLabel("二维码解析失败", "Could not read the code"))
         }
         return QrPayloadModel(
             v: resp.v ?? 1,
@@ -166,7 +166,7 @@ enum RustCoreBridge {
         }
         let resp = try decodeJSON(raw, as: ParseRelayResp.self)
         guard resp.ok, let relay = resp.relay_url else {
-            throw RustBridgeError.message(resp.error ?? "中继配置链接解析失败")
+            throw RustBridgeError.message(resp.error ?? mobileActionLabel("中继配置链接解析失败", "Could not read the relay link"))
         }
         return RelayConfigModel(
             v: resp.v ?? 1,
@@ -187,7 +187,7 @@ enum RustCoreBridge {
         }
         let resp = try decodeJSON(raw, as: BuildQrResp.self)
         guard resp.ok, let uri = resp.uri else {
-            throw RustBridgeError.message(resp.error ?? "生成二维码失败")
+            throw RustBridgeError.message(resp.error ?? mobileActionLabel("生成二维码失败", "Could not create the code"))
         }
         return uri
     }
@@ -205,7 +205,7 @@ enum RustCoreBridge {
             }
             let resp = try decodeJSON(raw, as: PeersResp.self)
             guard resp.ok else {
-                throw RustBridgeError.message(resp.error ?? "获取设备列表失败")
+                throw RustBridgeError.message(resp.error ?? mobileActionLabel("获取设备列表失败", "Could not load the devices"))
             }
             return resp.peers ?? []
         }.value
@@ -250,7 +250,7 @@ enum RustCoreBridge {
                   let cPort = resp.local_control_udp_port,
                   let aPort = resp.local_audio_udp_port
             else {
-                throw RustBridgeError.message(resp.error ?? "隧道握手失败")
+                throw RustBridgeError.message(resp.error ?? mobileActionLabel("隧道握手失败", "Could not connect"))
             }
             return TunnelConnectionInfo(
                 session_id: sid,
@@ -277,7 +277,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: SidecarHealthModel.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "读取远端状态失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("读取远端状态失败", "Could not read the remote status"))
             }
             return res
         }.value
@@ -298,7 +298,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: PreviewPayload.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "获取预览图失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("获取预览图失败", "Could not load the preview"))
             }
             return res
         }.value
@@ -315,7 +315,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: ClipboardFetchResponse.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "读取远端剪贴板失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("读取远端剪贴板失败", "Could not read the remote clipboard"))
             }
             return res
         }.value
@@ -323,7 +323,7 @@ enum RustCoreBridge {
 
     static func pushClipboardText(baseURL: String, trustToken: String, text: String, coreGeneration: UInt64? = nil) async throws {
         guard !text.isEmpty, !text.utf8.contains(0) else {
-            throw RustBridgeError.message("请提供有效的纯文本")
+            throw RustBridgeError.message(mobileActionLabel("请提供有效的纯文本", "Enter plain text"))
         }
         try await Task.detached(priority: .userInitiated) {
             let raw = baseURL.withCString { cBase in
@@ -338,7 +338,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "推送文本剪贴板失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("推送文本剪贴板失败", "Could not send the text"))
             }
         }.value
     }
@@ -357,7 +357,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "推送图片剪贴板失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("推送图片剪贴板失败", "Could not send the image"))
             }
         }.value
     }
@@ -373,7 +373,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: RemoteDirListing.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "列远端目录失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("列远端目录失败", "Could not open the folder"))
             }
             return res
         }.value
@@ -397,7 +397,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "上传文件失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("上传文件失败", "Could not upload the file"))
             }
         }.value
     }
@@ -431,7 +431,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "防窥设置失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("防窥设置失败", "Could not change the privacy screen"))
             }
         }.value
     }
@@ -448,7 +448,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "系统指令失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("系统指令失败", "The system command failed"))
             }
         }.value
     }
@@ -462,7 +462,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: DisplayScaleInfo.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "读取远端缩放失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("读取远端缩放失败", "Could not read the scaling"))
             }
             return res
         }.value
@@ -477,7 +477,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: DisplayScaleInfo.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "设置远端缩放失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("设置远端缩放失败", "Could not change the scaling"))
             }
             return res
         }.value
@@ -559,7 +559,7 @@ enum RustCoreBridge {
         }
         let resp = try decodeJSON(raw, as: StartResp.self)
         guard resp.ok else {
-            throw RustBridgeError.message(resp.error ?? "启动串流失败")
+            throw RustBridgeError.message(resp.error ?? mobileActionLabel("启动串流失败", "Could not start the picture"))
         }
         return resp.session_gen ?? 0
     }
@@ -613,7 +613,7 @@ enum RustCoreBridge {
         }
         let resp = try decodeJSON(raw, as: StartResp.self)
         guard resp.ok else {
-            throw RustBridgeError.message(resp.error ?? "启动 FastDesk Core 串流失败")
+            throw RustBridgeError.message(resp.error ?? mobileActionLabel("启动 FastDesk Core 串流失败", "Could not start the picture"))
         }
         return resp.session_gen ?? 0
     }
@@ -656,7 +656,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "切换显示模式失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("切换显示模式失败", "Could not change the display mode"))
             }
         }.value
     }
@@ -686,7 +686,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "切换显示器开关失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("切换显示器开关失败", "Could not change the display"))
             }
         }.value
     }
@@ -696,7 +696,7 @@ enum RustCoreBridge {
             let raw = consumeString(fastdesk_mobile_core_set_privacy(enabled))
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "切换 Core 防窥屏失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("切换 Core 防窥屏失败", "Could not change the privacy screen"))
             }
         }.value
     }
@@ -706,7 +706,7 @@ enum RustCoreBridge {
             let raw = consumeString(fastdesk_mobile_core_set_bitrate(bitrateKbps))
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "调整码率失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("调整码率失败", "Could not change the bit rate"))
             }
         }.value
     }
@@ -716,7 +716,7 @@ enum RustCoreBridge {
             let raw = consumeString(fastdesk_mobile_core_force_idr())
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "请求关键帧失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("请求关键帧失败", "Could not refresh the picture"))
             }
         }.value
     }
@@ -733,7 +733,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "Core 远端解锁失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("Core 远端解锁失败", "Could not unlock"))
             }
         }.value
     }
@@ -753,7 +753,7 @@ enum RustCoreBridge {
             }
             let resp = try decodeJSON(raw, as: PeersResp.self)
             guard resp.ok else {
-                throw RustBridgeError.message(resp.error ?? "局域网扫描失败")
+                throw RustBridgeError.message(resp.error ?? mobileActionLabel("局域网扫描失败", "Could not search the local network"))
             }
             return resp.peers ?? []
         }.value
@@ -774,7 +774,7 @@ enum RustCoreBridge {
             }
             let resp = try decodeJSON(raw, as: WolResp.self)
             guard resp.ok else {
-                throw RustBridgeError.message(resp.error ?? "发送 WOL 魔术包失败")
+                throw RustBridgeError.message(resp.error ?? mobileActionLabel("发送 WOL 魔术包失败", "Could not send the wake request"))
             }
             return resp.bytes_sent ?? 0
         }.value
@@ -791,7 +791,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: TerminalListResponse.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "获取终端会话列表失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("获取终端会话列表失败", "Could not load the terminals"))
             }
             return res
         }.value
@@ -832,7 +832,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: CreateResp.self)
             guard res.ok, let session = res.session else {
-                throw RustBridgeError.message(res.error ?? "创建终端会话失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("创建终端会话失败", "Could not open a terminal"))
             }
             return session
         }.value
@@ -856,7 +856,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "发送终端输入失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("发送终端输入失败", "Could not send the input"))
             }
         }.value
     }
@@ -878,7 +878,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "调整终端尺寸失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("调整终端尺寸失败", "Could not resize the terminal"))
             }
         }.value
     }
@@ -899,7 +899,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: TerminalOutputPage.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "拉取终端输出失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("拉取终端输出失败", "Could not read the output"))
             }
             return res
         }.value
@@ -920,7 +920,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "终止终端会话失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("终止终端会话失败", "Could not end the terminal"))
             }
         }.value
     }
@@ -938,7 +938,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "发送中文/Unicode 文本失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("发送中文/Unicode 文本失败", "Could not send the text"))
             }
         }.value
     }
@@ -959,7 +959,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: UnlockDesktopResult.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? res.message ?? "远端桌面解锁失败")
+                throw RustBridgeError.message(res.error ?? res.message ?? mobileActionLabel("远端桌面解锁失败", "Could not unlock"))
             }
             return res
         }.value
@@ -980,7 +980,7 @@ enum RustCoreBridge {
             }
             let res = try decodeJSON(raw, as: GenericOkResp.self)
             if !res.ok {
-                throw RustBridgeError.message(res.error ?? "局域网代理唤醒失败")
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("局域网代理唤醒失败", "Could not wake the computer"))
             }
         }.value
     }

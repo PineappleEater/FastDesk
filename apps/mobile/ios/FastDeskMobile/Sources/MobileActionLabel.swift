@@ -1,9 +1,19 @@
 import Foundation
 
+/// The language of the interface. Follows the system unless the user picked one in Settings.
+enum AppLanguage {
+    static let key = "app.language"
+
+    static var current: String? {
+        let saved = UserDefaults.standard.string(forKey: key) ?? ""
+        return saved.isEmpty ? Locale.preferredLanguages.first : saved
+    }
+}
+
 func mobileActionLabel(
     _ chinese: String,
     _ english: String,
-    preferredLanguage: String? = Locale.preferredLanguages.first
+    preferredLanguage: String? = AppLanguage.current
 ) -> String {
     let code = preferredLanguage.flatMap {
         Locale(identifier: $0).language.languageCode?.identifier.lowercased()
@@ -14,7 +24,7 @@ func mobileActionLabel(
 func mobileRouteLabel(
     mode: String,
     rttMs: UInt32? = nil,
-    preferredLanguage: String? = Locale.preferredLanguages.first
+    preferredLanguage: String? = AppLanguage.current
 ) -> String {
     let route: String
     switch mode.lowercased() {

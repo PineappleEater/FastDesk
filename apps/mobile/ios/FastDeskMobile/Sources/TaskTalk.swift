@@ -56,4 +56,94 @@ struct TaskUpdate: Decodable {
     var last: UInt64
     var running: Bool
     var events: [TaskEvent]
+    /// Requests that still wait for an answer. Older ones must not be carried out.
+    var open: [UInt64]?
+}
+
+/// Something Codex wants to see or do on the desktop this phone shows.
+struct TaskAct: Decodable, Equatable {
+    struct Arguments: Decodable, Equatable {
+        var action, text, key: String?
+        var modifiers: [String]?
+        // Models write 12.0 where a whole number is expected.
+        private var x, y, to_x, to_y, dy, wait_seconds: Double?
+        var from: (x: Int?, y: Int?) { (whole(x), whole(y)) }
+        var to: (x: Int?, y: Int?) { (whole(to_x), whole(to_y)) }
+        var notches: Int? { whole(dy) }
+        var wait: Double { min(10, max(0, wait_seconds ?? 0)) }
+        private func whole(_ value: Double?) -> Int? { value.flatMap { abs($0) < 100_000 ? Int($0.rounded()) : nil } }
+    }
+    enum Input: Equatable {
+        case move(x: Int, y: Int), button(UInt8, down: Bool), wheel(Int)
+        case key(Int16, extended: Bool, modifiers: UInt8), text(String)
+    }
+
+    var call: UInt64
+    var tool: String
+    var arguments: Arguments
+
+    /// The number of a request that could not be read, so it can still be refused.
+    static func number(of text: String) -> UInt64? {
+        struct Number: Decodable { var call: UInt64 }
+        return try? JSONDecoder().decode(Number.self, from: Data(text.utf8)).call
+    }
+
+    static let named: [String: (code: Int16, extended: Bool)] = [
+        "enter": (0x0D, false), "return": (0x0D, false), "escape": (0x1B, false), "esc": (0x1B, false), "tab": (0x09, false),
+        "space": (0x20, false), "backspace": (0x08, false), "delete": (0x2E, true), "home": (0x24, true), "end": (0x23, true),
+        "pageup": (0x21, true), "pagedown": (0x22, true), "left": (0x25, true), "up": (0x26, true), "right": (0x27, true),
+        "down": (0x28, true), "arrowleft": (0x25, true), "arrowup": (0x26, true), "arrowright": (0x27, true), "arrowdown": (0x28, true),
+        "-": (0xBD, false), "=": (0xBB, false), "+": (0xBB, false), ",": (0xBC, false), ".": (0xBE, false), "/": (0xBF, false)
+    ]
+
+    /// The steps on a picture of this size. Nil when the request makes no sense, and then nothing is sent.
+    func inputs(width: Int, height: Int) -> [Input]? {
+        let a = arguments
+        func point(_ x: Int?, _ y: Int?) -> Input? {
+            guard let x, let y, (0..<width).contains(x), (0..<height).contains(y) else { return nil }
+            return .move(x: x, y: y)
+        }
+        func press(_ button: UInt8, _ times: Int = 1) -> [Input] {
+            (0..<times).flatMap { _ in [Input.button(button, down: true), .button(button, down: false)] }
+        }
+        switch tool {
+        case "screen": return []
+        case "type_text":
+            guard let text = a.text.flatMap(VoiceDraft.prepare) else { return nil }
+            return [.text(text)]
+        case "key":
+            guard let name = a.key?.lowercased() else { return nil }
+            var mask: UInt8 = 0
+            for modifier in a.modifiers ?? [] {
+                guard let bit = ["shift": 1, "ctrl": 2, "alt": 4, "meta": 8][modifier] as UInt8? else { return nil }
+                mask |= bit
+            }
+            if let key = Self.named[name] { return [.key(key.code, extended: key.extended, modifiers: mask)] }
+            if name.count == 1, let code = name.uppercased().utf8.first, (48...57).contains(code) || (65...90).contains(code) {
+                return [.key(Int16(code), extended: false, modifiers: mask)]
+            }
+            if name.first == "f", let number = Int16(name.dropFirst()), (1...12).contains(number) {
+                return [.key(0x6F + number, extended: false, modifiers: mask)]
+            }
+            return nil
+        case "mouse":
+            guard let start = point(a.from.x, a.from.y) else { return nil }
+            switch a.action {
+            case "move": return [start]
+            case "click": return [start] + press(1)
+            case "right_click": return [start] + press(3)
+            case "double_click": return [start] + press(1, 2)
+            case "scroll":
+                guard let notches = a.notches, notches != 0, abs(notches) <= 20 else { return nil }
+                return [start, .wheel(-120 * notches)]
+            case "drag":
+                guard let end = point(a.to.x, a.to.y), let x = a.from.x, let y = a.from.y, let tx = a.to.x, let ty = a.to.y else { return nil }
+                // Programs only notice a drag that passes through places on the way.
+                let way = (1...8).map { Input.move(x: x + (tx - x) * $0 / 8, y: y + (ty - y) * $0 / 8) }
+                return [start, .button(1, down: true)] + way + [end, .button(1, down: false)]
+            default: return nil
+            }
+        default: return nil
+        }
+    }
 }

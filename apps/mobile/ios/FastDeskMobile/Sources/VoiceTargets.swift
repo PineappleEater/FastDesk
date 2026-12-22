@@ -19,6 +19,8 @@ struct VoiceTarget: Equatable {
     var horizontal = 0
     var vertical = 0
     var ordinal: Int?
+    /// The user wants to open something, not to press a button of that name.
+    var opens = false
 
     private static let separators = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
     private static let prefixes = ["麻烦你", "麻烦", "能不能", "可以", "请你", "请", "帮我", "给我", "先",
@@ -89,7 +91,8 @@ struct VoiceTarget: Equatable {
                            ("点开", 1), ("点", 1), ("click on ", 1), ("click ", 1), ("open ", 1),
                            ("select ", 1), ("tap ", 1)]
             guard let (prefix, count) = actions.first(where: { phrase.lowercased().hasPrefix($0.0) }),
-                  let step = target(String(phrase.dropFirst(prefix.count)), clicks: count) else { return nil }
+                  var step = target(String(phrase.dropFirst(prefix.count)), clicks: count) else { return nil }
+            step.opens = prefix == "打开" || prefix == "open "
             steps.append(step)
         }
         return Plan(steps: steps)
@@ -130,8 +133,10 @@ struct VoiceTarget: Equatable {
 
     // A named click must not bypass the separate Return flow or approve a
     // sensitive dialog. Do not infer an action from an ambiguous substring.
-    var requiresManualAction: Bool {
-        clicks > 0 && ["发送", "提交", "确认", "付款", "支付", "购买", "删除", "清空", "允许", "授权",
+    var requiresManualAction: Bool { clicks > 0 && Self.isSensitive(name) }
+
+    static func isSensitive(_ name: String) -> Bool {
+        ["发送", "提交", "确认", "付款", "支付", "购买", "删除", "清空", "允许", "授权",
                        "转账", "安装", "send", "submit", "confirm", "delete", "pay", "allow", "approve",
                        "purchase", "buy", "install", "transfer"].contains(where: name.contains)
     }
@@ -144,16 +149,24 @@ struct VoiceTarget: Equatable {
 
     func matches(_ hits: [Hit]) -> [Hit] {
         let names = self.names
-        let possible = hits.filter { hit in
+        let hits = hits.filter { hit in
             (0...1).contains(hit.x) && (0...1).contains(hit.y)
                 && (horizontal == 0 || (horizontal > 0 ? hit.x >= 0.5 : hit.x < 0.5))
                 && (vertical == 0 || (vertical > 0 ? hit.y >= 0.5 : hit.y < 0.5))
-                && names.contains(VoiceCommand.compact(hit.label))
         }
+        let possible = hits.filter { names.contains(VoiceCommand.compact($0.label)) }
         let exact = possible.filter { VoiceCommand.compact($0.label) == name }
-        return (exact.isEmpty ? possible : exact).sorted {
+        return (exact.isEmpty ? possible.isEmpty ? alike(hits) : possible : exact).sorted {
             let rowA = Int($0.y * 100), rowB = Int($1.y * 100)
             return rowA == rowB ? $0.x < $1.x : rowA < rowB
+        }
+    }
+
+    /// Only used when no label matches exactly. A misheard word never reaches a sensitive button.
+    private func alike(_ hits: [Hit]) -> [Hit] {
+        hits.filter {
+            let label = VoiceCommand.compact($0.label)
+            return !Self.isSensitive(label) && VoiceSound.close(name, label)
         }
     }
 }

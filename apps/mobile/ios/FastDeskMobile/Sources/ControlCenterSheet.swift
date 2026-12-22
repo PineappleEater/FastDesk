@@ -44,20 +44,20 @@ struct ControlCenterSheet: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .sleep: return "确认让远端主机进入睡眠？"
-            case .reboot: return "确认重启远端主机？"
+            case .sleep: return mobileActionLabel("确认让远端主机进入睡眠？", "Put the remote computer to sleep?")
+            case .reboot: return mobileActionLabel("确认重启远端主机？", "Restart the remote computer?")
             }
         }
         var buttonTitle: String {
             switch self {
-            case .sleep: return "进入睡眠"
-            case .reboot: return "立即重启"
+            case .sleep: return mobileActionLabel("进入睡眠", "Sleep")
+            case .reboot: return mobileActionLabel("立即重启", "Restart now")
             }
         }
         var message: String {
             switch self {
-            case .sleep: return "远端电脑睡眠后当前串流将断开，后续可在设备列表中尝试 WOL 唤醒。"
-            case .reboot: return "远端电脑将立即重新启动，未保存的文档可能丢失。"
+            case .sleep: return mobileActionLabel("远端电脑睡眠后当前串流将断开，后续可在设备列表中尝试 WOL 唤醒。", "The connection ends when the computer sleeps. You can wake it from the device list.")
+            case .reboot: return mobileActionLabel("远端电脑将立即重新启动，未保存的文档可能丢失。", "The computer restarts at once. Unsaved documents may be lost.")
             }
         }
     }
@@ -142,7 +142,7 @@ struct ControlCenterSheet: View {
             ),
             presenting: pendingPowerAction
         ) { action in
-            Button("取消", role: .cancel) {}
+            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
             Button(action.buttonTitle, role: .destructive) {
                 Task { await executePowerAction(action) }
             }
@@ -245,8 +245,8 @@ struct ControlCenterSheet: View {
     }
 
     private var coreDisplayModeSection: some View {
-        Section("显示模式") {
-            Picker("模式", selection: Binding(
+        Section(mobileActionLabel("显示模式", "Display mode")) {
+            Picker(mobileActionLabel("模式", "Mode"), selection: Binding(
                 get: { options.displayMode },
                 set: { next in
                     applyDisplayMode(next)
@@ -272,7 +272,7 @@ struct ControlCenterSheet: View {
                 }
             } header: {
                 HStack {
-                    Text("屏幕选择")
+                    Text(mobileActionLabel("屏幕选择", "Displays"))
                     Spacer()
                     Button {
                         refreshCoreDisplays()
@@ -302,7 +302,7 @@ struct ControlCenterSheet: View {
                                 .font(.subheadline.weight(isActive ? .semibold : .regular))
                                 .foregroundColor(.primary)
                             if disp.is_primary {
-                                Text("主屏")
+                                Text(mobileActionLabel("主屏", "Main"))
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundColor(.blue)
                                     .padding(.horizontal, 5)
@@ -310,7 +310,7 @@ struct ControlCenterSheet: View {
                                     .background(Color.blue.opacity(0.12), in: Capsule())
                             }
                             if disp.is_virtual {
-                                Text("虚拟")
+                                Text(mobileActionLabel("虚拟", "Virtual"))
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundColor(.purple)
                                     .padding(.horizontal, 5)
@@ -355,8 +355,8 @@ struct ControlCenterSheet: View {
     }
 
     private var qualitySection: some View {
-        Section("画质预设") {
-            Picker("预设", selection: $options.preset) {
+        Section(mobileActionLabel("画质预设", "Quality")) {
+            Picker(mobileActionLabel("预设", "Preset"), selection: $options.preset) {
                 ForEach(StreamPreset.allCases) { p in
                     Text(p.title).tag(p)
                 }
@@ -382,7 +382,7 @@ struct ControlCenterSheet: View {
                     if chromaChanged {
                         onRequestStreamRestart()
                     } else {
-                        statusNotice = "已应用「\(next.title)」预设"
+                        statusNotice = mobileActionLabel("已应用「\(next.title)」预设", "Using the \(next.title) preset")
                     }
                 } else {
                     onRequestStreamRestart()
@@ -396,7 +396,7 @@ struct ControlCenterSheet: View {
                 LabeledContent(mobileActionLabel("目标分辨率", "Target resolution"),
                                value: "\(requestedSize.width) × \(requestedSize.height)")
             } else {
-                Picker("目标分辨率", selection: Binding(
+                Picker(mobileActionLabel("目标分辨率", "Resolution"), selection: Binding(
                     get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" },
                     set: { raw in
                         let parts = raw.split(separator: "x").compactMap { Int($0) }
@@ -413,7 +413,7 @@ struct ControlCenterSheet: View {
                 }
             }
 
-            Picker("帧率上限", selection: Binding(
+            Picker(mobileActionLabel("帧率上限", "Frame rate limit"), selection: Binding(
                 get: { options.fps },
                 set: { next in
                     options.fps = next
@@ -425,7 +425,7 @@ struct ControlCenterSheet: View {
             }
             .pickerStyle(.segmented)
 
-            Toggle("HEVC 10-bit 4:4:4 无损文字", isOn: Binding(
+            Toggle(mobileActionLabel("HEVC 10-bit 4:4:4 无损文字", "HEVC 10-bit 4:4:4, sharp text"), isOn: Binding(
                 get: { options.chroma444 },
                 set: { next in
                     options.chroma444 = next
@@ -438,24 +438,24 @@ struct ControlCenterSheet: View {
                     if isCoreEngine {
                         do {
                             try await RustCoreBridge.coreForceIdr()
-                            statusNotice = "已请求刷新画面"
+                            statusNotice = mobileActionLabel("已请求刷新画面", "Refreshing the picture")
                         } catch {
-                            statusNotice = "刷新关键帧失败: \(error.localizedDescription)"
+                            statusNotice = mobileActionLabel("刷新关键帧失败: \(error.localizedDescription)", "Could not refresh: \(error.localizedDescription)")
                         }
                     } else {
                         RustCoreBridge.requestIdrFrame()
-                        statusNotice = "已请求刷新画面"
+                        statusNotice = mobileActionLabel("已请求刷新画面", "Refreshing the picture")
                     }
                 }
             } label: {
-                Label("刷新画面", systemImage: "arrow.clockwise")
+                Label(mobileActionLabel("刷新画面", "Refresh picture"), systemImage: "arrow.clockwise")
             }
         }
     }
 
     private var displaySecuritySection: some View {
-        Section("显示与安全") {
-            Toggle("防窥", isOn: Binding(
+        Section(mobileActionLabel("显示与安全", "Display and privacy")) {
+            Toggle(mobileActionLabel("防窥", "Privacy screen"), isOn: Binding(
                 get: { options.privacyScreen },
                 set: { val in
                     let prev = options.privacyScreen
@@ -471,17 +471,17 @@ struct ControlCenterSheet: View {
                                     enabled: val
                                 )
                             }
-                            statusNotice = val ? "防窥已开启" : "防窥已关闭"
+                            statusNotice = val ? mobileActionLabel("防窥已开启", "Privacy screen on") : mobileActionLabel("防窥已关闭", "Privacy screen off")
                         } catch {
                             options.privacyScreen = prev
-                            statusNotice = "防窥切换失败: \(error.localizedDescription)"
+                            statusNotice = mobileActionLabel("防窥切换失败: \(error.localizedDescription)", "Could not change the privacy screen: \(error.localizedDescription)")
                         }
                     }
                 }
             ))
 
             if isWindowsHost {
-                Picker("Windows DPI 缩放", selection: Binding(
+                Picker(mobileActionLabel("Windows DPI 缩放", "Windows scaling"), selection: Binding(
                     get: { options.dpiPercent },
                     set: { val in
                         let prev = options.dpiPercent
@@ -497,7 +497,7 @@ struct ControlCenterSheet: View {
                                         fps: UInt32(options.fps),
                                         dpiPercent: Int32(val)
                                     )
-                                    statusNotice = "远端 DPI 已切换至 \(val)%"
+                                    statusNotice = mobileActionLabel("远端 DPI 已切换至 \(val)%", "Windows scaling set to \(val)%")
                                 } else {
                                     let updated = try await RustCoreBridge.setDisplayScale(
                                         baseURL: sidecarBaseURL,
@@ -505,11 +505,11 @@ struct ControlCenterSheet: View {
                                         percent: val
                                     )
                                     options.dpiPercent = updated.percent ?? val
-                                    statusNotice = "远端 DPI 已切换至 \(options.dpiPercent)%"
+                                    statusNotice = mobileActionLabel("远端 DPI 已切换至 \(options.dpiPercent)%", "Windows scaling set to \(options.dpiPercent)%")
                                 }
                             } catch {
                                 options.dpiPercent = prev
-                                statusNotice = "设置远端 DPI 失败: \(error.localizedDescription)"
+                                statusNotice = mobileActionLabel("设置远端 DPI 失败: \(error.localizedDescription)", "Could not change the scaling: \(error.localizedDescription)")
                             }
                         }
                     }
@@ -523,14 +523,14 @@ struct ControlCenterSheet: View {
     }
 
     private var peripheralsAndInteractionSection: some View {
-        Section("键盘和鼠标") {
-            Toggle("Caps Lock 映射为 Esc", isOn: $options.capsLockAsEsc)
+        Section(mobileActionLabel("键盘和鼠标", "Keyboard and mouse")) {
+            Toggle(mobileActionLabel("Caps Lock 映射为 Esc", "Caps Lock as Esc"), isOn: $options.capsLockAsEsc)
 
             if isWindowsHost {
-                Toggle("Windows 主机 Cmd→Ctrl", isOn: $options.swapCmdCtrlOnWindows)
+                Toggle(mobileActionLabel("Windows 主机 Cmd→Ctrl", "Cmd as Ctrl on Windows"), isOn: $options.swapCmdCtrlOnWindows)
             }
 
-            Toggle("显示顶部状态栏", isOn: $options.showTopHUD)
+            Toggle(mobileActionLabel("显示顶部状态栏", "Show top bar"), isOn: $options.showTopHUD)
         }
     }
 
@@ -551,10 +551,10 @@ struct ControlCenterSheet: View {
                                 action: "mute_host",
                                 enabled: val
                             )
-                            statusNotice = val ? "已静音被控主机扬声器" : "已恢复被控主机扬声器"
+                            statusNotice = val ? mobileActionLabel("已静音被控主机扬声器", "Remote speakers muted") : mobileActionLabel("已恢复被控主机扬声器", "Remote speakers on")
                         } catch {
                             options.hostAudioMuted = prev
-                            statusNotice = "主机静音切换失败: \(error.localizedDescription)"
+                            statusNotice = mobileActionLabel("主机静音切换失败: \(error.localizedDescription)", "Could not change the remote sound: \(error.localizedDescription)")
                         }
                     }
                 }
@@ -567,19 +567,19 @@ struct ControlCenterSheet: View {
     }
 
     private var systemPowerSection: some View {
-        Section("系统操作") {
+        Section(mobileActionLabel("系统操作", "System")) {
             if isWindowsHost {
                 Button {
                     triggerUnlock()
                 } label: {
                     HStack {
-                        Label("解锁 Windows", systemImage: "lock.open.fill")
+                        Label(mobileActionLabel("解锁 Windows", "Unlock Windows"), systemImage: "lock.open.fill")
                             .foregroundColor(.orange)
                         Spacer()
                         if isUnlocking {
                             ProgressView().controlSize(.small)
                         } else if KeychainPasswordStore.hasSavedPassword(for: peerEndpointId) {
-                            Text("已存密码")
+                            Text(mobileActionLabel("已存密码", "Password saved"))
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -592,14 +592,14 @@ struct ControlCenterSheet: View {
                         unlockSaveToKeychain = true
                         showUnlockPrompt = true
                     } label: {
-                        Label("重新输入解锁密码", systemImage: "key")
+                        Label(mobileActionLabel("重新输入解锁密码", "Enter the password again"), systemImage: "key")
                     }
                     if KeychainPasswordStore.hasSavedPassword(for: peerEndpointId) {
                         Button(role: .destructive) {
                             KeychainPasswordStore.delete(for: peerEndpointId)
-                            statusNotice = "已清除钥匙串中保存的解锁密码"
+                            statusNotice = mobileActionLabel("已清除钥匙串中保存的解锁密码", "Saved password removed")
                         } label: {
-                            Label("清除已保存密码", systemImage: "trash")
+                            Label(mobileActionLabel("清除已保存密码", "Remove saved password"), systemImage: "trash")
                         }
                     }
                 }
@@ -626,13 +626,13 @@ struct ControlCenterSheet: View {
                                     action: "taskmgr",
                                     enabled: nil
                                 )
-                                statusNotice = "已唤起远端任务管理器"
+                                statusNotice = mobileActionLabel("已唤起远端任务管理器", "Task Manager opened")
                             } catch {
-                                statusNotice = "任务管理器指令失败: \(error.localizedDescription)"
+                                statusNotice = mobileActionLabel("任务管理器指令失败: \(error.localizedDescription)", "Could not open Task Manager: \(error.localizedDescription)")
                             }
                         }
                     } label: {
-                        Label("任务管理器", systemImage: "cpu")
+                        Label(mobileActionLabel("任务管理器", "Task Manager"), systemImage: "cpu")
                             .font(.caption.weight(.medium))
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -651,13 +651,13 @@ struct ControlCenterSheet: View {
                                 action: "lock",
                                 enabled: nil
                             )
-                            statusNotice = "已锁屏"
+                            statusNotice = mobileActionLabel("已锁屏", "Locked")
                         } catch {
-                            statusNotice = "锁屏指令失败: \(error.localizedDescription)"
+                            statusNotice = mobileActionLabel("锁屏指令失败: \(error.localizedDescription)", "Could not lock: \(error.localizedDescription)")
                         }
                     }
                 } label: {
-                    Label("锁屏", systemImage: "lock.fill")
+                    Label(mobileActionLabel("锁屏", "Lock"), systemImage: "lock.fill")
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -666,7 +666,7 @@ struct ControlCenterSheet: View {
                 Button {
                     pendingPowerAction = .sleep
                 } label: {
-                    Label("睡眠", systemImage: "moon.zzz.fill")
+                    Label(mobileActionLabel("睡眠", "Sleep"), systemImage: "moon.zzz.fill")
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -676,7 +676,7 @@ struct ControlCenterSheet: View {
                 Button(role: .destructive) {
                     pendingPowerAction = .reboot
                 } label: {
-                    Label("重启", systemImage: "arrow.clockwise.circle.fill")
+                    Label(mobileActionLabel("重启", "Restart"), systemImage: "arrow.clockwise.circle.fill")
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -692,10 +692,10 @@ struct ControlCenterSheet: View {
     private var unlockPromptSheet: some View {
         NavigationStack {
             Form {
-                Section("输入 Windows 登录密码") {
-                    SecureField("账户密码 / PIN", text: $unlockPasswordInput)
+                Section(mobileActionLabel("输入 Windows 登录密码", "Enter the Windows password")) {
+                    SecureField(mobileActionLabel("账户密码 / PIN", "Password or PIN"), text: $unlockPasswordInput)
                         .textContentType(.password)
-                    Toggle("存入本机钥匙串，下次自动解锁", isOn: $unlockSaveToKeychain)
+                    Toggle(mobileActionLabel("存入本机钥匙串，下次自动解锁", "Save in the keychain and unlock automatically"), isOn: $unlockSaveToKeychain)
                 }
                 Section {
                     Button {
@@ -706,7 +706,7 @@ struct ControlCenterSheet: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Label("立即解锁", systemImage: "lock.open.fill")
+                            Label(mobileActionLabel("立即解锁", "Unlock"), systemImage: "lock.open.fill")
                                 .font(.headline)
                             Spacer()
                         }
@@ -714,11 +714,11 @@ struct ControlCenterSheet: View {
                     .disabled(unlockPasswordInput.isEmpty)
                 }
             }
-            .navigationTitle("解锁 Windows")
+            .navigationTitle(mobileActionLabel("解锁 Windows", "Unlock Windows"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showUnlockPrompt = false }
+                    Button(mobileActionLabel("取消", "Cancel")) { showUnlockPrompt = false }
                 }
             }
         }
@@ -757,12 +757,12 @@ struct ControlCenterSheet: View {
                     fps: UInt32(options.fps),
                     dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
                 )
-                statusNotice = "已切换至「\(mode.title)」"
+                statusNotice = mobileActionLabel("已切换至「\(mode.title)」", "Using \(mode.title)")
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 refreshCoreDisplays()
             } catch {
                 options.displayMode = prev
-                statusNotice = "切换显示模式失败: \(error.localizedDescription)"
+                statusNotice = mobileActionLabel("切换显示模式失败: \(error.localizedDescription)", "Could not change the display mode: \(error.localizedDescription)")
             }
         }
     }
@@ -783,11 +783,11 @@ struct ControlCenterSheet: View {
         Task {
             do {
                 try await RustCoreBridge.coreSetDisplayEnabled(displayId: disp.id, enabled: enabled)
-                statusNotice = "\(disp.name.isEmpty ? disp.id : disp.name) 已\(enabled ? "启用" : "停用")"
+                statusNotice = mobileActionLabel("\(disp.name.isEmpty ? disp.id : disp.name) 已\(enabled ? "启用" : "停用")", "\(disp.name.isEmpty ? disp.id : disp.name) turned \(enabled ? "on" : "off")")
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 refreshCoreDisplays()
             } catch {
-                statusNotice = "开关显示器失败: \(error.localizedDescription)"
+                statusNotice = mobileActionLabel("开关显示器失败: \(error.localizedDescription)", "Could not change the display: \(error.localizedDescription)")
             }
         }
     }
@@ -804,9 +804,9 @@ struct ControlCenterSheet: View {
                         fps: UInt32(options.fps),
                         dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
                     )
-                    statusNotice = "已实时应用 \(options.resolutionWidth)×\(options.resolutionHeight) @ \(options.fps)Hz"
+                    statusNotice = mobileActionLabel("已实时应用 \(options.resolutionWidth)×\(options.resolutionHeight) @ \(options.fps)Hz", "Now \(options.resolutionWidth)×\(options.resolutionHeight) at \(options.fps) Hz")
                 } catch {
-                    statusNotice = "调整分辨率/帧率失败: \(error.localizedDescription)"
+                    statusNotice = mobileActionLabel("调整分辨率/帧率失败: \(error.localizedDescription)", "Could not change the resolution: \(error.localizedDescription)")
                 }
             }
         } else {
@@ -835,7 +835,7 @@ struct ControlCenterSheet: View {
                     if saveToKeychain {
                         KeychainPasswordStore.save(password: password, for: peerEndpointId)
                     }
-                    statusNotice = "已发送解锁请求"
+                    statusNotice = mobileActionLabel("已发送解锁请求", "Unlock request sent")
                     return
                 } catch {
                     // Fall back to authenticated Sidecar unlock
@@ -849,9 +849,9 @@ struct ControlCenterSheet: View {
             if saveToKeychain {
                 KeychainPasswordStore.save(password: password, for: peerEndpointId)
             }
-            statusNotice = res.message ?? "远端桌面已解锁"
+            statusNotice = res.message ?? mobileActionLabel("远端桌面已解锁", "Unlocked")
         } catch {
-            statusNotice = "解锁失败: \(error.localizedDescription)"
+            statusNotice = mobileActionLabel("解锁失败: \(error.localizedDescription)", "Could not unlock: \(error.localizedDescription)")
         }
     }
 
@@ -863,9 +863,9 @@ struct ControlCenterSheet: View {
                 action: action.rawValue,
                 enabled: nil
             )
-            statusNotice = action == .sleep ? "已发送睡眠指令" : "已发送重启指令"
+            statusNotice = action == .sleep ? mobileActionLabel("已发送睡眠指令", "Going to sleep") : mobileActionLabel("已发送重启指令", "Restarting")
         } catch {
-            statusNotice = "电源指令失败: \(error.localizedDescription)"
+            statusNotice = mobileActionLabel("电源指令失败: \(error.localizedDescription)", "Power command failed: \(error.localizedDescription)")
         }
     }
 }

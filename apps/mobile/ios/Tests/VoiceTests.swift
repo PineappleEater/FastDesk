@@ -48,6 +48,38 @@ enum VoiceTests {
         precondition(corrected.settle(now: 3) == nil)
         print("Rolling transcripts, pause, corrections and takeover passed")
 
+        // What the phone really returned for these commands.
+        for (heard, command, amount) in [("往下翻译点", VoiceCommand.down, 0.7), ("往下翻译一点", .down, nil), ("往下翻一点。", .down, 0.7),
+                                         ("帮我往上滚一下", .up, 0.7), ("往下翻一页", .down, 1.6), ("往下翻吧", .down, nil),
+                                         ("平。", .pause, nil), ("听", .pause, nil), ("停一下吧", .pause, nil), ("确认发颂", .confirmSend, nil)]
+            as [(String, VoiceCommand, Double?)] {
+            var rough = VoicePhrases()
+            let got = rough.update(heard, now: 0, moving: false) ?? rough.settle(now: 0, final: true)
+            if heard == "往下翻译一点" { precondition(got == nil, "not close enough") } else {
+                precondition(got == command && rough.amount == amount, heard)
+            }
+        }
+        var music = VoicePhrases()
+        precondition(music.update("把音乐暂停", now: 0, moving: false) == nil && music.settle(now: 3) == nil, "a task, not a stop")
+        var sounds: [String: VoiceCommand] = [:]
+        for (command, words) in VoiceCommand.phrases {
+            for word in words where word.utf8.contains(where: { $0 > 127 }) {
+                precondition(sounds.updateValue(command, forKey: VoiceSound.key(word)) ?? command == command, "sounds like another command: " + word)
+            }
+        }
+        var dictated = VoicePhrases()
+        _ = dictated.update("输如我马上就到。", now: 0)
+        precondition(dictated.settle(now: 3) == .type && dictated.payload == "我马上就到")
+        func hit(_ name: String, _ labels: [String]) -> [String] {
+            VoiceTarget.parse("点击" + name)!.steps[0].matches(labels.map { .init(label: $0, x: 0.5, y: 0.5) }).map(\.label)
+        }
+        precondition(hit("Crome", ["Chrome", "Home"]) == ["Chrome"])
+        precondition(hit("VScote", ["VS Code"]) == ["VS Code"])
+        precondition(hit("社治", ["设置", "社区"]) == ["设置"])
+        precondition(hit("山初", ["删除"]).isEmpty, "a misheard word must not delete")
+        precondition(VoiceTarget.parse("打开微信")!.steps[0].opens && !VoiceTarget.parse("点击微信")!.steps[0].opens)
+        print("Misheard words passed")
+
         func plan(_ words: String) -> VoiceTarget.Plan {
             var utterance = VoicePhrases()
             precondition(utterance.update(words, now: 0) == nil)

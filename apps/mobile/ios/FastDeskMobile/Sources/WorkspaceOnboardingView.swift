@@ -187,7 +187,7 @@ struct WorkspaceOnboardingView: View {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         if devices.accept(trimmed, config: config) { return nil }
         guard let uriKind = FastDeskURIKind.classify(trimmed) else {
-            return "请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。"
+            return mobileActionLabel("请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。", "Scan the code FastDesk shows on your computer, or paste the whole link.")
         }
         do {
             switch uriKind {
@@ -198,12 +198,12 @@ struct WorkspaceOnboardingView: View {
                 if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
                 errorMessage = nil
                 showNetwork = true
-                importMessage = "已导入中继配置。配对需要工作区密钥或桌面配对二维码。"
+                importMessage = mobileActionLabel("已导入中继配置。配对需要工作区密钥或桌面配对二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
                 return nil
             case .join:
                 let parsed = try RustCoreBridge.parseQrURI(trimmed)
                 guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return "连接码缺少工作区密钥，请让桌面端重新生成。"
+                    return mobileActionLabel("连接码缺少工作区密钥，请让桌面端重新生成。", "The link has no workspace key. Create a new one on your computer.")
                 }
                 config.passphrase = parsed.passphrase
                 if !parsed.rendezvous_url.isEmpty {
@@ -223,8 +223,8 @@ struct WorkspaceOnboardingView: View {
             }
         } catch {
             return uriKind == .relay
-                ? "无法导入中继配置，请让桌面端重新生成链接。"
-                : "无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。"
+                ? mobileActionLabel("无法导入中继配置，请让桌面端重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
+                : mobileActionLabel("无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。", "Could not read the pairing data. Scan the code again or paste the whole link.")
         }
     }
 
