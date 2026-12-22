@@ -1184,6 +1184,12 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
     var onSoftKey: (_ vk: Int16, _ extended: Bool) -> Void
     var onHardwareEvents: ([DecodedInputEvent]) -> Void
 
+    final class Coordinator {
+        var lastFocusToken: Int?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> RemoteKeyboardHostView {
         let host = RemoteKeyboardHostView(isMacHost: isMacHost)
         wireCallbacks(host)
@@ -1193,6 +1199,9 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
 
     func updateUIView(_ uiView: RemoteKeyboardHostView, context: Context) {
         wireCallbacks(uiView)
+        let needsFocus = context.coordinator.lastFocusToken != focusTriggerToken
+            || uiView.wantsSystemKeyboard != isSystemKeyboardActive
+            || uiView.allowHardwareFocus != allowHardwareFocus
         uiView.wantsSystemKeyboard = isSystemKeyboardActive
         uiView.allowHardwareFocus = allowHardwareFocus
 
@@ -1207,7 +1216,8 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
         uiView.accessoryBar.updateIsMacHost(isMacHost)
         uiView.accessoryBar.syncStickyStates(stickyModifiers)
 
-        let _ = focusTriggerToken
+        guard needsFocus else { return }
+        context.coordinator.lastFocusToken = focusTriggerToken
         DispatchQueue.main.async {
             uiView.syncResponderState()
         }
@@ -1512,7 +1522,7 @@ struct StreamView: View {
     @State private var heldMouseStickyMask: UInt8 = 0
 
     // Shortcut position and presentation
-    @State private var orbEdgeRight: Bool = true
+    @State private var orbXRatio: CGFloat = 1
     @State private var orbYRatio: CGFloat = 0.62
     @State private var orbDragOffset: CGSize = .zero
     @State private var isDraggingOrb: Bool = false
@@ -1526,7 +1536,7 @@ struct StreamView: View {
     @State private var showClipboard: Bool = false
     @State private var showGestureGuide: Bool = false
     @State private var showDisconnectConfirmation: Bool = false
-    @State private var pendingDisconnectConfirmation: Bool = false
+    @State private var panelPosition = CGPoint(x: 0.5, y: 0.5)
     @State private var toastMessage: String?
 
     @State private var streamStatus: StreamStatusModel?
@@ -1549,7 +1559,7 @@ struct StreamView: View {
 
     private var anyModalSheetPresented: Bool {
         showVoiceOptions || showControlCenter || showTerminal || showFiles || showClipboard ||
-            showGestureGuide || showDisconnectConfirmation || pendingDisconnectConfirmation
+            showGestureGuide || showDisconnectConfirmation
     }
 
     private var streamHasVideo: Bool {
@@ -1755,6 +1765,9 @@ struct StreamView: View {
             ShortcutSurfaces { floatingOrbOverlay }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(!showControlCenter)
+        .accessibilityHidden(showControlCenter)
+        .overlay { controlCenterOverlay }
         .padding(.bottom, dockedKeyboardInset)
         .background {
             DockedKeyboardInsetReader { dockedKeyboardInset = $0 }
@@ -1830,29 +1843,6 @@ struct StreamView: View {
             }
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showControlCenter, onDismiss: {
-            if pendingDisconnectConfirmation {
-                pendingDisconnectConfirmation = false
-                showDisconnectConfirmation = true
-            }
-        }) {
-            ControlCenterSheet(
-                trace: trace,
-                hostName: peer.hostname,
-                hostOS: peer.os,
-                peerEndpointId: peer.endpoint_id,
-                linkBadge: liveLinkBadgeText,
-                isCoreEngine: streamStatus?.isCoreEngine ?? false,
-                sidecarBaseURL: tunnel.sidecarBaseURL,
-                trustToken: config.trustToken,
-                options: $options,
-                onDisconnect: { pendingDisconnectConfirmation = true },
-                onSendShortcut: { name in
-                    sendShortcut(name, label: name.uppercased())
-                },
-                onRequestStreamRestart: retryManually
-            )
-        }
         .sheet(isPresented: $showTerminal) {
             TerminalView(
                 hostName: peer.hostname,
@@ -1888,6 +1878,40 @@ struct StreamView: View {
 
     // MARK: - Edge-Snapping Shortcuts
 
+    private var controlCenterOverlay: some View {
+        ZStack {
+            if showControlCenter {
+                Color.black.opacity(0.16)
+                    .ignoresSafeArea()
+                    .onTapGesture { showControlCenter = false }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                ControlCenterSheet(
+                    trace: trace,
+                    hostName: peer.hostname,
+                    hostOS: peer.os,
+                    peerEndpointId: peer.endpoint_id,
+                    linkBadge: mobileRouteLabel(mode: activeLinkMode),
+                    isCoreEngine: streamStatus?.isCoreEngine ?? false,
+                    sidecarBaseURL: tunnel.sidecarBaseURL,
+                    trustToken: config.trustToken,
+                    options: $options,
+                    onDisconnect: requestDisconnect,
+                    onSendShortcut: { name in
+                        sendShortcut(name, label: name.uppercased())
+                    },
+                    onRequestStreamRestart: retryManually,
+                    dismiss: { showControlCenter = false },
+                    position: $panelPosition
+                )
+                .transition(accessibilityReduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                .zIndex(1)
+            }
+        }
+        .animation(accessibilityReduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.9),
+                   value: showControlCenter)
+    }
+
     private var floatingOrbOverlay: some View {
         GeometryReader { geo in
             let safeTop = min(28, geo.size.height * 0.5)
@@ -1897,7 +1921,8 @@ struct StreamView: View {
             let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
             let maxX = geo.size.width - minX
 
-            let baseX = orbEdgeRight ? maxX : minX
+            let baseX = minX + (maxX - minX) * orbXRatio
+            let orbEdgeRight = orbXRatio >= 0.5
             let baseY = min(max(safeTop + (safeBottom - safeTop) * orbYRatio, safeTop), safeBottom)
             let liveX = min(max(baseX + orbDragOffset.width, minX), maxX)
             let liveY = min(max(baseY + orbDragOffset.height, safeTop), safeBottom)
@@ -1925,7 +1950,7 @@ struct StreamView: View {
                 floatingOrbButton
                     .position(x: liveX, y: liveY)
                     .gesture(
-                        DragGesture(minimumDistance: 4)
+                        DragGesture(coordinateSpace: .global)
                             .onChanged { value in
                                 if !isDraggingOrb {
                                     cancelVoice()
@@ -1942,16 +1967,13 @@ struct StreamView: View {
                             .onEnded { value in
                                 let finalX = baseX + value.translation.width
                                 let finalY = min(max(baseY + value.translation.height, safeTop), safeBottom)
-                                let nextRight = finalX >= geo.size.width * 0.5
+                                let nextX = min(max((finalX - minX) / max(maxX - minX, 1), 0), 1)
                                 let span = max(safeBottom - safeTop, 1)
                                 let nextRatio = min(max((finalY - safeTop) / span, 0), 1)
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78)) {
-                                    orbEdgeRight = nextRight
-                                    orbYRatio = nextRatio
-                                    orbDragOffset = .zero
-                                    isDraggingOrb = false
-                                }
+                                orbXRatio = nextX
+                                orbYRatio = nextRatio
+                                orbDragOffset = .zero
+                                isDraggingOrb = false
                                 scheduleOrbIdleDim()
                             }
                     )
@@ -2643,10 +2665,16 @@ struct StreamView: View {
         var launchFailed = !startLiveStream(automatic: false)
 
         while canContinue() {
-            let status = launchFailed ? nil : RustCoreBridge.streamStatus()
+            let status = launchFailed ? nil : await Task.detached(priority: .utility) {
+                RustCoreBridge.streamStatus()
+            }.value
+            guard canContinue() else { return }
             if let status {
                 trace.observe(status)
-                streamStatus = status
+                let hud = options.showTopHUD && !showControlCenter
+                let route = hud || (isFloatingMenuOpen && !showControlCenter) || (status.frames_received ?? 0) == 0
+                let next = status.presentation(hud: hud, route: route)
+                if streamStatus != next { streamStatus = next }
             }
             let terminal = launchFailed || status?.stage == "error" || status?.stage == "stopped"
             if terminal { trace.failed() }
@@ -2665,7 +2693,7 @@ struct StreamView: View {
                     releaseInputState()
                     inputSession.acceptsInput = true
                 }
-                reconnectAttempt = nil
+                if reconnectAttempt != nil { reconnectAttempt = nil }
             }
             if healthy && isCore {
                 if let since = healthySince {
@@ -2870,12 +2898,18 @@ private struct QuickBarPlacement: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let bar = subviews.first else { return }
         let barProposal = ProposedViewSize(width: width, height: max(0, bounds.height - 8))
-        let height = bar.sizeThatFits(barProposal).height
+        let measured = bar.sizeThatFits(barProposal)
+        let height = measured.height
         let inset = min(height / 2 + 4, bounds.height / 2)
         let y = min(max(edge.y, inset), bounds.height - inset)
+        let idealX = alignTrailing ? edge.x - measured.width : edge.x
+        let x = min(max(idealX, 0), max(0, bounds.width - measured.width))
+        let overlaps = idealX < 0 || idealX + measured.width > bounds.width
+        let preferredY = edge.y > bounds.midY ? edge.y - 30 - height / 2 : edge.y + 30 + height / 2
+        let center = overlaps ? min(max(preferredY, inset), bounds.height - inset) : y
         bar.place(
-            at: CGPoint(x: bounds.minX + edge.x, y: bounds.minY + y),
-            anchor: alignTrailing ? .trailing : .leading,
+            at: CGPoint(x: bounds.minX + x, y: bounds.minY + center),
+            anchor: .leading,
             proposal: barProposal
         )
     }

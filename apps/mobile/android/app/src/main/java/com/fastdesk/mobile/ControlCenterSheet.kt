@@ -1,6 +1,8 @@
 package com.fastdesk.mobile
 
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.animation.Crossfade
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -40,6 +42,7 @@ fun ControlCenterSheet(
     hostOs: String,
     peerEndpointId: String,
     linkBadge: String,
+    panelPosition: MutableState<Offset>,
     isCoreEngine: Boolean,
     sidecarBaseUrl: String,
     trustToken: String,
@@ -108,24 +111,10 @@ fun ControlCenterSheet(
     val isMacHost = hostOs.contains("mac", ignoreCase = true) || hostOs.contains("darwin", ignoreCase = true)
 
     var section by remember { mutableIntStateOf(0) }
-    GlassSheet(onDismiss) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).fillMaxHeight(if (short) 1f else .85f)
-            .navigationBarsPadding().padding(horizontal = 16.dp),
+    ControlPanel(hostName, listOf(hostOs, linkBadge).filter { it.isNotBlank() }.joinToString(" · "),
+        panelPosition, onDismiss) {
+        Column(Modifier.fillMaxWidth().weight(1f),
             verticalArrangement = Arrangement.spacedBy(if (short) 4.dp else 10.dp)) {
-            if (!short) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(hostName, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(listOf(hostOs, linkBadge).filter { it.isNotBlank() }.joinToString(" · "),
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.control_done))
-                    }
-                }
-            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val tabs = listOf(R.string.tab_quality, R.string.tab_display, R.string.tab_controls, R.string.tab_session)
                 Row(Modifier.weight(1f).glass(RoundedCornerShape(10.dp)).padding(3.dp)) {
@@ -141,19 +130,16 @@ fun ControlCenterSheet(
                         }
                     }
                 }
-                if (short) TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.control_done))
-                }
             }
             notice?.let { message ->
                 Text(message, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
                     maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
-            key(section) {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
+            Crossfade(targetState = section, modifier = Modifier.weight(1f), label = "controlTab") { page ->
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    when (section) {
+                    when (page) {
                         0 -> {
                             val across = if (short && !largeText) 2 else 1
                             Column(Modifier.fillMaxWidth()) {

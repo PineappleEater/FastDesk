@@ -11,6 +11,28 @@ final class HardwareSampleVideoDecoder {
     private var _formatDescription: CMVideoFormatDescription?
     private var lastConfigSignature: Int = 0
     private var resetGeneration: UInt64 = 0
+    private var recovering = false
+
+    // Obtain the renderer on the UI thread once. iOS 17+ supports submitting
+    // samples directly on the ordered video callback instead of the UI queue.
+    private let renderSample: ((CMSampleBuffer) -> Bool)?
+
+    init(layer: AVSampleBufferDisplayLayer) {
+        if #available(iOS 17.0, *) {
+            let renderer = layer.sampleBufferRenderer
+            renderSample = { sample in
+                if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+                    renderer.flush()
+                    return false
+                }
+                guard renderer.isReadyForMoreMediaData else { return false }
+                renderer.enqueue(sample)
+                return true
+            }
+        } else {
+            renderSample = nil
+        }
+    }
 
     var formatDescription: CMVideoFormatDescription? {
         stateLock.lock()
@@ -23,6 +45,7 @@ final class HardwareSampleVideoDecoder {
         _formatDescription = nil
         lastConfigSignature = 0
         resetGeneration &+= 1
+        recovering = false
         stateLock.unlock()
     }
 
@@ -91,42 +114,27 @@ final class HardwareSampleVideoDecoder {
 
     /// Wraps an AVCC/HVCC length-prefixed access unit into a zero-delay `CMSampleBuffer`
     /// and enqueues it onto `AVSampleBufferDisplayLayer`.
-    func enqueueAccessUnit(_ avccPayload: Data, to displayLayer: AVSampleBufferDisplayLayer) {
+    func enqueueAccessUnit(_ bytes: UnsafePointer<UInt8>, length: Int, to displayLayer: AVSampleBufferDisplayLayer) {
         stateLock.lock()
         let fmt = _formatDescription
         let expectedGen = resetGeneration
         stateLock.unlock()
-        guard let fmt, !avccPayload.isEmpty else { return }
+        guard let fmt, length > 0 else { return }
 
+        // The callback owns the source until we return. Copy straight into
+        // Core Media's retained buffer, with no intermediate Data allocation.
         var blockBuffer: CMBlockBuffer?
-        let status = avccPayload.withUnsafeBytes { rawBuf -> OSStatus in
-            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
-            var bb: CMBlockBuffer?
-            let st1 = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: nil,
-                blockLength: avccPayload.count,
-                blockAllocator: kCFAllocatorDefault,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: avccPayload.count,
-                flags: 0,
-                blockBufferOut: &bb
-            )
-            guard st1 == kCMBlockBufferNoErr, let bb else { return st1 }
-            let st2 = CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: bb,
-                offsetIntoDestination: 0,
-                dataLength: avccPayload.count
-            )
-            blockBuffer = bb
-            return st2
-        }
-        guard status == kCMBlockBufferNoErr, let blockBuffer else { return }
+        let status = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: length,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+            offsetToData: 0, dataLength: length, flags: 0, blockBufferOut: &blockBuffer
+        )
+        guard status == kCMBlockBufferNoErr, let blockBuffer,
+              CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: blockBuffer,
+                  offsetIntoDestination: 0, dataLength: length) == kCMBlockBufferNoErr else { return }
 
         var sampleBuffer: CMSampleBuffer?
-        var sampleSize = avccPayload.count
+        var sampleSize = length
         var timing = CMSampleTimingInfo(
             duration: CMTime.invalid,
             presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
@@ -154,6 +162,28 @@ final class HardwareSampleVideoDecoder {
             )
         }
 
+        if let renderSample {
+            // Serialize submission with reset. A packet prepared by the old
+            // session must never follow the flush for a new desktop.
+            stateLock.lock()
+            guard resetGeneration == expectedGen else {
+                stateLock.unlock()
+                return
+            }
+            let submitted = renderSample(sampleBuffer)
+            let needsKeyframe = !submitted && !recovering
+            recovering = !submitted
+            stateLock.unlock()
+            // Never call the backend recursively from a frame callback.
+            if needsKeyframe {
+                DispatchQueue.main.async { [weak self] in
+                    if self?.isResetGenerationCurrent(expectedGen) == true {
+                        RustCoreBridge.requestIdrFrame()
+                    }
+                }
+            }
+            return
+        }
         DispatchQueue.main.async { [weak self, weak displayLayer] in
             guard let self, let displayLayer, self.isResetGenerationCurrent(expectedGen) else {
                 return
@@ -179,9 +209,8 @@ final class HardwareSampleVideoDecoder {
         guard length > 0 else { return }
         let isConfig = (flags & UInt8(FD_FRAME_FLAG_CONFIG)) != 0
         let isHEVC = (flags & UInt8(FD_FRAME_FLAG_HEVC)) != 0
-        let payload = Data(bytes: dataPtr, count: length)
-
         if isConfig {
+            let payload = Data(bytes: dataPtr, count: length)
             guard payload.count >= 4 else { return }
             var offset = 0
             let count = Int(Self.readUInt32BE(payload, at: offset))
@@ -200,7 +229,7 @@ final class HardwareSampleVideoDecoder {
                 _ = updateFormatDescription(parameterSets: paramSets, isHEVC: isHEVC)
             }
         } else {
-            enqueueAccessUnit(payload, to: displayLayer)
+            enqueueAccessUnit(dataPtr, length: length, to: displayLayer)
         }
     }
 
@@ -256,7 +285,7 @@ private extension Array where Element == Data {
 final class VideoCanvasUIView: UIView {
     private let videoBounds = CALayer()
     let displayLayer = AVSampleBufferDisplayLayer()
-    let decoder = HardwareSampleVideoDecoder()
+    let decoder: HardwareSampleVideoDecoder
 
     var touchMode: TouchControlMode = .directTouch {
         didSet {
@@ -323,6 +352,7 @@ final class VideoCanvasUIView: UIView {
     private var indirectScrollAccumH: CGFloat = 0
 
     override init(frame: CGRect) {
+        self.decoder = HardwareSampleVideoDecoder(layer: displayLayer)
         self.translator = TouchTranslatorWrapper(
             mode: .directTouch,
             viewSize: CGSize(width: max(frame.width, 1), height: max(frame.height, 1)),

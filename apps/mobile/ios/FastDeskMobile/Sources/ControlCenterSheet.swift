@@ -15,7 +15,11 @@ struct ControlCenterSheet: View {
     let onSendShortcut: (String) -> Void
     let onRequestStreamRestart: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: () -> Void
+    @Binding var position: CGPoint
+    @GestureState private var translation: CGSize = .zero
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dpiAvailable: [UInt32] = [100, 125, 150, 175, 200]
     @State private var coreSnapshot: CoreDisplaysSnapshotModel?
     @State private var statusNotice: String?
@@ -69,8 +73,11 @@ struct ControlCenterSheet: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        NavigationStack {
+        GeometryReader { proxy in
+            let placement = ControlPanelPlacement(in: proxy.size, expanded: expanded || typeSize.isAccessibilitySize)
+            let origin = placement.origin(position, moving: translation)
             VStack(spacing: 8) {
+                header(placement, canExpand: placement.size != ControlPanelPlacement(in: proxy.size, expanded: !expanded).size)
                 Picker(mobileActionLabel("控制中心", "Controls"), selection: $section) {
                     Text(mobileActionLabel("画质", "Quality")).tag(0)
                     Text(mobileActionLabel("显示", "Display")).tag(1)
@@ -84,88 +91,131 @@ struct ControlCenterSheet: View {
                         .padding(.horizontal)
                         .accessibilityAddTraits(.isStaticText)
                 }
-                List {
-                    switch section {
-                    case 0: qualitySection
-                    case 1:
-                        if isCoreEngine {
-                            coreDisplayModeSection
-                            coreMultiMonitorSection
-                        }
-                        displaySecuritySection
-                    case 2:
-                        Section {
-                            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
-                                ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
-                                    Text(mode.title).tag(mode)
-                                }
-                            }
-                        }
-                        peripheralsAndInteractionSection
-                    default:
-                        audioSection
-                        systemPowerSection
-                        Section { ConnectionHistory(trace: trace) }
-                        disconnectSection
-                    }
+                ZStack {
+                    settingsList
+                        .id(section)
+                        .transition(.opacity)
                 }
+                .animation(.easeInOut(duration: 0.16), value: section)
             }
-            .navigationTitle(mobileActionLabel("控制中心", "Control Center"))
-            .onChange(of: section) { _ in statusNotice = nil }
-            .onChange(of: statusNotice) { text in
-                if let text, UIAccessibility.isVoiceOverRunning {
-                    UIAccessibility.post(notification: .announcement, argument: text)
-                }
-            }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text(hostName).font(.headline).lineLimit(1)
-                        if verticalSize != .compact && !typeSize.isAccessibilitySize {
-                            Text([hostOS, linkBadge].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    }.accessibilityElement(children: .combine)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(mobileActionLabel("完成", "Done")) { dismiss() }
-                }
-            }
-            .task {
-                refreshCoreDisplays()
-                if isWindowsHost,
-                   let scale = try? await RustCoreBridge.getDisplayScale(
-                       baseURL: sidecarBaseURL,
-                       trustToken: trustToken
-                   )
-                {
-                    if let pct = scale.percent { options.dpiPercent = pct }
-                    if let avail = scale.available, !avail.isEmpty {
-                        dpiAvailable = avail.filter { $0 >= 100 && $0 <= 250 }
-                    }
-                }
-            }
-            .alert(
-                pendingPowerAction?.title ?? "",
-                isPresented: Binding(
-                    get: { pendingPowerAction != nil },
-                    set: { if !$0 { pendingPowerAction = nil } }
-                ),
-                presenting: pendingPowerAction
-            ) { action in
-                Button("取消", role: .cancel) {}
-                Button(action.buttonTitle, role: .destructive) {
-                    Task { await executePowerAction(action) }
-                }
-            } message: { action in
-                Text(action.message)
-            }
-            .sheet(isPresented: $showUnlockPrompt) {
-                unlockPromptSheet
+            .frame(width: placement.size.width, height: placement.size.height)
+            .background(Color(uiColor: .systemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: .black.opacity(0.22), radius: 16, y: 6)
+            .position(x: origin.x + placement.size.width / 2, y: origin.y + placement.size.height / 2)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape, dismiss)
+        }
+        .onChange(of: section) { _ in statusNotice = nil }
+        .onChange(of: statusNotice) { text in
+            if let text, UIAccessibility.isVoiceOverRunning {
+                UIAccessibility.post(notification: .announcement, argument: text)
             }
         }
-        .presentationDetents([.large])
+        .task {
+            refreshCoreDisplays()
+            if isWindowsHost,
+               let scale = try? await RustCoreBridge.getDisplayScale(
+                   baseURL: sidecarBaseURL,
+                   trustToken: trustToken
+               )
+            {
+                guard !Task.isCancelled else { return }
+                if let pct = scale.percent, options.dpiPercent != pct { options.dpiPercent = pct }
+                if let avail = scale.available, !avail.isEmpty {
+                    dpiAvailable = avail.filter { $0 >= 100 && $0 <= 250 }
+                }
+            }
+        }
+        .alert(
+            pendingPowerAction?.title ?? "",
+            isPresented: Binding(
+                get: { pendingPowerAction != nil },
+                set: { if !$0 { pendingPowerAction = nil } }
+            ),
+            presenting: pendingPowerAction
+        ) { action in
+            Button("取消", role: .cancel) {}
+            Button(action.buttonTitle, role: .destructive) {
+                Task { await executePowerAction(action) }
+            }
+        } message: { action in
+            Text(action.message)
+        }
+        .sheet(isPresented: $showUnlockPrompt) {
+            unlockPromptSheet
+        }
+    }
+
+    private func header(_ placement: ControlPanelPlacement, canExpand: Bool) -> some View {
+        HStack(spacing: 8) {
+            VStack(spacing: 3) {
+                Capsule().fill(.secondary.opacity(0.4)).frame(width: 32, height: 4)
+                Text(hostName).font(.headline).lineLimit(1)
+                if verticalSize != .compact && !typeSize.isAccessibilitySize {
+                    Text([hostOS, linkBadge].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(coordinateSpace: .global)
+                .updating($translation) { value, drag, transaction in
+                    transaction.animation = nil
+                    drag = value.translation
+                }
+                .onEnded { value in position = placement.moved(position, by: value.translation) })
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(mobileActionLabel("拖动标题移动控制中心", "Drag the title to move the controls"))
+            if canExpand && !typeSize.isAccessibilitySize {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
+                } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(expanded ? mobileActionLabel("缩小面板", "Compact panel") : mobileActionLabel("展开面板", "Expand panel"))
+            }
+            Button(action: dismiss) {
+                Image(systemName: "checkmark").font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .remoteSurface(Circle(), interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(mobileActionLabel("完成", "Done"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+    }
+
+    private var settingsList: some View {
+        List {
+            switch section {
+            case 0: qualitySection
+            case 1:
+                if isCoreEngine {
+                    coreDisplayModeSection
+                    coreMultiMonitorSection
+                }
+                displaySecuritySection
+            case 2:
+                Section {
+                    Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
+                        ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                }
+                peripheralsAndInteractionSection
+            default:
+                audioSection
+                systemPowerSection
+                Section { ConnectionHistory(trace: trace) }
+                disconnectSection
+            }
+        }
+        .listStyle(.insetGrouped)
+        .pickerStyle(.menu)
     }
 
     // MARK: - Sections
@@ -653,13 +703,13 @@ struct ControlCenterSheet: View {
         guard isCoreEngine else { return }
         if let snap = RustCoreBridge.coreGetDisplays(), snap.ok {
             coreSnapshot = snap
-            if let modeStr = snap.display_mode, let mode = DisplayModeOption(rawValue: modeStr) {
+            if let modeStr = snap.display_mode, let mode = DisplayModeOption(rawValue: modeStr), options.displayMode != mode {
                 options.displayMode = mode
             }
-            if let priv = snap.privacy_screen {
+            if let priv = snap.privacy_screen, options.privacyScreen != priv {
                 options.privacyScreen = priv
             }
-            if let activeId = snap.active_display_id, !activeId.isEmpty {
+            if let activeId = snap.active_display_id, !activeId.isEmpty, options.targetDisplayId != activeId {
                 options.targetDisplayId = activeId
             }
         }
