@@ -3,7 +3,7 @@ import SwiftUI
 /// The language the user speaks. Somebody who reads English menus may still speak
 /// Chinese, so every preferred language counts, not only the first.
 enum VoiceLanguage {
-    static let key = "voice.language"
+    static let key = "voice.locale"
 
     static var automatic: String {
         Locale.preferredLanguages.contains { $0.hasPrefix("zh") } ? "zh-CN" : "en-US"
