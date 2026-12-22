@@ -30,6 +30,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -297,7 +298,7 @@ class MoonlightInputDispatcher {
 private val nativeStreamSessions =
     NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun StreamScreen(
     config: WorkspaceConfig,
@@ -410,6 +411,14 @@ fun StreamScreen(
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
     }
+    val momentum = remember(inputDispatcher) {
+        ScrollMomentum(context) { v, h ->
+            if (inputDispatcher.enabled) inputDispatcher.sendEvents(listOf(
+                MoonlightInputEventDto(kind = "high_res_scroll", delta_v = v, delta_h = h)
+            ))
+        }
+    }
+    DisposableEffect(momentum) { onDispose { momentum.stop() } }
     val touchHandle = remember {
         NativeCore.touchCreate(
             options.touchMode.code,
@@ -417,7 +426,13 @@ fun StreamScreen(
             1920f,
             options.width,
             options.height,
-            density.density
+            density.density,
+            android.view.ViewConfiguration.getLongPressTimeout(),
+            momentum.metrics.scaledTouchSlop,
+            momentum.metrics.scaledEdgeSlop,
+            android.view.ViewConfiguration.getDoubleTapTimeout(),
+            momentum.metrics.scaledDoubleTapSlop,
+            momentum.wheelPerPixel
         )
     }
 
@@ -487,6 +502,7 @@ fun StreamScreen(
     }
 
     fun setDragLock(held: Boolean) {
+        momentum.stop()
         if (held && !inputDispatcher.enabled) return
         val raw = NativeCore.touchSetDragLockJson(touchHandle, held)
         val events = runCatching {
@@ -497,6 +513,7 @@ fun StreamScreen(
     }
 
     fun releaseTouches() {
+        momentum.stop()
         if (options.dragLock) setDragLock(false)
         resetTouchOverlayState?.invoke()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
@@ -633,6 +650,7 @@ fun StreamScreen(
         reconnectCancelled
     ) {
         suspend fun clearRemoteInput(flushBeforeStop: Boolean = false) {
+            momentum.stop()
             pictureReady = false
             streamGeneration = 0L
             showClipboard = false
@@ -1741,6 +1759,7 @@ fun StreamScreen(
                             return@setOnTouchListener false
                         }
                         val touchAction = event.actionMasked
+                        if (touchAction == MotionEvent.ACTION_DOWN) momentum.beginTouch()
                         if (touchAction == MotionEvent.ACTION_DOWN) {
                             if (latestShowQuickMenu) {
                                 swallowingQuickMenuDismiss = true
@@ -1920,6 +1939,7 @@ fun StreamScreen(
                         val pts = mutableListOf<TouchPointDto>()
                         for (i in 0 until event.pointerCount) {
                             val phase = when {
+                                momentum.brakeOnly(event) -> "Cancelled"
                                 actionMasked == MotionEvent.ACTION_DOWN ||
                                     (actionMasked == MotionEvent.ACTION_POINTER_DOWN && i == actionIndex) -> "Began"
                                 actionMasked == MotionEvent.ACTION_UP ||
@@ -1948,6 +1968,7 @@ fun StreamScreen(
                         val decoded = runCatching {
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
+                        momentum.observe(event, decoded, options.dragLock)
                         val forwarded = mutableListOf<MoonlightInputEventDto>()
                         for (ev in decoded) {
                             if (ev.kind == "viewport_changed") {
@@ -1980,15 +2001,7 @@ fun StreamScreen(
                             .glass(RoundedCornerShape(12.dp), overVideo = true))
                         Box(Modifier.width(48.dp).fillMaxHeight()
                             .glass(CircleShape, overVideo = true)
-                            .pointerInput(touchHandle) {
-                                detectDragGestures { change, offset ->
-                                    change.consume()
-                                    val delta = (offset.y * 2.4f).roundToInt().coerceIn(-32767, 32767)
-                                    if (delta != 0) inputDispatcher.sendEvents(listOf(
-                                        MoonlightInputEventDto(kind = "high_res_scroll", delta_v = delta.toShort())
-                                    ))
-                                }
-                            }, contentAlignment = Alignment.Center) {
+                            .pointerInteropFilter { event -> momentum.strip(event, options.dragLock) }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll),
                                 tint = Color.White)
                         }

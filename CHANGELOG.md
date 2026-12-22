@@ -6,7 +6,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
-- On phones and tablets, swipe to move the pointer in Direct Touch and pause before sliding to drag. In full-screen trackpad mode, switch fingers during a drag or briefly lift at the edge and continue. Two-finger scroll now responds to swipe speed.
+- On phones and tablets, swipe to move the pointer in Direct Touch and pause before sliding to drag. In full-screen trackpad mode, switch fingers during a drag or briefly lift at the edge and continue. Two-finger scrolling and the scroll strip coast on release using system motion settings. Touch again to stop.
 - Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
 
 ## [0.3.19] - 2026-12-22

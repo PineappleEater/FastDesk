@@ -75,6 +75,8 @@ struct TrackpadControls: View {
     let mode: TouchControlMode
     let holding: Bool
     let toggleHold: () -> Void
+    let stopScroll: () -> Void
+    let coast: (CGFloat) -> Void
     let scroll: (Int16) -> Void
     @GestureState private var scrolling = false
     @State private var previous: CGFloat = 0
@@ -104,12 +106,17 @@ struct TrackpadControls: View {
                             .frame(maxHeight: .infinity)
                             .contentShape(Capsule())
                             .remoteSurface(Capsule(), interactive: true)
-                            .gesture(DragGesture(minimumDistance: 2)
+                            .gesture(DragGesture(minimumDistance: 0)
                                 .updating($scrolling) { _, active, _ in active = true }
                                 .onChanged { value in
+                                    stopScroll()
                                     let delta = value.translation.height - previous
                                     previous = value.translation.height
-                                    scroll(Int16(clamping: Int((delta * 2.4).rounded())))
+                                    scroll(Int16(clamping: Int((delta * ScrollMomentum.wheelPerPoint).rounded())))
+                                }
+                                .onEnded { value in
+                                    // SwiftUI predicts the remaining distance from the system gesture.
+                                    if !holding { coast(value.predictedEndTranslation.height - value.translation.height) }
                                 })
                             .onChange(of: scrolling) { if !$0 { previous = 0 } }
                             .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))

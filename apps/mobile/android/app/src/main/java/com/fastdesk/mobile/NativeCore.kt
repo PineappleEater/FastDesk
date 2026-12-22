@@ -124,7 +124,13 @@ object NativeCore {
         viewH: Float,
         streamW: Int,
         streamH: Int,
-        pixelsPerPoint: Float
+        pixelsPerPoint: Float,
+        holdMs: Int,
+        slopPx: Int,
+        edgePx: Int,
+        doubleTapMs: Int,
+        doubleTapSlopPx: Int,
+        wheelPerPixel: Float
     ): Long
 
     external fun touchDestroy(handle: Long)

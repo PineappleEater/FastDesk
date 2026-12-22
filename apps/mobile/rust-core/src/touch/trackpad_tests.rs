@@ -131,6 +131,7 @@ fn contact(id: u32, x: f32, y: f32, phase: super::TouchPhase) -> TouchPoint {
 
 fn drag_to_edge() -> TouchInputTranslator {
     let mut pad = TouchInputTranslator::new(FullTrackpad, 390., 844., 2560, 1600);
+    pad.set_gesture_metrics(180, 10., 20., 300, 48., 2.4);
     for (ms, phase) in [(0, Began), (40, Ended), (130, Began)] {
         assert!(pad
             .process_touches(&[contact(1, 180., 400., phase)], ms)
@@ -316,7 +317,7 @@ fn pending_edge_hold_releases_exactly_once_on_timeout_switch_or_cancel() {
 }
 
 #[test]
-fn wheel_acceleration_is_density_and_refresh_rate_independent() {
+fn wheel_displacement_is_density_and_refresh_rate_independent() {
     fn scroll(scale: f32, count: u64, duration: u64) -> i32 {
         let mut pad =
             TouchInputTranslator::new(FullTrackpad, 390. * scale, 844. * scale, 2560, 1600);
@@ -327,7 +328,7 @@ fn wheel_acceleration_is_density_and_refresh_rate_independent() {
             let pt = |id, x: f32| {
                 contact(
                     id,
-                    (x + 3. * i as f32 / count as f32) * scale,
+                    (x) * scale,
                     (125. + 120. * i as f32 / count as f32) * scale,
                     phase,
                 )
@@ -347,7 +348,8 @@ fn wheel_acceleration_is_density_and_refresh_rate_independent() {
     }
     let slow = scroll(1., 60, 1200);
     let fast = scroll(1., 12, 200);
-    assert!(slow > 288 && fast > slow);
+    assert_eq!(slow, 288);
+    assert_eq!(fast, slow);
     assert!((fast - scroll(3., 24, 200)).abs() < 12);
     println!("120 pt wheel units: 1.2s={slow}, 0.2s={fast}");
 }

@@ -1,11 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const DIRECT_HOLD_MS: u64 = 240;
-const PAD_HOLD_MS: u64 = 160;
-const EDGE_GRACE_MS: u64 = 380;
-const EDGE_POINTS: f32 = 24.0;
-
 mod motion;
 use motion::PointerMotion;
 
@@ -194,7 +189,13 @@ pub struct TouchInputTranslator {
     direct_dragging: bool,
     // A held button can outlive its contact only at the edge of a full pad.
     edge_deadline: Option<u64>,
-    last_scroll_ms: Option<u64>,
+    // UIKit / ViewConfiguration defaults supplied by the native client.
+    hold_ms: u64,
+    touch_slop: f32,
+    edge_slop: f32,
+    double_tap_ms: u64,
+    double_tap_slop: f32,
+    system_second_tap: Option<bool>,
     accum_scroll_v: f32,
     accum_scroll_h: f32,
 }
@@ -223,7 +224,12 @@ impl TouchInputTranslator {
             double_tap_drag_holding: false,
             direct_dragging: false,
             edge_deadline: None,
-            last_scroll_ms: None,
+            hold_ms: 500,
+            touch_slop: 10.0,
+            edge_slop: 20.0,
+            double_tap_ms: 300,
+            double_tap_slop: 48.0,
+            system_second_tap: None,
             accum_scroll_v: 0.0,
             accum_scroll_h: 0.0,
         }
@@ -313,7 +319,7 @@ impl TouchInputTranslator {
         self.double_tap_drag_holding = false;
         self.direct_dragging = false;
         self.edge_deadline = None;
-        self.last_scroll_ms = None;
+        self.system_second_tap = None;
         self.accum_scroll_v = 0.0;
         self.accum_scroll_h = 0.0;
     }
@@ -371,6 +377,27 @@ impl TouchInputTranslator {
         }
     }
 
+    pub fn set_gesture_metrics(
+        &mut self,
+        hold_ms: u64,
+        touch_slop: f32,
+        edge_slop: f32,
+        double_tap_ms: u64,
+        double_tap_slop: f32,
+        wheel_per_point: f32,
+    ) {
+        self.hold_ms = hold_ms;
+        self.touch_slop = touch_slop;
+        self.edge_slop = edge_slop.max(touch_slop);
+        self.double_tap_ms = double_tap_ms;
+        self.double_tap_slop = double_tap_slop;
+        self.scroll_sensitivity = wheel_per_point;
+    }
+
+    pub fn set_system_second_tap(&mut self, second: bool) {
+        self.system_second_tap = Some(second);
+    }
+
     pub fn needs_release_tick(&self) -> bool {
         self.edge_deadline.is_some()
     }
@@ -399,7 +426,7 @@ impl TouchInputTranslator {
             // A stationary second touch becomes a held button. A lone resting
             // finger must never open a context menu while reading.
             if self.double_tap_drag_holding && !self.direct_dragging
-                && now_ms.saturating_sub(finger.down_ms) >= PAD_HOLD_MS
+                && now_ms.saturating_sub(finger.down_ms) >= self.hold_ms
             {
                 self.direct_dragging = true;
                 out.push(MoonlightInputEvent::MouseButton {
@@ -412,7 +439,7 @@ impl TouchInputTranslator {
         if finger.moved_beyond_tap || finger.long_press_fired || self.double_tap_drag_holding {
             return out;
         }
-        if now_ms.saturating_sub(finger.down_ms) >= 480 {
+        if now_ms.saturating_sub(finger.down_ms) >= self.hold_ms {
             if let Some(f) = self.fingers.get_mut(&id) {
                 f.long_press_fired = true;
             }
@@ -449,13 +476,15 @@ impl TouchInputTranslator {
                         self.two_finger_moved = false;
                         self.last_two_finger_dist = None;
                         self.last_two_finger_mid = None;
+                        let native_second = self.system_second_tap.take();
+                        let follows_tap = self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
+                            native_second.unwrap_or_else(|| {
+                                now_ms.saturating_sub(up) <= self.double_tap_ms
+                                    && (pt.x - x).hypot(pt.y - y) <= self.double_tap_slop * units
+                            })
+                        });
                         self.double_tap_drag_holding = self.mode != TouchMode::DirectTouch
-                            && !self.direct_dragging
-                            && !self.drag_lock_active
-                            && self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
-                                now_ms.saturating_sub(up) <= 280
-                                    && (pt.x - x).hypot(pt.y - y) <= 32.0 * units
-                            });
+                            && !self.direct_dragging && !self.drag_lock_active && follows_tap;
                     }
                     self.fingers.insert(
                         pt.id,
@@ -474,7 +503,6 @@ impl TouchInputTranslator {
                         self.max_fingers_in_gesture.max(self.fingers.len());
                     if self.fingers.len() == 2 {
                         self.last_tap_up_ms = None;
-                        self.last_scroll_ms = Some(now_ms);
                         self.accum_scroll_v = 0.0;
                         self.accum_scroll_h = 0.0;
                         if self.mode == TouchMode::FullTrackpad && self.direct_dragging {
@@ -516,10 +544,10 @@ impl TouchInputTranslator {
                         };
                         f.last_x = pt.x;
                         f.last_y = pt.y;
-                        let slop = if self.mode == TouchMode::DirectTouch {
-                            10.0 * units
-                        } else if self.double_tap_drag_holding && !self.direct_dragging {
-                            10.0 * units
+                        let slop = if self.mode == TouchMode::DirectTouch
+                            || (self.double_tap_drag_holding && !self.direct_dragging)
+                        {
+                            self.touch_slop * units
                         } else {
                             1.5 * units
                         };
@@ -528,12 +556,12 @@ impl TouchInputTranslator {
                             let held = now_ms.saturating_sub(f.down_ms);
                             // Classify once. A swipe that started immediately may slow down
                             // or pause over an icon; it must never turn into a drag later.
-                            if self.mode == TouchMode::DirectTouch && held >= DIRECT_HOLD_MS
+                            if self.mode == TouchMode::DirectTouch && held >= self.hold_ms
                                 && !f.long_press_fired && self.max_fingers_in_gesture == 1
                             {
                                 drag_origin = Some((f.start_x, f.start_y));
                             }
-                            if self.mode == TouchMode::FullTrackpad && held < PAD_HOLD_MS {
+                            if self.mode == TouchMode::FullTrackpad && held < self.hold_ms {
                                 self.double_tap_drag_holding = false;
                             }
                             f.moved_beyond_tap = true;
@@ -567,12 +595,12 @@ impl TouchInputTranslator {
                         if pt.phase == TouchPhase::Ended && self.fingers.is_empty() {
                             if self.max_fingers_in_gesture == 1 {
                                 if self.direct_dragging {
-                                    let margin = EDGE_POINTS * units;
+                                    let margin = self.edge_slop * units;
                                     if self.mode == TouchMode::FullTrackpad && f.moved_beyond_tap
                                         && (pt.x <= margin || pt.x >= self.view_w - margin
                                             || pt.y <= margin || pt.y >= self.view_h - margin)
                                     {
-                                        self.edge_deadline = Some(now_ms.saturating_add(EDGE_GRACE_MS));
+                                        self.edge_deadline = Some(now_ms.saturating_add(self.double_tap_ms));
                                         self.double_tap_drag_holding = false;
                                         self.max_fingers_in_gesture = 0;
                                         continue;
@@ -597,10 +625,10 @@ impl TouchInputTranslator {
                                 } else if !self.drag_lock_active
                                     && !f.moved_beyond_tap
                                     && !f.long_press_fired
-                                    && (pt.x - f.start_x).hypot(pt.y - f.start_y) <= 10.0 * units
-                                    && (now_ms.saturating_sub(f.down_ms) <= 260
+                                    && (pt.x - f.start_x).hypot(pt.y - f.start_y) <= self.touch_slop * units
+                                    && (now_ms.saturating_sub(f.down_ms) <= self.double_tap_ms
                                         || (self.mode == TouchMode::DirectTouch
-                                            && now_ms.saturating_sub(f.down_ms) >= 480))
+                                            && now_ms.saturating_sub(f.down_ms) >= self.hold_ms))
                                 {
                                     let second = self.double_tap_drag_holding;
                                     self.double_tap_drag_holding = false;
@@ -615,7 +643,7 @@ impl TouchInputTranslator {
                                     }
                                     if self.mode != TouchMode::FullTrackpad || second {
                                         let button = if self.mode == TouchMode::DirectTouch
-                                            && now_ms.saturating_sub(f.down_ms) >= 480
+                                            && now_ms.saturating_sub(f.down_ms) >= self.hold_ms
                                         {
                                             BUTTON_RIGHT
                                         } else {
@@ -634,7 +662,7 @@ impl TouchInputTranslator {
                             } else if self.max_fingers_in_gesture == 2
                                 && !self.drag_lock_active
                                 && !self.two_finger_moved
-                                && now_ms.saturating_sub(f.down_ms) <= 320
+                                && now_ms.saturating_sub(f.down_ms) <= self.double_tap_ms
                             {
                                 if self.mode == TouchMode::DirectTouch {
                                     let (sx, sy) = self.view_to_stream_coords(pt.x, pt.y);
@@ -779,18 +807,10 @@ impl TouchInputTranslator {
                     if self.mode == TouchMode::DirectTouch && self.zoom > 1.01 {
                         out.push(self.apply_pinch_pan(1.0, pan_dx, pan_dy));
                     } else {
-                        // Wheel units per logical point. Keep slow corrections predictable,
-                        // accelerate deliberate swipes and reject cross-axis thumb wobble.
-                        let dt = now_ms.saturating_sub(self.last_scroll_ms.unwrap_or(now_ms)).max(4);
-                        let (dx, dy) = (pan_dx / units, pan_dy / units);
-                        let speed = dx.hypot(dy) * 1000.0 / dt as f32;
-                        let gain = self.scroll_sensitivity * (1.5 + 1.75 * (speed / 850.0).min(1.0));
-                        if dy.abs() * 4.0 >= dx.abs() {
-                            self.accum_scroll_v += dy * gain;
-                        }
-                        if dx.abs() * 4.0 >= dy.abs() {
-                            self.accum_scroll_h += dx * gain;
-                        }
+                        // Finger travel is linear. The native scroll engine owns
+                        // velocity and inertia, so never accelerate the same stroke twice.
+                        self.accum_scroll_v += pan_dy / units * self.scroll_sensitivity;
+                        self.accum_scroll_h += pan_dx / units * self.scroll_sensitivity;
                         let sv = self.accum_scroll_v.trunc() as i16;
                         let sh = self.accum_scroll_h.trunc() as i16;
                         if sv != 0 || sh != 0 {
@@ -804,7 +824,6 @@ impl TouchInputTranslator {
                     }
                 }
             }
-            self.last_scroll_ms = Some(now_ms);
             self.last_two_finger_dist = Some(dist);
             self.last_two_finger_mid = Some(mid);
         }
@@ -885,10 +904,10 @@ mod gesture_tests {
                 begin_second(&mut tr);
                 assert!(tr.process_touches(&[point(1, 43., 30., Moved)], 150).is_empty());
                 if stationary {
-                    assert_eq!(tr.tick_long_press(360), [left(BUTTON_ACTION_PRESS)]);
-                    assert!(tr.tick_long_press(560).is_empty());
+                    assert_eq!(tr.tick_long_press(660), [left(BUTTON_ACTION_PRESS)]);
+                    assert!(tr.tick_long_press(680).is_empty());
                 }
-                let events = tr.process_touches(&[point(1, 60., 30., Moved)], 600);
+                let events = tr.process_touches(&[point(1, 60., 30., Moved)], 720);
                 if !stationary {
                     assert_eq!(events[0], left(BUTTON_ACTION_PRESS));
                     // Replay the entire 20-point displacement at precision speed.
@@ -896,7 +915,7 @@ mod gesture_tests {
                 } else {
                     assert_eq!(events.len(), 1);
                 }
-                assert_eq!(tr.process_touches(&[point(1, 60., 30., phase)], 700),
+                assert_eq!(tr.process_touches(&[point(1, 60., 30., phase)], 780),
                            [left(BUTTON_ACTION_RELEASE)]);
                 assert!(tr.set_mode_releasing(TouchMode::DirectTouch).is_empty());
             }

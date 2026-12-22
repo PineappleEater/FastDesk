@@ -556,6 +556,12 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
     stream_w: jint,
     stream_h: jint,
     pixels_per_point: jfloat,
+    hold_ms: jint,
+    slop_px: jint,
+    edge_px: jint,
+    double_tap_ms: jint,
+    double_tap_slop_px: jint,
+    wheel_per_pixel: jfloat,
 ) -> jlong {
     let m = TouchMode::from_code(mode);
     let mut t = TouchInputTranslator::new(
@@ -565,7 +571,16 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCreate(
         stream_w.max(1) as u16,
         stream_h.max(1) as u16,
     );
-    t.trackpad_units_per_point = pixels_per_point;
+    let density = pixels_per_point.clamp(0.5, 8.0);
+    t.trackpad_units_per_point = density;
+    t.set_gesture_metrics(
+        hold_ms as u64,
+        slop_px as f32 / density,
+        edge_px as f32 / density,
+        double_tap_ms as u64,
+        double_tap_slop_px as f32 / density,
+        wheel_per_pixel * density,
+    );
     Box::into_raw(Box::new(t)) as jlong
 }
 

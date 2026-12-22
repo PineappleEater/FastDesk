@@ -291,6 +291,12 @@ final class VideoCanvasUIView: UIView {
     private weak var indirectScrollRecognizer: UIPanGestureRecognizer?
     private var nextTouchId: UInt32 = 1
     private var longPressTimer: Timer?
+    private let touchDefaults = UILongPressGestureRecognizer()
+    private let momentum = ScrollMomentum()
+    private var touchScrolled = false
+    private var blockCoast = false
+    private var stoppingTouch: ObjectIdentifier?
+    private var explicitHold = false
     private var currentZoom: CGFloat = 1.0
     private var focus = VoiceFocus()
     private var focusTimer: Timer?
@@ -349,6 +355,20 @@ final class VideoCanvasUIView: UIView {
         indirectScrollRecognizer = scrollPan
         addGestureRecognizer(scrollPan)
 
+        // Observe system velocity without stealing touches from the shared
+        // translator, which decides between pinch, scroll and finger handoff.
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(finishScroll(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        twoFingerPan.cancelsTouchesInView = false
+        twoFingerPan.delaysTouchesBegan = false
+        twoFingerPan.delaysTouchesEnded = false
+        addGestureRecognizer(twoFingerPan)
+        momentum.emit = { [weak self] v, h in
+            self?.onInputEvents?([.highResScroll(deltaV: v, deltaH: h)])
+        }
+
         // 3-finger quick tap anywhere on canvas toggles the native system keyboard
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
@@ -393,6 +413,7 @@ final class VideoCanvasUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
+            momentum.stop()
             if translator.needsReleaseTick { releaseInput() }
             dismissSwallowedTouches.removeAll()
             ignoredTouches.removeAll()
@@ -501,7 +522,27 @@ final class VideoCanvasUIView: UIView {
         onInputEvents?([.mouseMoveAbs(x: sx, y: sy, refW: refW, refH: refH)])
     }
 
+    func stopScrolling() {
+        momentum.stop()
+        touchScrolled = false
+        blockCoast = true
+    }
+
+    func coastStrip(_ distance: CGFloat) {
+        guard !explicitHold else { return }
+        momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance),
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+    }
+
+    @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .ended, touchScrolled, !blockCoast, !explicitHold else { return }
+        touchScrolled = false
+        momentum.start(WheelProjection(velocity: pan.velocity(in: self),
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+    }
+
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
+        momentum.stop()
         pruneSwallowedTouches()
         // The menu closes on the first callback, but the same pan can keep producing deltas.
         if recognizer.state == .began {
@@ -538,7 +579,7 @@ final class VideoCanvasUIView: UIView {
         recognizer.setTranslation(.zero, in: self)
         guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
 
-        let sensitivity: CGFloat = 2.6
+        let sensitivity = ScrollMomentum.wheelPerPoint
         indirectScrollAccumV += delta.y * sensitivity
         indirectScrollAccumH += delta.x * sensitivity
         let sv = Int(indirectScrollAccumV.rounded(.towardZero))
@@ -601,6 +642,9 @@ final class VideoCanvasUIView: UIView {
     }
 
     func releaseInput() {
+        stopScrolling()
+        stoppingTouch = nil
+        explicitHold = false
         heldButtons.removeAll()
         endFocus()
         pruneSwallowedTouches()
@@ -640,6 +684,8 @@ final class VideoCanvasUIView: UIView {
     }
 
     func setDragLock(_ enabled: Bool) {
+        stopScrolling()
+        explicitHold = enabled
         let evs = translator.setDragLock(enabled)
         dispatchEvents(evs)
     }
@@ -826,7 +872,27 @@ final class VideoCanvasUIView: UIView {
                 activeTouchRefs.removeValue(forKey: key)
             }
         }
+        if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let first = touches.first {
+            if touchIds.count == 1 {
+                blockCoast = false
+                touchScrolled = false
+                translator.configureGesture(hold: touchDefaults.minimumPressDuration,
+                    slop: touchDefaults.allowableMovement,
+                    edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
+                              safeAreaInsets.right, safeAreaInsets.bottom),
+                    wheel: ScrollMomentum.wheelPerPoint, secondTap: first.tapCount > 0 && first.tapCount.isMultiple(of: 2))
+            } else if touchIds.count > 2 {
+                blockCoast = true
+            }
+        }
         let events = translator.process(points: pts, nowMs: nowMs)
+        for event in events {
+            switch event {
+            case .highResScroll: touchScrolled = true
+            case .viewportChanged: blockCoast = true
+            default: break
+            }
+        }
         if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
@@ -880,6 +946,14 @@ final class VideoCanvasUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stoppingTouch = nil
+        if momentum.active {
+            momentum.stop()
+            if touches.count == 1, let touch = touches.first, touch.type == .direct {
+                stoppingTouch = ObjectIdentifier(touch)
+            }
+        }
+        if !touchIds.isEmpty { stoppingTouch = nil }
         pruneSwallowedTouches(event: event)
         for t in touches {
             ignoredTouches.removeValue(forKey: ObjectIdentifier(t))
@@ -931,10 +1005,15 @@ final class VideoCanvasUIView: UIView {
             active = touches
         }
         guard !active.isEmpty else { return }
-        routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_ENDED), event: event)
+        // A touch that only brakes the coast must not click a remote control.
+        let brake = active.contains { ObjectIdentifier($0) == stoppingTouch }
+        if brake { stoppingTouch = nil }
+        routeTouches(active, phase: UInt8(brake ? FD_TOUCH_PHASE_CANCELLED : FD_TOUCH_PHASE_ENDED), event: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        stoppingTouch = nil
+        stopScrolling()
         let active: Set<UITouch>
         if !dismissSwallowedTouches.isEmpty || !ignoredTouches.isEmpty {
             active = touches.filter { touch in

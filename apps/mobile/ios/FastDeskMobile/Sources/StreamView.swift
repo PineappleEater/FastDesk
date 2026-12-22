@@ -1738,6 +1738,10 @@ struct StreamView: View {
                 TrackpadControls(mode: options.touchMode, holding: options.dragLock) {
                     cancelVoice()
                     options.dragLock.toggle()
+                } stopScroll: {
+                    inputSession.canvas?.stopScrolling()
+                } coast: { distance in
+                    inputSession.canvas?.coastStrip(distance)
                 } scroll: { delta in
                     handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
                 }
@@ -2106,7 +2110,7 @@ struct StreamView: View {
                                            "Slide to move, tap to click, or swipe the right edge to scroll."))
                 }
                 Section(TouchControlMode.fullTrackpad.title) {
-                    Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下稍停再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
+                    Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下按住再拖动。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
                                            "Slide to move. Tap twice to click. Hold the second tap to drag. At an edge, lift and quickly resume, or put another finger down before lifting."))
                 }
                 Section(mobileActionLabel("跨页拖选", "Long selections")) {
@@ -2114,7 +2118,7 @@ struct StreamView: View {
                                            "Point to the start and tap Hold left. Lift and continue dragging or scroll with two fingers. Tap Release to finish."))
                 }
                 Section(TouchControlMode.directTouch.title) {
-                    Text(mobileActionLabel("轻点单击，滑动只移动指针。按住片刻再滑动即可拖拽，长按后松手右击。", "Tap to click. Slide to move the pointer. Pause before sliding to drag. A long press and release right-clicks."))
+                    Text(mobileActionLabel("轻点单击，滑动只移动指针。长按再滑动即可拖拽，长按后松手右击。", "Tap to click. Slide to move the pointer. Pause before sliding to drag. A long press and release right-clicks."))
                 }
                 Section(mobileActionLabel("通用手势", "All layouts")) {
                     Text(mobileActionLabel("双指轻点右击，双指滑动滚动，三指轻点切换键盘。",
