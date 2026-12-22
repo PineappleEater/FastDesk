@@ -501,6 +501,7 @@ fn pick<'a>(
 
 /// Set by the console when its attempt to open the desktop has ended.
 static ATTEMPT_ENDED: AtomicBool = AtomicBool::new(false);
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 pub(super) fn attempt_ended() {
     ATTEMPT_ENDED.store(true, Ordering::Release);
@@ -508,14 +509,14 @@ pub(super) fn attempt_ended() {
 
 async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'static str> {
     let state = app.state::<AppState>();
-    // Right after launch the device list is still empty.
-    let started = Instant::now();
+    // Right after launch the device list is still filling up.
+    let launched = STARTED.get_or_init(Instant::now);
     let (name, device) = loop {
         let known: Vec<_> = devices(&state)
             .into_iter()
             .map(|d| (label(&state, &d), d))
             .collect();
-        let loading = started.elapsed() < Duration::from_secs(12) && !access::list().is_empty();
+        let loading = launched.elapsed() < Duration::from_secs(20) && !access::list().is_empty();
         match pick(&known, wanted) {
             Ok(hit) if hit.1.online || !loading => break hit.clone(),
             Err(reason) if !loading => return Err(reason),
@@ -697,6 +698,7 @@ async fn client(app: AppHandle, socket: tokio::net::UnixStream) -> io::Result<()
 
 /// Listens for as long as FastDesk runs. Every request checks the saved access again.
 pub(super) async fn listen(app: AppHandle) {
+    STARTED.get_or_init(Instant::now);
     let (_guard, listener) = loop {
         let bound = endpoint().and_then(bind).and_then(|(guard, listener)| {
             Ok((guard, tokio::net::UnixListener::from_std(listener)?))
