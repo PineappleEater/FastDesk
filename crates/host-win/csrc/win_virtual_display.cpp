@@ -776,6 +776,8 @@ struct VddManager {
     int vdd_w = 0;
     int vdd_h = 0;
     int vdd_fps = 0;
+    // Set after a real display switch, until the capture that follows has taken it.
+    bool switched = false;
     FdVddAddOut vdd_out = {};
     std::wstring vdd_gdi_name;
 
@@ -862,6 +864,7 @@ struct VddManager {
 
     void restore_physical_locked() {
         linger_deadline = 0;
+        switched = false;
         FdVddAddOut removed_out = vdd_out;
         bool had_vdd = vdd_active;
         remove_vdd_locked();
@@ -1450,6 +1453,14 @@ void fd_host_win_vdd_release(int keep_ms) {
     fd_host_win_vdd_teardown();
 }
 
+// Returns 1 once after a display switch: the desktop may still be black.
+int fd_host_win_vdd_take_switched(void) {
+    std::lock_guard<std::mutex> lk(g_vdd.mtx);
+    const bool s = g_vdd.switched;
+    g_vdd.switched = false;
+    return s ? 1 : 0;
+}
+
 // Restore the physical displays now if the virtual display is only being kept for a reconnect.
 // Leaves a live session's display alone.
 void fd_host_win_vdd_end_keep(void) {
@@ -1539,6 +1550,7 @@ int fd_host_win_vdd_apply_mode(
 
     std::wstring gdi_name;
     bool final_ok = false;
+    bool switched = false;
     for (int vdd_try = 0; vdd_try < 2; ++vdd_try) {
         bool need_create = !g_vdd.vdd_active
             || g_vdd.vdd_w != width
@@ -1622,6 +1634,8 @@ int fd_host_win_vdd_apply_mode(
         }
 
         gdi_name.clear();
+        // A reused SuperScreen is already the only active display, so nothing goes black.
+        switched = need_create || mode != 1 || count_active_display_paths() != 1;
         bool topo_ok = (mode == 1)
             ? apply_super_screen_topology(g_vdd.vdd_out, width, height, fps, !need_create, gdi_name)
             : apply_extended_topology(g_vdd.vdd_out, width, height, fps, gdi_name);
@@ -1652,6 +1666,7 @@ int fd_host_win_vdd_apply_mode(
 
     g_vdd.vdd_gdi_name = gdi_name;
     g_vdd.active_mode = mode;
+    g_vdd.switched = switched;
 
     // Apply requested DPI or auto-recommended crisp DPI for this resolution
     int target_dpi = (dpi_percent >= 100 && dpi_percent <= 500)

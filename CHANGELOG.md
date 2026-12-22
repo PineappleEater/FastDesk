@@ -23,6 +23,7 @@ All notable changes to FastDesk are documented in this file.
 - On phones and tablets, swipe to move the pointer in Direct Touch and pause before sliding to drag. In full-screen trackpad mode, switch fingers during a drag or briefly lift at the edge and continue. Two-finger scrolling and the scroll strip coast on release using system motion settings. Touch again to stop.
 - Desktop, Android, iPhone and iPad now show a fading connection timeline with measured route, handshake and video events. Review the last attempt from the desktop preview or the Session tab on mobile. Fast connections open immediately.
 - After you disconnect, a Windows host keeps its virtual display for 10 seconds. Reconnecting within that time skips the display switch, and the picture returns in under a second instead of about four. The monitors come back after 10 seconds, or at once when you disconnect and lock, when a guest session ends or when you turn hosting off.
+- On the first connection to a Windows virtual display, the connection steps stay visible until the remote desktop shows something. The stream window no longer opens on a black screen. After about three seconds it opens anyway.
 
 ### Fixed
 
