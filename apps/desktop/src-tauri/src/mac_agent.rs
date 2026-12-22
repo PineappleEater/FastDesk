@@ -3,6 +3,7 @@
 pub(crate) mod access;
 mod input;
 pub(crate) mod mcp;
+pub(crate) mod remote;
 
 use super::*;
 use fastdesk_core_proto::control::CoreInputEvent;
@@ -344,7 +345,6 @@ impl Session {
         let acted = !matches!(req, Request::Screenshot {});
         let mut receipt = "";
         let events = match req {
-            Request::Release {} | Request::Devices {} | Request::Connect(_) => return Err(INVALID),
             Request::Screenshot {} => {
                 *frame = None;
                 None
@@ -375,6 +375,7 @@ impl Session {
                 .map_err(|_| UNCERTAIN)?;
                 None
             }
+            _ => return Err(INVALID),
         };
         if let Some(events) = events {
             if !self.valid() {
@@ -435,6 +436,8 @@ fn text(message: impl Into<String>) -> Value {
 }
 
 const NOT_ALLOWED: &str = "The user has not allowed AI on this computer. Ask them to turn it on once in FastDesk under Settings > AI.";
+
+const PAUSED: &str = "The user paused AI on this computer. Stop and wait for them. Do not retry in a loop.";
 
 /// Computers the user allowed, as FastDesk currently sees them.
 fn devices(state: &AppState) -> Vec<PeerDevice> {
@@ -517,22 +520,26 @@ async fn first_picture(app: &AppHandle, core: &Arc<ActiveCoreSession>) -> bool {
     session.capture().await.is_some()
 }
 
-async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'static str> {
-    let state = app.state::<AppState>();
+async fn find(state: &AppState, wanted: Option<&str>) -> Result<(String, PeerDevice), &'static str> {
     // Right after launch the device list is still filling up.
     let launched = STARTED.get_or_init(Instant::now);
-    let (name, device) = loop {
-        let known: Vec<_> = devices(&state)
+    loop {
+        let known: Vec<_> = devices(state)
             .into_iter()
-            .map(|d| (label(&state, &d), d))
+            .map(|d| (label(state, &d), d))
             .collect();
         let loading = launched.elapsed() < Duration::from_secs(20) && !access::list().is_empty();
         match pick(&known, wanted) {
-            Ok(hit) if hit.1.online || !loading => break hit.clone(),
+            Ok(hit) if hit.1.online || !loading => return Ok(hit.clone()),
             Err(reason) if !loading => return Err(reason),
             _ => tokio::time::sleep(Duration::from_millis(400)).await,
         }
-    };
+    }
+}
+
+async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'static str> {
+    let state = app.state::<AppState>();
+    let (name, device) = find(&state, wanted).await?;
     let id = device.endpoint_id.clone().unwrap_or_default();
     let same = |core: &Arc<ActiveCoreSession>| core.host_ep_id.eq_ignore_ascii_case(&id);
     let ready = |core: &Arc<ActiveCoreSession>| same(core) && mac_voice::allowed(&state, core);
@@ -610,7 +617,7 @@ async fn act(app: &AppHandle, req: Request) -> Result<Value, &'static str> {
     }
     let turn = &core.agent;
     if turn.paused() {
-        return Err("The user paused AI on this desktop. Stop and wait for them. Do not retry in a loop.");
+        return Err(PAUSED);
     }
     turn.touch();
     let _ = app.emit_to("orb", "fastdesk-agent-state", ());
@@ -673,6 +680,10 @@ async fn answer(app: &AppHandle, req: Request) -> Value {
             Err(reason) => fail(reason),
         },
         Request::Release {} => release(app).await,
+        req @ (Request::RunCommand(_)
+        | Request::CheckCommand(_)
+        | Request::SendFile(_)
+        | Request::GetFile(_)) => remote::answer(app, req).await,
         req => act(app, req).await.unwrap_or_else(fail),
     }
 }
@@ -738,7 +749,7 @@ pub(super) struct Status {
     activity: Activity,
 }
 
-pub(super) fn control(state: &AppState, op: &str) -> Result<Status, String> {
+pub(super) fn control(app: &AppHandle, state: &AppState, op: &str) -> Result<Status, String> {
     let core = current(state).ok_or("No Core session")?;
     let own = access::allowed(&core.host_ep_id)
         || state.peer_catalog.lock().is_ok_and(|all| {
@@ -757,8 +768,12 @@ pub(super) fn control(state: &AppState, op: &str) -> Result<Status, String> {
         "forbid" => {
             access::set(&core.host_ep_id, false)?;
             core.agent.interrupt();
+            remote::halt(app, &core.host_ep_id);
         }
-        "pause" => core.agent.pause(true),
+        "pause" => {
+            core.agent.pause(true);
+            remote::halt(app, &core.host_ep_id);
+        }
         "resume" => core.agent.pause(false),
         _ => return Err("Unknown agent operation".into()),
     }

@@ -811,6 +811,63 @@ pub async fn set_display_scale(ip: &str, sidecar_port: u16, percent: u32) -> Res
     Ok(val)
 }
 
+#[cfg(target_os = "macos")]
+pub enum Exec {
+    Start(Value),
+    Wait(u64),
+    Stop,
+}
+
+#[cfg(target_os = "macos")]
+pub enum ExecError {
+    Refused(String),
+    /// No answer, so the command may or may not be running.
+    Lost,
+}
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Refused(reason) => reason,
+            Self::Lost => "The computer did not answer.",
+        })
+    }
+}
+
+/// Starts a command on the host, waits for it or stops it. The caller chooses the id.
+#[cfg(target_os = "macos")]
+pub async fn exec(ip: &str, port: u16, id: &str, step: Exec) -> Result<Value, ExecError> {
+    let client = build_http(65).map_err(ExecError::Refused)?;
+    let one = sidecar_url(ip, port, &format!("/v1/exec/{id}"));
+    let starting = matches!(step, Exec::Start(_));
+    let request = match step {
+        Exec::Start(body) => client.post(sidecar_url(ip, port, "/v1/exec")).json(&body),
+        Exec::Wait(secs) => client.get(one).query(&[("wait_secs", secs)]),
+        Exec::Stop => client.delete(one),
+    };
+    let response = request
+        .bearer_auth(load_trust_token_or_placeholder())
+        .send()
+        .await
+        .map_err(|_| ExecError::Lost)?;
+    let status = response.status();
+    let body = response.json::<Value>().await;
+    if status.is_success() {
+        return body.map_err(|_| ExecError::Lost);
+    }
+    // Hosts before 0.3.21 have no such route.
+    if starting && matches!(status.as_u16(), 404 | 405) {
+        return Err(ExecError::Refused(
+            "FastDesk on that computer is too old to run commands. Ask the user to update it there. The desktop tools still work.".into(),
+        ));
+    }
+    let reason = body.ok().and_then(|b| b["error"].as_str().map(String::from));
+    Err(ExecError::Refused(
+        reason.unwrap_or_else(|| format!("The computer refused the request ({status}).")),
+    ))
+}
+
 pub async fn list_remote_files(
     ip: &str,
     sidecar_port: u16,
@@ -845,6 +902,7 @@ pub async fn upload_remote_file(
     remote_dir: &str,
     filename: &str,
     bytes: Vec<u8>,
+    overwrite: bool,
 ) -> Result<Value, String> {
     let token = load_trust_token_or_placeholder();
     let client = build_http(120)?;
@@ -853,6 +911,7 @@ pub async fn upload_remote_file(
         .post(&url)
         .bearer_auth(&token)
         .query(&[("dir", remote_dir), ("name", filename)])
+        .query(&[("overwrite", overwrite)])
         .body(bytes)
         .send()
         .await

@@ -9,6 +9,7 @@ All notable changes to FastDesk are documented in this file.
 - A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.
 - Allow AI once per computer. Turn it on under Settings → AI on Mac, and Codex, Claude Code or another AI app can use that computer until you turn it off. Access no longer ends after a disconnect, a display switch or three idle minutes.
 - AI apps can list the allowed computers and open one by themselves. They start FastDesk in the background if it is closed, and close the desktop they opened when the task is done.
+- AI apps can run commands on an allowed computer and copy single files in both directions, without opening its desktop. The host needs this version too. Pausing AI or turning it off also stops the commands it started.
 - Using the remote desktop no longer ends AI access. AI stops while you click or type, then looks at the screen again and continues. The toolbar button pauses and resumes it.
 - Explanations moved into small question marks next to the label. They fade in when you hover over them, in smaller text.
 

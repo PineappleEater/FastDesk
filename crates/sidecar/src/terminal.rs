@@ -177,7 +177,7 @@ fn resolve_shell(requested: Option<&str>) -> Result<(String, String, Vec<String>
     }
 }
 
-fn resolve_terminal_cwd(requested: Option<&str>, default_home: &Path) -> Result<PathBuf, String> {
+pub fn resolve_terminal_cwd(requested: Option<&str>, default_home: &Path) -> Result<PathBuf, String> {
     let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(default_home.to_path_buf());
     };

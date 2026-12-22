@@ -54,6 +54,7 @@ The windowless background `fastdesk-sidecar` daemon exposes a local HTTP/1.1 Axu
 | `/v1/display-scale` | `GET` / `POST` | Reads and applies Windows per-monitor DPI scaling (`100%–200%`) |
 | `/v1/clipboard` | `GET` / `POST` | Bidirectional text and PNG image clipboard sync with SHA-256 deduplication |
 | `/v1/files/list` · `/upload` · `/download` | `GET` / `POST` | Remote directory browsing and file transfer |
+| `/v1/exec` · `/v1/exec/{id}` | `POST` / `GET` / `DELETE` | Runs one command as the signed-in user, waits for it or stops it |
 | `/v1/system-action` | `POST` | Remote lock, host audio mute, task manager, desktop toggle |
 
 ## 5. Workspace Crate Map

@@ -2718,6 +2718,7 @@ async fn remove_known_peer(
 
 #[tauri::command]
 async fn remove_device(
+    app: AppHandle,
     state: State<'_, AppState>,
     device_id: String,
     name: String,
@@ -2764,7 +2765,12 @@ async fn remove_device(
             .retain(|id| !id.eq_ignore_ascii_case(ep));
         cfg.peer_aliases.remove(&ep.to_ascii_lowercase());
         #[cfg(target_os = "macos")]
-        mac_agent::access::set(ep, false)?;
+        {
+            mac_agent::access::set(ep, false)?;
+            mac_agent::remote::halt(&app, ep);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &app;
     }
     if !clean_id.is_empty() {
         cfg.peer_aliases.remove(&clean_id.to_ascii_lowercase());
@@ -10947,7 +10953,7 @@ fn control_local_agent(
         return Err("Agent requires the remote toolbar".into());
     }
     #[cfg(target_os = "macos")]
-    return mac_agent::control(&state, &operation).map(|status| json!(status));
+    return mac_agent::control(window.app_handle(), &state, &operation).map(|status| json!(status));
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (state, operation);
@@ -10969,6 +10975,9 @@ fn agent_access(
     {
         if let (Some(endpoint), Some(allow)) = (endpoint, allow) {
             mac_agent::access::set(&endpoint, allow)?;
+            if !allow {
+                mac_agent::remote::halt(window.app_handle(), &endpoint);
+            }
         }
         Ok(mac_agent::access::list())
     }
@@ -11488,7 +11497,7 @@ async fn upload_local_file(
         .map_err(|e| format!("读取本地文件失败: {e}"))?;
     let (eff_ip, eff_sport) =
         resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
-    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &fname, bytes).await
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &fname, bytes, true).await
 }
 
 #[tauri::command]
@@ -11502,7 +11511,7 @@ async fn upload_file_bytes(
 ) -> Result<Value, String> {
     let (eff_ip, eff_sport) =
         resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
-    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &filename, bytes).await
+    sidecar_client::upload_remote_file(&eff_ip, eff_sport, &remote_dir, &filename, bytes, true).await
 }
 
 #[tauri::command]
@@ -11512,6 +11521,15 @@ async fn download_remote_file(
     sidecar_port: u16,
     remote_path: String,
 ) -> Result<String, String> {
+    let dest = download_destination(&remote_path);
+    let (eff_ip, eff_sport) =
+        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
+    sidecar_client::download_remote_file(&eff_ip, eff_sport, &remote_path, &dest).await?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// A new file in Downloads named after the remote one. Never an existing file.
+fn download_destination(remote_path: &str) -> PathBuf {
     let raw_name = remote_path
         .rsplit(['/', '\\'])
         .find(|s| !s.is_empty())
@@ -11578,10 +11596,7 @@ async fn download_remote_file(
             .unwrap_or(0);
         dest = downloads.join(format!("{stem}_{ts}{ext}"));
     }
-    let (eff_ip, eff_sport) =
-        resolve_sidecar_endpoint(&state, &ip, &ip, sidecar_port, 37989).await?;
-    sidecar_client::download_remote_file(&eff_ip, eff_sport, &remote_path, &dest).await?;
-    Ok(dest.to_string_lossy().to_string())
+    dest
 }
 
 #[tauri::command]

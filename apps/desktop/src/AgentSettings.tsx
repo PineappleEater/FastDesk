@@ -43,8 +43,8 @@ export function AgentSettings({ tr, devices, nameOf, onToast }: Props) {
       <div className="fd-tip-title">
         <span className="fd-settings-group-title">{tr("允许 AI 使用的电脑", "Computers AI may use")}</span>
         <HelpTip label={tr("AI 授权说明", "AI access help")}>{tr(
-          "开启一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。你一动远端的键鼠，AI 就会让开。",
-          "Stays on until you turn it off. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider. AI steps aside when you use the remote desktop."
+          "开启一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠、运行命令、传文件，这些内容可能发给 AI 服务商。你一动远端的键鼠，AI 就会让开。",
+          "Stays on until you turn it off. AI apps on this Mac can connect to it, see its screen, use its mouse and keyboard, run commands and copy files at any time. What it sees may go to the AI provider. AI steps aside when you use the remote desktop."
         )}</HelpTip>
       </div>
       <div className="fd-settings-card">

@@ -11,6 +11,7 @@ use axum::{
 };
 
 mod self_update;
+mod exec;
 mod terminal;
 use base64::Engine;
 use fastdesk_clipboard::{
@@ -212,6 +213,7 @@ struct SharedState {
     preview_cache: tokio::sync::Mutex<Option<(Instant, u32, PreviewResp)>>,
     transfer_sem: tokio::sync::Semaphore,
     terminals: terminal::TerminalManager,
+    commands: exec::Jobs,
     self_update: Arc<self_update::SelfUpdateManager>,
     #[cfg(target_os = "macos")]
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
@@ -3291,6 +3293,8 @@ async fn list_files(
 struct UploadQuery {
     dir: Option<String>,
     name: String,
+    /// Replaces a file of the same name unless this is `false`.
+    overwrite: Option<bool>,
 }
 
 async fn upload_file(
@@ -3335,6 +3339,9 @@ async fn upload_file(
     let dest = tokio::task::spawn_blocking(move || -> Result<(String, usize), String> {
         let dir = validate_confined_dir(&raw_dir)?;
         let target = dir.join(&safe_name);
+        if q.overwrite == Some(false) && fs::symlink_metadata(&target).is_ok() {
+            return Err(format!("{} already exists", target.display()));
+        }
         if is_sensitive_path(&target) {
             return Err("refused upload to protected file".into());
         }
@@ -3557,6 +3564,62 @@ struct TerminalOutputQuery {
     token: Option<String>,
 }
 
+type Reply = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn command_reply(found: Option<exec::Report>) -> Reply {
+    found.map(|report| Json(json!(report))).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "unknown command id" })),
+        )
+    })
+}
+
+fn task_failed(e: tokio::task::JoinError) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": e.to_string() })),
+    )
+}
+
+async fn run_command(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    Json(req): Json<exec::Start>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    tokio::task::spawn_blocking(move || st.commands.run(req, &default_home_dir()))
+        .await
+        .map_err(task_failed)?
+        .map(|report| Json(json!(report)))
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))))
+}
+
+async fn wait_command(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(req): Query<exec::Wait>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    tokio::task::spawn_blocking(move || st.commands.wait(&id, &req))
+        .await
+        .map_err(task_failed)
+        .and_then(command_reply)
+}
+
+async fn stop_command(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Reply {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    tokio::task::spawn_blocking(move || st.commands.stop(&id))
+        .await
+        .map_err(task_failed)
+        .and_then(command_reply)
+}
+
 async fn list_terminal_sessions(
     State(st): State<Arc<SharedState>>,
     headers: HeaderMap,
@@ -3769,6 +3832,8 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/system/self-update/status", get(get_system_self_update_status))
         .route("/v1/input/text", post(input_text))
         .route("/v1/wol", post(send_wol))
+        .route("/v1/exec", post(run_command))
+        .route("/v1/exec/{id}", get(wait_command).delete(stop_command))
         .route(
             "/v1/terminal/sessions",
             get(list_terminal_sessions).post(create_terminal_session),
@@ -3990,6 +4055,7 @@ async fn async_main() {
         clip_lock: tokio::sync::Mutex::new(()),
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
+        commands: exec::Jobs::default(),
         terminals: terminal::TerminalManager::new(),
         self_update: Arc::new(self_update::SelfUpdateManager::new()),
         #[cfg(target_os = "macos")]
@@ -4495,6 +4561,7 @@ mod tests {
             clip_lock: tokio::sync::Mutex::new(()),
             preview_cache: tokio::sync::Mutex::new(None),
             transfer_sem: tokio::sync::Semaphore::new(2),
+            commands: exec::Jobs::default(),
             terminals: terminal::TerminalManager::new(),
             self_update: Arc::new(self_update::SelfUpdateManager::new()),
             #[cfg(target_os = "macos")]
@@ -4844,6 +4911,28 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        // 10. /v1/exec needs the token and returns output and exit code
+        let start = json!({ "id": "0123456789abcdef", "command": "echo FASTDESK_EXEC_OK", "wait_secs": 40 });
+        let exec = client.post(format!("{base}/v1/exec")).json(&start);
+        let refused = exec.try_clone().unwrap().send().await.unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let done: Value = exec
+            .header("X-FastDesk-Token", token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(done["exit_code"], 0, "{done}");
+        assert_eq!(done["output"].as_str().unwrap().trim(), "FASTDESK_EXEC_OK");
+        for (id, status) in [("0123456789abcdef", 200), ("00", 404)] {
+            let url = format!("{base}/v1/exec/{id}");
+            let auth = |r: reqwest::RequestBuilder| r.header("X-FastDesk-Token", token).send();
+            assert_eq!(auth(client.get(&url)).await.unwrap().status(), status);
+            assert_eq!(auth(client.delete(&url)).await.unwrap().status(), status);
+        }
 
         server_task.abort();
     }
