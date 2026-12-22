@@ -661,6 +661,16 @@ enum RustCoreBridge {
         }.value
     }
 
+    static func switchDisplay(generation: UInt64, id: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = id.withCString { consumeString(fastdesk_mobile_core_switch_display(generation, $0)) }
+            let result = try decodeJSON(raw, as: GenericOkResp.self)
+            guard result.ok else {
+                throw RustBridgeError.message(result.error ?? "Display switch was not confirmed")
+            }
+        }.value
+    }
+
     static func coreSetDisplayEnabled(displayId: String, enabled: Bool) async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = displayId.withCString { cId in

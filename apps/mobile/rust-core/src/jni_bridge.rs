@@ -951,6 +951,20 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplay(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSwitchDisplay(
+    mut env: JNIEnv,
+    _cls: JClass,
+    session_gen: jlong,
+    display_id: JString,
+) -> jstring {
+    let id = get_str(&mut env, &display_id);
+    match shared_runtime().block_on(crate::core_client::core_switch_display(session_gen as u64, &id)) {
+        Ok(()) => json_ok(&mut env, json!({ "ok": true })),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetDisplayEnabled(
     mut env: JNIEnv,
     _cls: JClass,

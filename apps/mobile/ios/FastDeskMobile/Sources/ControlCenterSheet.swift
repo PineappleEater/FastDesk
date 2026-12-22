@@ -8,6 +8,9 @@ struct ControlCenterSheet: View {
     let peerEndpointId: String
     let linkBadge: String
     let isCoreEngine: Bool
+    let openDisplays: Bool
+    let switchDisplay: (RemoteDisplayInfo) async -> Bool
+    @State private var switching = false
     let sidecarBaseURL: String
     let trustToken: String
     @Binding var options: StreamSessionOptions
@@ -113,6 +116,7 @@ struct ControlCenterSheet: View {
             }
         }
         .task {
+            if openDisplays { section = 1 }
             refreshCoreDisplays()
             if isWindowsHost,
                let scale = try? await RustCoreBridge.getDisplayScale(
@@ -276,8 +280,7 @@ struct ControlCenterSheet: View {
     }
 
     private func displayRow(for disp: RemoteDisplayInfo, totalCount: Int) -> some View {
-        let isActive = (coreSnapshot?.active_display_id == disp.id)
-            || (options.targetDisplayId == disp.id)
+        let isActive = (coreSnapshot?.active_display_id ?? options.targetDisplayId) == disp.id
         return HStack(spacing: 10) {
             Button {
                 switchToDisplay(disp)
@@ -321,6 +324,7 @@ struct ControlCenterSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(switching || !disp.isEnabled || isActive)
 
             if totalCount > 1 && !disp.is_primary {
                 Toggle("", isOn: Binding(
@@ -740,23 +744,14 @@ struct ControlCenterSheet: View {
     }
 
     private func switchToDisplay(_ disp: RemoteDisplayInfo) {
-        options.targetDisplayId = disp.id
+        guard !switching else { return }
+        switching = true
+        statusNotice = mobileActionLabel("正在切换屏幕…", "Switching displays…")
         Task {
-            do {
-                try await RustCoreBridge.coreSetDisplay(
-                    displayMode: options.displayMode.rawValue,
-                    targetDisplayId: disp.id,
-                    width: UInt32(options.resolutionWidth),
-                    height: UInt32(options.resolutionHeight),
-                    fps: UInt32(options.fps),
-                    dpiPercent: isWindowsHost ? Int32(options.dpiPercent) : 0
-                )
-                statusNotice = "已切换显示器：\(disp.name.isEmpty ? disp.id : disp.name)"
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                refreshCoreDisplays()
-            } catch {
-                statusNotice = "切换显示器失败: \(error.localizedDescription)"
-            }
+            let confirmed = await switchDisplay(disp)
+            switching = false
+            refreshCoreDisplays()
+            statusNotice = confirmed ? nil : mobileActionLabel("远端未确认换屏，请刷新后重试", "Display not confirmed. Refresh and try again.")
         }
     }
 

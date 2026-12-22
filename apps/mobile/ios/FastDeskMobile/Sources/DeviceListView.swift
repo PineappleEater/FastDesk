@@ -14,6 +14,7 @@ struct DeviceListView: View {
     let onEditWorkspace: () -> Void
     let onMergeKnownPeers: ([PeerDevice]) -> Void
     let onConnectPeer: (PeerDevice, TunnelConnectionInfo, ConnectionTrace) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceConnectionMotion
     @State private var pendingConnection: ConnectionTrace?
 
     private struct WorkspaceScope: Equatable {
@@ -283,9 +284,14 @@ struct DeviceListView: View {
             }
         }
         .overlay {
-            if let pendingConnection {
-                ConnectionTimeline(trace: pendingConnection)
+            ZStack {
+                if let pendingConnection {
+                    ConnectionTimeline(trace: pendingConnection)
+                        .transition(.opacity)
+                }
             }
+            .animation(reduceConnectionMotion ? nil : .easeInOut(duration: 0.22),
+                       value: pendingConnection != nil)
         }
     }
 

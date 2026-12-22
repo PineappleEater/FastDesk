@@ -75,7 +75,7 @@
     <string name="mobile_pad_hold">Hold left</string>
     <string name="mobile_pad_release">Release</string>
     <string name="mobile_pad_scroll">Scroll</string>
-    <string name="mobile_pad_help">In direct touch, tap to click and slide to move. Pause before sliding to drag. A long press and release right-clicks. Tap the pad to click and scroll with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right. Pinch the video to zoom, then slide two fingers to pan.\n\nOn the full pad, slide anywhere to move. Tap twice to click or hold the second tap to drag. At an edge, lift and quickly resume, or put another finger down before lifting. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
+    <string name="mobile_pad_help">In direct touch, tap to click and slide to move. Pause before sliding to drag. A long press and release right-clicks. Tap the pad to click and scroll with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right. Pinch the video to zoom, then slide two fingers to pan.\n\nOn the full pad, slide anywhere to move. Tap twice to click or slide on the second tap to drag or select. At an edge, lift and quickly resume, or put another finger down before lifting. Tap Hold left for long selections, reposition your finger, then tap Release.\n\nTap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard.</string>
     <string name="video_start">Connecting…</string>
     <string name="video_wait_picture">Waiting for the first picture…</string>
     <string name="video_fallback">Trying H.264 at 720p…</string>
@@ -133,4 +133,10 @@
     <string name="mobile_landscape">Rotate</string>
     <string name="mobile_portrait">Portrait</string>
     <string name="mobile_rotation_unavailable">Exit split screen to rotate</string>
+    <string name="mobile_screen">Displays</string>
+    <string name="mobile_display_settings">Display settings</string>
+    <string name="mobile_screen_empty">No displays reported</string>
+    <string name="mobile_screen_unsupported">Display switching unavailable</string>
+    <string name="mobile_switching_display">Switching displays…</string>
+    <string name="mobile_switch_failed">Display not confirmed. Try again.</string>
 </resources>

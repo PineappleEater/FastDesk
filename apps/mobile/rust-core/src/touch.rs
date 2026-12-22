@@ -364,8 +364,10 @@ impl TouchInputTranslator {
         let (_, _, fit_w, fit_h) = self.fit_rect();
         let scaled_w = fit_w * self.zoom;
         let scaled_h = fit_h * self.zoom;
-        let max_pan_x = ((scaled_w - self.view_w.min(scaled_w)) * 0.5).max(0.0);
-        let max_pan_y = ((scaled_h - self.view_h.min(scaled_h)) * 0.5).max(0.0);
+        // Even a letterboxed edge can be brought to the viewport centre.
+        // The centre stays over the desktop, so it can never be lost offscreen.
+        let max_pan_x = scaled_w * 0.5;
+        let max_pan_y = scaled_h * 0.5;
         self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
         self.pan_y = self.pan_y.clamp(-max_pan_y, max_pan_y);
     }
@@ -593,7 +595,10 @@ impl TouchInputTranslator {
                             {
                                 drag_origin = Some((f.start_x, f.start_y));
                             }
-                            if self.mode != TouchMode::DirectTouch && held < self.hold_ms {
+                            // The separate pad already clicks on tap, so a quick following
+                            // swipe moves the cursor. Full pad reserves that first tap:
+                            // crossing native touch slop on the second stroke starts selection.
+                            if self.mode == TouchMode::TrackpadRelative && held < self.hold_ms {
                                 self.double_tap_drag_holding = false;
                             }
                             f.moved_beyond_tap = true;
@@ -1026,16 +1031,18 @@ mod gesture_tests {
     }
 
     #[test]
-    fn resized_zoomed_viewport_preserves_center_and_visible_edges() {
+    fn resized_zoomed_viewport_preserves_reachable_pan_and_visible_edges() {
         let mut tr = TouchInputTranslator::new(TouchMode::DirectTouch, 2377., 1060., 1920, 1080);
         tr.apply_pinch_pan(1.5, 150., 0.);
         tr.set_viewport(1426., 307., 1920, 1080);
-        // The narrower scaled image has no horizontal pan remaining.
-        assert_eq!(tr.view_to_stream_coords(713., 153.5), (960, 540));
+        // Preserve the 150-point offset even when the keyboard letterboxes the desktop.
+        assert_eq!(tr.pan_x, 150.);
+        let center = 713. + tr.pan_x;
+        assert_eq!(tr.view_to_stream_coords(center, 153.5), (960, 540));
         let edge = 307. * 1.5 * 1920. / 1080. / 2.;
-        assert_eq!(tr.view_to_stream_coords(713. - edge, 0.), (0, 180));
-        assert_eq!(tr.view_to_stream_coords(713. + edge, 307.), (1920, 900));
+        assert_eq!(tr.view_to_stream_coords(center - edge, 0.), (0, 180));
+        assert_eq!(tr.view_to_stream_coords(center + edge, 307.), (1920, 900));
         tr.set_viewport(1200., 2377., 1920, 1080);
-        assert_eq!(tr.view_to_stream_coords(600., 1188.5), (960, 540));
+        assert_eq!(tr.view_to_stream_coords(750., 1188.5), (960, 540));
     }
 }
