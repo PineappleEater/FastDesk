@@ -81,6 +81,8 @@ FastDesk/
 - Attach before/after Light and Dark screenshots for UI changes.
 - Keep user-facing text concise and accurate in both English and Chinese where applicable.
 
+Release notes (`docs/release-notes/`) and the changelog are in English. Keep `README.md` and `README.zh-CN.md` in step, and add both languages when you change website text.
+
 ## License
 
 By contributing to FastDesk, you agree that your contributions will be licensed under the **GNU General Public License v3.0** (`LICENSE`).

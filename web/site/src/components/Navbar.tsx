@@ -136,19 +136,19 @@ export function Navbar({
         <div className="nav-actions">
           <button
             type="button"
-            className="lang-toggle-btn mono"
+            className="lang-toggle-btn"
             onClick={onToggleLang}
             title={lang === "zh" ? nav.toggleToEnTitle : nav.toggleToZhTitle}
             aria-label={lang === "zh" ? "Switch to English" : "切换为中文"}
           >
-            {lang === "zh" ? "EN" : "中"}
+            {lang === "zh" ? "English" : "中文"}
           </button>
           <button
             type="button"
             className="icon-square-btn"
             onClick={onToggleTheme}
             title={theme === "light" ? nav.themeToDark : nav.themeToLight}
-            aria-label="切换主题"
+            aria-label={theme === "light" ? nav.themeToDark : nav.themeToLight}
           >
             {theme === "light" ? <Moon size={14} /> : <Sun size={14} />}
           </button>
@@ -162,7 +162,7 @@ export function Navbar({
           >
             <Github size={14} />
           </a>
-          <a className="nav-cta-btn" href={downloadHref}>
+          <a className="nav-cta-btn" href={downloadHref} aria-label={primaryDownloadLabel(detectedOs, lang)}>
             <Download size={13} />
             <span>{primaryDownloadLabel(detectedOs, lang)}</span>
           </a>

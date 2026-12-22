@@ -2,6 +2,7 @@ export type Lang = "zh" | "en";
 
 export interface SiteCopy {
   pageTitle: string;
+  pageDescription: string;
   nav: {
     demo: string;
     mobile: string;
@@ -443,6 +444,7 @@ export interface SiteCopy {
 export const COPY: Record<Lang, SiteCopy> = {
   zh: {
     pageTitle: "FastDesk · 120Hz 真彩点对点直连远程桌面",
+    pageDescription: "开源跨平台远程桌面，支持 Windows、macOS、iPhone、iPad 和 Android。120 Hz、10-bit 4:4:4 画质，端到端加密直连，无需账号。",
     nav: {
       demo: "桌面演示",
       mobile: "手机与平板",
@@ -899,8 +901,8 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
           {
             num: "02",
-            title: "扫码或复制 125-bit 口令配对",
-            desc: "首次打开会在本地生成 125-bit 随机口令与 Ed25519 公钥指纹，无需注册账号。",
+            title: "扫码邀请，在已有设备上确认",
+            desc: "在「添加设备」里扫码或粘贴邀请，核对 8 位代码后点「允许」。密钥在本地生成，无需注册账号。",
           },
           {
             num: "03",
@@ -1093,6 +1095,7 @@ export const COPY: Record<Lang, SiteCopy> = {
   },
   en: {
     pageTitle: "FastDesk · 120Hz True-Color Direct P2P Remote Desktop",
+    pageDescription: "Open-source remote desktop for Windows, macOS, iPhone, iPad and Android. 120 Hz, 10-bit 4:4:4 color, direct end-to-end encrypted connections, no account.",
     nav: {
       demo: "Desktop Demo",
       mobile: "Mobile & iPad",
@@ -1549,8 +1552,8 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
           {
             num: "02",
-            title: "Pair with 125-bit Secret",
-            desc: "Scan the QR code or paste the locally generated passphrase—no cloud account signup needed.",
+            title: "Scan and Approve",
+            desc: "Scan the QR code or paste the invitation from Add Device, compare the eight-character code and choose Allow. Keys are created locally, with no account.",
           },
           {
             num: "03",

@@ -4,6 +4,7 @@
     <source media="(prefers-color-scheme: light)" srcset="assets/github/brand-lockup-light.svg" />
     <img src="assets/github/brand-lockup-light.svg" alt="FastDesk" width="230" />
   </picture>
+  <p><a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong></p>
   <p>
     开源远程桌面，支持 Windows、macOS、iOS、iPadOS 和 Android。<br />
     120 Hz、10-bit 4:4:4 色彩，设备之间直连并端到端加密，不需要注册账号。
@@ -16,7 +17,7 @@
     <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=1f2328" alt="LINUX DO 社区" /></a>
   </p>
   <p>
-    <a href="https://fastdesk.pages.dev">官网与在线演示</a>
+    <a href="https://fastdesk.pages.dev/?lang=zh">官网与在线演示</a>
     &nbsp;&middot;&nbsp;
     <a href="#下载">下载</a>
     &nbsp;&middot;&nbsp;
@@ -24,9 +25,7 @@
     &nbsp;&middot;&nbsp;
     <a href="#自建中继">自建中继</a>
     &nbsp;&middot;&nbsp;
-    <a href="CHANGELOG.md">更新日志</a>
-    &nbsp;&middot;&nbsp;
-    <a href="README.md">English</a>
+    <a href="CHANGELOG.md">更新日志</a>（英文）
   </p>
 </div>
 
@@ -49,7 +48,7 @@
 - **直连，端到端加密。** 设备在局域网内互相发现，或经 QUIC 点对点直连。传输内容用设备本地生成的密钥端到端加密，不需要注册账号。只有直连失败时才走中继，中继也可以自己部署。
 - **按客户端尺寸出画面。** Windows 被控端默认使用虚拟屏：新建一块与客户端分辨率、刷新率一致的虚拟显示器，同时关闭本地物理屏。随时可以切回物理屏，并让被控端屏幕保持黑屏，旁人看不到你在操作什么。
 - **多显示器。** 在顶栏或用 `Ctrl+Alt+1..9`（Mac 上为 `⌃⌘1..9`）切换远端显示器，也可以把两块显示器分别放在两个窗口里同时操作。
-- **常用工具都在。** 双向剪贴板（文字和图片）、文件传输、Cmd↔Ctrl 映射、约 0.7 秒的 Windows 11 锁屏解锁、网络唤醒，以及 5 种 GPU 显示滤镜。
+- **常用工具都在。** 双向剪贴板（文字和图片）、文件传输、按设备保存的端口转发、Cmd↔Ctrl 映射、约 0.7 秒的 Windows 11 锁屏解锁、网络唤醒，以及 5 种 GPU 显示滤镜。
 - **手机和平板。** iOS、iPadOS 和 Android 应用使用系统键盘，可以直接输入中文，键盘上方有一排电脑按键（Esc、Tab、Ctrl、Alt、Win 和方向键）。也支持外接键盘和鼠标，并且能打开被控端的终端。
 
 <p align="center">
@@ -59,6 +58,8 @@
     <img src="assets/github/mobile-zh-light.webp" alt="iPad 连接妙控键盘使用 FastDesk，iPhone 上使用系统键盘与电脑按键栏" width="100%" />
   </picture>
 </p>
+
+在 Mac 上让本地 Agent 协助远程操作，请看 [Agent 与 MCP 配置](docs/local-agent.md)（英文）。
 
 ## 下载
 
@@ -75,14 +76,17 @@
 ## 快速上手
 
 1. 在要被远程的电脑（被控端）和用来操作它的设备上分别安装 FastDesk。
-2. 在其中一台设备上，点击右上角的盾牌图标打开工作区面板。用另一台设备扫描面板上的二维码，或复制 `fastdesk://join?data=...` 链接到另一台设备上打开。
-3. 被控端会出现在设备列表里，点击即可打开远程窗口。
+2. 在第一台电脑上，点击左侧栏的**添加设备**。用另一台设备扫描二维码，或复制邀请粘贴到另一台设备上。邀请 5 分钟内有效。
+3. 第一台电脑会弹窗询问是否允许新设备加入。确认两边显示的 8 位代码相同，再点**允许**。
+4. 被控端会出现在设备列表里，点击即可打开远程窗口。
+
+如果是在 v0.3.19 之前配对的设备，请先在**添加设备 → 我的设备**里点**启用同步**。详见[设备同步说明](docs/DEVICE_SYNC.md)（英文）。
 
 ## 常见问题
 
 **收费吗？** 不收费。FastDesk 以 GPL-3.0 协议开源，没有付费版本。
 
-**需要注册账号吗？** 不需要。设备之间通过二维码或链接共享密钥完成配对，密钥只保存在设备上。
+**需要注册账号吗？** 不需要。新设备通过二维码或链接申请加入，由你在已有设备上确认。密钥只保存在你的设备上。
 
 **用的是哪里的中继？** 优先直连。直连不通时，流量经由本项目在深圳部署的公共中继转发。中继只转发加密后的数据包，无法读取内容。你也可以关闭中继，或[部署自己的中继](#自建中继)。
 

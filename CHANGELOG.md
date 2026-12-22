@@ -120,10 +120,10 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
   - Keep the v0.3.15 device page layout, including the attached sidebar, desktop preview, tool strip and Quick Settings cards. Long device names are available on hover.
   - Display presets and appearance options use grouped rows in Settings. Filters share the same choices on both pages.
 - **Plain, consistent names everywhere (`apps/desktop`, `apps/mobile`, `crates/host-win`, `web`, READMEs)**:
-  - Each feature has one name in the desktop app, mobile apps, website and READMEs: 文件传输, 剪贴板, 端口转发, 终端, 虚拟屏 (was 超级屏), 防窥, 自动解锁 (was 免密解锁) and 连接线路. Presets, filters, accent colors, background tints and corner options use plain names, and slogans are gone. The full table is in `docs/DESIGN.md`.
-  - Everyday text no longer uses engineering words such as 链路, 节点, 探测, 鉴权, 热切 or 打洞. Connection steps read 查找线路 → 验证设备 → 设置画面 → 启动解码.
+  - Each feature has one name in the desktop app, mobile apps, website and READMEs: File Transfer, Clipboard, Port Forwarding, Terminal, Virtual Display, Privacy Screen, Auto Unlock and Connection Route, with one matching name each in Chinese. Presets, filters, accent colors, background tints and corner options use plain names, and slogans are gone. The full table is in `docs/DESIGN.md`.
+  - Everyday text no longer uses engineering words such as link, node, probe, authentication or hole punching. Connection steps read as finding a route, verifying the device, setting up the picture and starting the decoder.
   - Route rows show one short line; the full reason is in the tooltip. The device address line no longer shows codec names (they are in the tooltip).
-  - Windows hosts name their virtual display 虚拟屏. Clients show 超级屏 from older hosts as 虚拟屏.
+  - Windows hosts use the new name for their virtual display. Clients also show it for older hosts that still send the previous name.
 - **A clearer header on narrow windows (`apps/desktop`)**:
   - The device name, status and route picker share a center line, including on Windows. Hover over the name or route for its full text.
 
@@ -135,7 +135,7 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 ### Changed
 - **Live per-second latency for every route (`crates/p2p`, `apps/desktop`)**:
   - Added a background route monitor (`crates/p2p/src/path_monitor.rs`) that keeps one idle, authenticated probe connection per online peer and reads each iroh path's own RTT once per second (per-path keep-alive lowered from 4 s to 1 s). The desktop pushes LAN, P2P direct, Tailscale and relay latencies to the route list every second, including during sessions (`fastdesk-route-latency`).
-  - Route names now follow one scheme: 局域网直连, P2P 直连 (with "· 局域网" / "· 经 Tailscale" when the punched path runs over those addresses), Tailscale 直连 / Tailscale · DERP 中继, and 中继 · <server>. Internal region tokens are no longer shown.
+  - Route names now follow one scheme: LAN direct, P2P direct (marked LAN or Tailscale when the punched path runs over those addresses), Tailscale direct, Tailscale DERP relay, and relay with the server name. Internal region tokens are no longer shown.
   - Relay routes show the end-to-end relayed RTT of the monitor's relay path instead of only the ping to the relay server.
   - Auto now compares a Tailscale DERP relay and a FastDesk relay by measured RTT in the same tier instead of always preferring DERP.
 - **Quieter desktop UI with written design rules (`apps/desktop`, `docs/DESIGN.md`)**:
@@ -149,7 +149,7 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 
 ### Fixed
 - **Pinned P2P sessions silently ending on the relay (`apps/desktop`)**:
-  - P2P direct is offered only after a direct path has carried packets; until then the row shows "打洞中" or "未打通" with the reason, and Auto no longer picks an unmeasured P2P route over measured routes.
+  - P2P direct is offered only after a direct path has carried packets; until then the row shows that hole punching is in progress or has not succeeded, with the reason, and Auto no longer picks an unmeasured P2P route over measured routes.
   - Tunnel sessions reuse the monitor's already-punched connection. A session or switch pinned to P2P direct waits up to 3 s for the direct path and otherwise reports that it was not punched instead of falling back to the relay; pinned routes are checked before Core sessions dial.
   - Probe connections that land on the relay are kept so hole punching continues, instead of being closed immediately.
   - Idle incoming probe connections no longer block a host's network rebind after a VPN or Wi-Fi change; only connections carrying traffic do.
@@ -214,7 +214,7 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 
 ### Added
 - **Transparent Multi-Relay Support (`auto` Lowest-Latency & `manual` Pinning + Host Standby)**:
-  - Extended `crates/proto`, `crates/transport`, `crates/p2p`, `crates/sidecar`, and `apps/desktop` with multi-relay configuration (`relay_servers`, `disabled_builtin_relays`, `relay_selection_mode`, `selected_relay_url`, per-peer `preferred_relay_url`), keeping built-in `香港 · 阿里云` (`https://relay.alex-liang.com`) enabled by default while migrating legacy `relay_url` cleanly.
+  - Extended `crates/proto`, `crates/transport`, `crates/p2p`, `crates/sidecar`, and `apps/desktop` with multi-relay configuration (`relay_servers`, `disabled_builtin_relays`, `relay_selection_mode`, `selected_relay_url`, per-peer `preferred_relay_url`), keeping the built-in Hong Kong relay (`https://relay.alex-liang.com`) enabled by default while migrating legacy `relay_url` cleanly.
   - Updated `P2pNode::bind_multi` and `fastdesk-sidecar` to spawn standby QUIC relay endpoints on up to 4 additional enabled relays sharing the same `EndpointId` and advertise `DeviceAnnouncement.relay_urls` so controllers can select or hot-switch between relays without restarting the host.
   - Added **Settings → Network → Multi-Relay Servers**, non-destructive `import_relay_uri` / per-relay `export_relay_uri`, per-relay rows in the Console route dropdown, and live Core Relay A <-> Relay B hot-switching in the Stream Control Center **Network Route** submenu.
 
@@ -244,13 +244,13 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 
 ### Improved
 - **Desktop Network Settings Indicator**:
-  - Updated **Settings → Network** (`ConsoleView.tsx`, `i18n.ts`) to surface the `Default · HK` (`默认节点 · 香港`) chip and default HK relay/rendezvous URLs cleanly in both Chinese and English.
+  - Updated **Settings → Network** (`ConsoleView.tsx`, `i18n.ts`) to surface the `Default · HK` chip and default HK relay/rendezvous URLs cleanly in both Chinese and English.
 
 ## [0.3.8] - 2026-12-10
 
 ### Added
 - **Overall Desktop Console Zoom (`ui_zoom` + `set_app_zoom`)**:
-  - Added persisted `WorkspaceConfig.ui_zoom` (`0.8..=1.5`, rounded to `0.05`, default `1.0`), `set_app_zoom` command using `WebviewWindow::set_zoom` strictly on `"main"`, startup application in `setup()`, `Ctrl/Cmd + +/-/0` and throttled `Ctrl/Cmd + Wheel` shortcuts in `ConsoleView.tsx`, and **Interface Scale (`界面缩放`)** stepper under **Settings → Appearance**.
+  - Added persisted `WorkspaceConfig.ui_zoom` (`0.8..=1.5`, rounded to `0.05`, default `1.0`), `set_app_zoom` command using `WebviewWindow::set_zoom` strictly on `"main"`, startup application in `setup()`, `Ctrl/Cmd + +/-/0` and throttled `Ctrl/Cmd + Wheel` shortcuts in `ConsoleView.tsx`, and **Interface Scale** stepper under **Settings → Appearance**.
 
 ### Improved
 - **Widescreen Responsive Console Layout**:
@@ -260,7 +260,7 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 
 ### Added
 - **Default Remote Host Speaker Mute (`mute_host_on_connect`) & Instant Topbar Tooltips**:
-  - Added `mute_host_on_connect` (`WorkspaceConfig`, default `true`) with Settings → Input toggle (`连接时默认静音远端`), lazy sidecar resolution for FastDesk Core & Moonlight sessions, non-blocking speaker mute on connect, and automatic speaker restore on disconnect.
+  - Added `mute_host_on_connect` (`WorkspaceConfig`, default `true`) with Settings → Input toggle (**Mute remote speakers on connect**), lazy sidecar resolution for FastDesk Core & Moonlight sessions, non-blocking speaker mute on connect, and automatic speaker restore on disconnect.
   - Added dedicated Stream Topbar remote physical speaker mute button (`MonitorSpeaker`), instant non-focus-stealing custom hover tooltips across topbar controls, clearer Audio Control Center distinction between local playback mute and remote speaker mute, and live smoothness diagnostics (`1% Low`, `P99 Frame`, `NACK Fixed`, `IDR`) in Network Route.
 - **End-to-End Smoothness & Frame-Pacing Overhaul**:
   - **Transport (`core-proto`)**: Per-shard UDP NACK fast retransmission (`DGRAM_KIND_VIDEO_NACK = 0x04`) with 24-frame retransmit ring, uniform sub-ms UDP pacing, and smoothed ABR hysteresis (`6` ticks / `15%`).
@@ -271,19 +271,19 @@ Existing pairings stay in place until you choose to enable device sync. Enabling
 
 ### Added
 - **Customizable Window Background Colors (`surface_color` + `set_app_surface`)**:
-  - Extended Appearance settings with **Window Background (`窗口背景色`)**, providing 7 Light/Dark surface presets (`Default`, `Warm Paper`, `Glacier Mist`, `Sage Leaf`, `Soft Lavender`, `Rose Quartz`, `Deep Slate`) plus a custom `#RRGGBB` color picker (`applySurfaceTokens`).
+  - Extended Appearance settings with **Window Background**, providing 7 Light/Dark surface presets (`Default`, `Warm Paper`, `Glacier Mist`, `Sage Leaf`, `Soft Lavender`, `Rose Quartz`, `Deep Slate`) plus a custom `#RRGGBB` color picker (`applySurfaceTokens`).
   - Derived harmonious sidebar, main canvas, card surface, glass pill, drawer, and border tokens with automatic luminance-based text contrast (`relativeLuminance < 0.34`), persisted in `workspace.json` (`surface_color`) and synced across Console & Stream Control Center windows via `fastdesk-surface-changed`.
 - **Live Bilingual Chinese / English Switching (`language` + `set_app_language` + `i18n.ts`)**:
-  - Added instant `中文` / `English` language toggle in **Settings → Appearance**, persisted in `workspace.json` (`language`) and synchronized across all open windows (`fastdesk-language-changed`).
+  - Added instant Chinese and English language toggle in **Settings → Appearance**, persisted in `workspace.json` (`language`) and synchronized across all open windows (`fastdesk-language-changed`).
   - Localized the entire desktop Console (`ConsoleView.tsx`), Stream Control Center (`OrbView.tsx`), theme swatches (`theme.ts`), and backend diagnostic/route/display strings (`localizeBackendText`).
 
 ## [0.3.5] - 2026-12-10
 
 ### Added
 - **Personalized Accent Colors (`set_app_accent` + `theme.ts`)**:
-  - Added dedicated **外观** Settings tab with theme selector, 7 curated accent swatches, custom `#RRGGBB` picker, live contrast-aware `--accent` / `--accent-soft` / `--accent-border` / `--accent-fg` token computation, and real-time preview synced across Console & Stream Control Center windows.
+  - Added dedicated **Appearance** Settings tab with theme selector, 7 curated accent swatches, custom `#RRGGBB` picker, live contrast-aware `--accent` / `--accent-soft` / `--accent-border` / `--accent-fg` token computation, and real-time preview synced across Console & Stream Control Center windows.
 - **Decoupled Frame Rate, Chroma, Bit-Depth & Scenario Presets**:
-  - Separated FPS (`30 / 60 / 90 / 120 / 144 Hz`), chroma subsampling (`4:4:4 / 4:2:0`), bit depth (`自动 / 10-bit / 8-bit`), and bitrate caps (`15–200 Mbps`) across both Console Settings and the in-session Control Center **画质** submenu, alongside 4 quick scenario presets (`办公原色`, `省流流畅`, `高刷电竞`, `影院 10-bit`).
+  - Separated FPS (`30 / 60 / 90 / 120 / 144 Hz`), chroma subsampling (`4:4:4 / 4:2:0`), bit depth (`Auto / 10-bit / 8-bit`), and bitrate caps (`15–200 Mbps`) across both Console Settings and the in-session Control Center **Quality** submenu, alongside 4 quick scenario presets (`Office True Color`, `Low Bandwidth`, `Esports High-Hz`, `Cinema 10-bit`).
 - **Redesigned Clipboard Sync Drawer**:
   - Extended `ClipHistoryEntry` with `size_bytes`, `char_count`, `thumbnail_data_url` (up to 24 entries), added `copy_clipboard_history_item`, `clear_clipboard_history`, and `sync_local_clipboard_now` commands, and rebuilt the UI drawer with filter tabs, inline screenshot thumbnails, direction/size badges, labeled Copy/Send actions, and fixed tooltip overlap over the header.
 

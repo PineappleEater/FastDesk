@@ -4,6 +4,7 @@
     <source media="(prefers-color-scheme: light)" srcset="assets/github/brand-lockup-light.svg" />
     <img src="assets/github/brand-lockup-light.svg" alt="FastDesk" width="230" />
   </picture>
+  <p><strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
   <p>
     Open-source remote desktop for Windows, macOS, iOS, iPadOS and Android.<br />
     120 Hz, 10-bit 4:4:4 color, direct end-to-end encrypted connections, no account.
@@ -16,7 +17,7 @@
     <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=1f2328" alt="LINUX DO community" /></a>
   </p>
   <p>
-    <a href="https://fastdesk.pages.dev">Website and live demo</a>
+    <a href="https://fastdesk.pages.dev/?lang=en">Website and live demo</a>
     &nbsp;&middot;&nbsp;
     <a href="#download">Download</a>
     &nbsp;&middot;&nbsp;
@@ -25,8 +26,6 @@
     <a href="#self-hosted-relay">Self-hosted relay</a>
     &nbsp;&middot;&nbsp;
     <a href="CHANGELOG.md">Changelog</a>
-    &nbsp;&middot;&nbsp;
-    <a href="README.zh-CN.md">简体中文</a>
   </p>
 </div>
 
@@ -49,7 +48,7 @@
 - **Direct and encrypted.** Devices find each other on the local network or connect peer-to-peer over QUIC. Traffic is end-to-end encrypted with keys created on your devices, and there is no account. A relay is used only when a direct path fails, and you can run your own.
 - **A display that fits the client.** On Windows hosts, FastDesk adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
 - **Several monitors.** Switch between remote monitors from the toolbar or with `Ctrl+Alt+1..9` (`⌃⌘1..9` on a Mac), or open two monitors in separate windows.
-- **Everyday tools.** Two-way clipboard for text and images, file transfer, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
+- **Everyday tools.** Two-way clipboard for text and images, file transfer, port forwarding saved per device, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
 - **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with a row of PC keys (Esc, Tab, Ctrl, Alt, Win and arrows). They also work with hardware keyboards and mice and include a terminal for the host.
 
 <p align="center">
@@ -77,14 +76,17 @@ Every release is built by GitHub Actions and ships with `SHA256SUMS.txt`. The de
 ## Quick start
 
 1. Install FastDesk on the computer you want to reach (the host) and on the device you will use to control it.
-2. On the first device, open the Workspace panel with the shield icon at the top right. Scan its QR code on the second device, or copy the `fastdesk://join?data=...` link and open it there.
-3. The host shows up in the device list. Click it to open the remote window.
+2. On the first computer, choose **Add Device** in the sidebar. Scan the QR code with the second device, or copy the invitation and paste it there. An invitation lasts five minutes.
+3. The first computer asks about the new device. Check that both show the same eight-character code, then choose **Allow**.
+4. The host shows up in the device list. Click it to open the remote window.
+
+If you paired devices before v0.3.19, choose **Enable sync** under **Add Device → My devices** first. See [device sync](docs/DEVICE_SYNC.md).
 
 ## Questions
 
 **Is it free?** Yes. FastDesk is GPL-3.0 and has no paid tier.
 
-**Do I need an account?** No. Devices pair with a key that stays on them, shared by QR code or link.
+**Do I need an account?** No. A new device joins with a QR code or link, and you approve it on a device you already use. Keys stay on your devices.
 
 **Which relay does it use?** Direct connections come first. When none works, traffic goes through a public relay in Shenzhen that the project runs. The relay forwards encrypted packets and cannot read them. You can turn relaying off or [run your own](#self-hosted-relay).
 
@@ -185,7 +187,7 @@ To run your own relay and discovery service on a Linux VPS, run this from your c
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10
 ```
 
-Or run the release binary on the VPS without cloning the repository. It uses about 15–30 MB of memory.
+Or run the release binary on the VPS without cloning the repository. It uses about 15–30 MB of memory. If the script runs on a small machine that cannot download from GitHub, add `--bin ./fastdesk-server-linux-x64`.
 
 ```bash
 chmod +x fastdesk-server-linux-x64
