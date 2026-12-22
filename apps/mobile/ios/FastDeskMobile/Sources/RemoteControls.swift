@@ -75,7 +75,7 @@ struct TrackpadControls: View {
     let coast: (CGFloat) -> Void
     let scroll: (Int16) -> Void
     @GestureState private var scrolling = false
-    @State private var previous: CGFloat = 0
+    @State private var travel = StripTravel()
 
     var body: some View {
         GeometryReader { proxy in
@@ -234,15 +234,13 @@ struct TrackpadControls: View {
                     .updating($scrolling) { _, active, _ in active = true }
                     .onChanged { value in
                         stopScroll()
-                        let delta = value.translation.height - previous
-                        previous = value.translation.height
-                        let step = Int16(clamping: Int((delta * ScrollMomentum.wheelPerPoint).rounded()))
+                        let step = travel.step(to: value.translation.height * ScrollMomentum.wheelPerPoint * ScrollSpeed.strip)
                         if step != 0 { scroll(step) }
                     }
                     .onEnded { value in
                         coast(value.predictedEndTranslation.height - value.translation.height)
                     })
-                .onChange(of: scrolling) { if !$0 { previous = 0 } }
+                .onChange(of: scrolling) { if !$0 { travel = StripTravel() } }
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
                 .padding(.vertical, landscape ? min(68, max(0, height - 64) / 2) : 0)

@@ -162,6 +162,7 @@ object NativeCore {
     ): String
 
     external fun touchResetZoomJson(handle: Long): String
+    external fun touchSetScrollSpeed(handle: Long, wheelPerPixel: Float)
     external fun touchSlidePictureJson(handle: Long, dx: Float, dy: Float): String
     external fun shortcutEventsJson(shortcutName: String): String
 

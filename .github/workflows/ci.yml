@@ -190,6 +190,8 @@ jobs:
           swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,ShortcutDock}.swift Tests/LayoutTests.swift -o "$RUNNER_TEMP/layout-tests"
           "$RUNNER_TEMP/layout-tests"
           swiftc -parse-as-library FastDeskMobile/Sources/{ControlPanelPlacement,StreamStatus}.swift Tests/ControlPanelTests.swift -o "$RUNNER_TEMP/panel-tests"
+          swiftc -parse-as-library FastDeskMobile/Sources/ScrollMomentum.swift Tests/ScrollMomentumTests.swift -o "$RUNNER_TEMP/scroll-tests"
+          "$RUNNER_TEMP/scroll-tests"
           "$RUNNER_TEMP/panel-tests"
 
   mobile-android-build:

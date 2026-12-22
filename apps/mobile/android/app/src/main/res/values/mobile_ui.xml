@@ -75,6 +75,7 @@
     <string name="mobile_key_left">Left</string>
     <string name="mobile_key_right">Right</string>
     <string name="mobile_pad_scroll">Scroll</string>
+    <string name="mobile_scroll_speed">Scroll speed</string>
     <string name="mobile_pad_help">Picture: like a tablet. Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge.\n\nPad: like a laptop. Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves.\n\nOn both: tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard.</string>
     <string name="video_start">Connecting…</string>
     <string name="video_wait_picture">Waiting for the first picture…</string>

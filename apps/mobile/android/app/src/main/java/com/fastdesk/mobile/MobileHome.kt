@@ -11,6 +11,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -73,6 +75,30 @@ internal fun HomePreferences() {
             fit = it
             prefs.edit().putBoolean("remote.fitWindow", it).apply()
         }
+        ScrollSpeedRow()
+    }
+}
+
+/** The same setting on the home screen and in the control center. */
+@Composable
+internal fun ScrollSpeedRow(modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
+    var speed by remember { mutableFloatStateOf(prefs.getFloat(ScrollMomentum.PREFERENCE, 1f)) }
+    val label = stringResource(R.string.mobile_scroll_speed)
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text(java.text.DecimalFormat("0.##").format(speed) + "×", style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Slider(value = speed, valueRange = 0.5f..3f, steps = 9,
+            onValueChange = {
+                speed = it
+                onChange(it)
+            },
+            onValueChangeFinished = { prefs.edit().putFloat(ScrollMomentum.PREFERENCE, speed).apply() },
+            modifier = Modifier.semantics { contentDescription = label })
     }
 }
 

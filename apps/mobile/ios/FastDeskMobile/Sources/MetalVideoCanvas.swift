@@ -655,7 +655,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     func coastStrip(_ distance: CGFloat) {
         guard !explicitHold else { return }
-        momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance),
+        momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance * ScrollSpeed.strip),
                                        rate: UIScrollView.DecelerationRate.normal.rawValue))
     }
 
@@ -719,7 +719,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         recognizer.setTranslation(.zero, in: self)
         guard abs(delta.x) > 0.01 || abs(delta.y) > 0.01 else { return }
 
-        let sensitivity = ScrollMomentum.wheelPerPoint
+        let sensitivity = ScrollMomentum.hardwareWheelPerPoint
         indirectScrollAccumV += delta.y * sensitivity
         indirectScrollAccumH += delta.x * sensitivity
         let sv = Int(indirectScrollAccumV.rounded(.towardZero))

@@ -215,6 +215,7 @@ struct ControlCenterSheet: View {
                             Text(mode.title).tag(mode)
                         }
                     }
+                    ScrollSpeedRow()
                 }
                 peripheralsAndInteractionSection
             default:
@@ -866,5 +867,30 @@ struct ControlCenterSheet: View {
         } catch {
             statusNotice = "电源指令失败: \(error.localizedDescription)"
         }
+    }
+}
+
+/// The same setting on the home screen and in the control center.
+struct ScrollSpeedRow: View {
+    @AppStorage(ScrollSpeed.key) private var speed = 1.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(mobileActionLabel("滚动速度", "Scroll speed"))
+                Spacer()
+                Text(verbatim: speed.formatted(.number.precision(.fractionLength(0...2))) + "×")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .accessibilityHidden(true)
+            Slider(value: $speed, in: ScrollSpeed.range, step: 0.25) {
+                Text(mobileActionLabel("滚动速度", "Scroll speed"))
+            } minimumValueLabel: {
+                Image(systemName: "tortoise").foregroundStyle(.secondary)
+            } maximumValueLabel: {
+                Image(systemName: "hare").foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

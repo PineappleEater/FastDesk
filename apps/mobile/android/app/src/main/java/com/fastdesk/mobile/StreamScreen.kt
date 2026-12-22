@@ -455,7 +455,7 @@ fun StreamScreen(
             if (inputDispatcher.enabled) inputDispatcher.sendEvents(listOf(
                 MoonlightInputEventDto(kind = "high_res_scroll", delta_v = v, delta_h = h)
             ))
-        }
+        }.also { it.speed = prefs.getFloat(ScrollMomentum.PREFERENCE, 1f) }
     }
     DisposableEffect(momentum) { onDispose { momentum.stop() } }
     val touchHandle = remember {
@@ -2907,6 +2907,10 @@ fun StreamScreen(
             onFitWindow = {
                 fitWindow = it
                 prefs.edit().putBoolean("remote.fitWindow", it).apply()
+            },
+            onScrollSpeed = {
+                momentum.speed = it
+                NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
             },
             switchDisplay = { switchDisplay(it) },
             sidecarBaseUrl = tunnel.sidecarBaseUrl(),

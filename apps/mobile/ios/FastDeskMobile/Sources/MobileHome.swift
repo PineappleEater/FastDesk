@@ -113,6 +113,7 @@ struct HomePreferences: View {
             Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
                 .font(.subheadline)
                 .frame(minHeight: 44)
+            ScrollSpeedRow().font(.subheadline)
         }
         .padding(.horizontal, 4)
     }

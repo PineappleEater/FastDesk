@@ -14,7 +14,10 @@ import kotlin.math.roundToInt
 internal class ScrollMomentum(context: Context, private val emit: (Short, Short) -> Unit) :
     Choreographer.FrameCallback {
     val metrics = ViewConfiguration.get(context)
-    val wheelPerPixel = 120f / metrics.scaledVerticalScrollFactor
+    /** How far the page moves for a finger. Kept on this phone for every computer. */
+    var speed = 1f
+    val wheelPerPixel get() = 120f / metrics.scaledVerticalScrollFactor * speed
+    private var stripped = false
     private val scroller = OverScroller(context)
     private val frames = Choreographer.getInstance()
     private var tracker: VelocityTracker? = null
@@ -95,7 +98,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> { stop(); return true }
             MotionEvent.ACTION_MOVE -> {
                 if (tracker != null) {
-                    send(0f, event.y - lastY)
+                    send(0f, (event.y - lastY) * STRIP)
                     lastY = event.y
                     scrolling = true
                 }
@@ -129,6 +132,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             if (vx == 0 && vy == 0) return
             lastX = 0f
             lastY = 0f
+            stripped = strip
             scroller.fling(0, 0, vx, vy, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
             frames.postFrameCallback(this)
         } finally {
@@ -140,7 +144,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         if (!scroller.computeScrollOffset()) return
         val x = scroller.currX.toFloat()
         val y = scroller.currY.toFloat()
-        send(x - lastX, y - lastY)
+        send(x - lastX, (y - lastY) * if (stripped) STRIP else 1f)
         lastX = x
         lastY = y
         if (!scroller.isFinished) frames.postFrameCallback(this)
@@ -156,5 +160,11 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         remainderX -= x
         remainderY -= y
         if (x != 0 || y != 0) emit(y.toShort(), x.toShort())
+    }
+
+    companion object {
+        const val PREFERENCE = "remote.scrollSpeed"
+        // The strip is short, so it covers more of the page than a finger on it would.
+        private const val STRIP = 2f
     }
 }
