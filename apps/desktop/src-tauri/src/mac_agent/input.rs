@@ -48,6 +48,40 @@ pub(super) struct Connect {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Run {
+    pub device: Option<String>,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub wait_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Check {
+    pub device: Option<String>,
+    pub command_id: String,
+    pub wait_seconds: Option<u64>,
+    #[serde(default)]
+    pub stop: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SendFile {
+    pub device: Option<String>,
+    pub path: String,
+    pub folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GetFile {
+    pub device: Option<String>,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "name",
     content = "arguments",
@@ -61,6 +95,10 @@ pub(super) enum Request {
     Mouse(Mouse),
     TypeText(Text),
     Key(Key),
+    RunCommand(Run),
+    CheckCommand(Check),
+    SendFile(SendFile),
+    GetFile(GetFile),
     Release {},
 }
 

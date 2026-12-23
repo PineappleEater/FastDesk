@@ -3633,7 +3633,7 @@ export default function OrbView() {
                 <button type="button" data-testid="agent-allow" onClick={() => void changeAgent("allow")}>
                   <Bot size={17} />
                   <span>
-                    <span className="fd-tip-title"><strong>{tr("一直允许 AI 使用这台电脑", "Always let AI use this computer")}</strong><HelpTip inline label={tr("AI 授权说明", "AI access help")}>{tr("允许一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠，画面可能发给 AI 服务商。可在设置里关闭。", "Stays on until you turn it off in Settings. AI apps on this Mac can connect to it, see its screen and use its mouse and keyboard at any time. Images may go to the AI provider.")}</HelpTip></span>
+                    <span className="fd-tip-title"><strong>{tr("一直允许 AI 使用这台电脑", "Always let AI use this computer")}</strong><HelpTip inline label={tr("AI 授权说明", "AI access help")}>{tr("允许一次，一直有效。这台 Mac 上的 AI 应用可以随时连接它、查看画面、操作键鼠、运行命令、传文件，这些内容可能发给 AI 服务商。可在设置里关闭。", "Stays on until you turn it off in Settings. AI apps on this Mac can connect to it, see its screen, use its mouse and keyboard, run commands and copy files at any time. What it sees may go to the AI provider.")}</HelpTip></span>
                   </span>
                 </button>
                 <div className="cc-divider" />
