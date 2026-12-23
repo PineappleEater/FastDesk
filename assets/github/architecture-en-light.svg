@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 340" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="290" y1="0" x2="710" y2="0"><stop offset="0" stop-color="#ff782a"/><stop offset=".5" stop-color="#ed254e"/><stop offset="1" stop-color="#a634ac"/></linearGradient></defs>
+<rect x="1" y="1" width="290" height="246" rx="14" fill="#fbf9fa" stroke="#d9d5de"/>
+<text x="27" y="48" font-size="20" font-weight="600" fill="#16141b" text-anchor="start">The computer you control</text>
+<path d="M27 72H265" stroke="#d9d5de"/>
+<text x="27" y="105" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Captures the screen</text>
+<path d="M27 126H265" stroke="#d9d5de"/>
+<text x="27" y="159" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Encodes it in hardware</text>
+<path d="M27 180H265" stroke="#d9d5de"/>
+<text x="27" y="213" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Up to 120 Hz, 10-bit 4:4:4</text>
+<rect x="709" y="1" width="290" height="246" rx="14" fill="#fbf9fa" stroke="#d9d5de"/>
+<text x="735" y="48" font-size="20" font-weight="600" fill="#16141b" text-anchor="start">The device in your hands</text>
+<path d="M735 72H973" stroke="#d9d5de"/>
+<text x="735" y="105" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Decodes in hardware</text>
+<path d="M735 126H973" stroke="#d9d5de"/>
+<text x="735" y="159" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Draws into a native window</text>
+<path d="M735 180H973" stroke="#d9d5de"/>
+<text x="735" y="213" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Sends touch, keys and mouse</text>
+<path d="M298 66H702" stroke="url(#g)" stroke-width="4" stroke-linecap="round"/>
+<text x="500" y="52" font-size="17" text-anchor="middle" fill="#16141b" font-weight="600">Same network<tspan font-weight="400" fill="#5d5966" dx="8">direct</tspan></text>
+<path d="M298 142H702" stroke="url(#g)" stroke-width="4" stroke-linecap="round"/>
+<text x="500" y="128" font-size="17" text-anchor="middle" fill="#16141b" font-weight="600">Across networks<tspan font-weight="400" fill="#5d5966" dx="8">direct, peer to peer</tspan></text>
+<path d="M298 218H702" stroke="url(#g)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="2 9"/>
+<text x="500" y="204" font-size="17" text-anchor="middle" fill="#16141b" font-weight="600">Relay<tspan font-weight="400" fill="#5d5966" dx="8">only when direct fails</tspan></text>
+<text x="500" y="291" font-size="20" font-weight="600" fill="#16141b" text-anchor="middle">One encrypted QUIC connection</text>
+<text x="500" y="321" font-size="16.5" font-weight="400" fill="#5d5966" text-anchor="middle">Picture, sound, input and control. A relay cannot read any of it.</text>
+</svg>

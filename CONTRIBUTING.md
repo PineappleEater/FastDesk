@@ -25,7 +25,7 @@ FastDesk/
 ├── skills/fastdesk-relay-setup/  # One-command SSH deployment script for Linux blind relay
 ├── scripts/            # Local dependency bootstrap (`setup-deps.sh`) and incremental release helpers
 ├── probes/             # Standalone hardware encode/decode benchmarks (VideoToolbox, NVENC)
-├── web/site/           # Interactive product demo & documentation (fastdesk.pages.dev)
+├── web/site/           # Website and documentation (fastdesk.pages.dev)
 └── docs/               # Architecture specification and hardware benchmark reports
 ```
 
@@ -81,7 +81,7 @@ FastDesk/
 - Attach before/after Light and Dark screenshots for UI changes.
 - Keep user-facing text concise and accurate in both English and Chinese where applicable.
 
-Release notes (`docs/release-notes/`) and the changelog are in English. Add a Chinese translation of each new version in `docs/release-notes/zh-CN/`; the app shows it in the update window when the interface is in Chinese. Keep `README.md` and `README.zh-CN.md` in step, and add both languages when you change website text.
+Release notes (`docs/release-notes/`) and the changelog are in English. Add a Chinese translation of each new version in `docs/release-notes/zh-CN/`; the app shows it in the update window when the interface is in Chinese. Keep `README.md` and `README.zh-CN.md` in step, and add both languages when you change website text. The website embeds only the MiSans characters it uses, so run `web/site/scripts/subset-fonts.sh <folder with the MiSans OTF files>` after changing its text.
 
 ## License
 

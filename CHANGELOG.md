@@ -19,6 +19,7 @@ All notable changes to FastDesk are documented in this file.
 - The Tools page on iPhone and iPad shows the computer's current picture, larger tiles for Terminal, Files, Clipboard and Task Manager, and a row to unlock, lock, sleep or restart. It keeps its layout while the connection opens.
 - Every device has a ⋯ button above its connection that opens its tools. On Android they open as a panel with the same parts. A green dot before the name replaces the word Online.
 - Desktop previews fade in, and the cards keep their size while a preview loads. The panels of a running desktop fade in and out instead of sliding through the bar.
+- New website and README, with live demonstrations inside the real app interfaces: the phone answers an AI and the computer follows, an iPad turns on its side, each phone gesture plays out, and direct touch, the trackpad and the full trackpad each have their own demonstration. Measured delay, frame rate and poor-network results are shown with the conditions they were measured under. The website follows the system's light or dark appearance, honors reduced motion and loads smaller fonts.
 
 ## [0.3.21] - 2026-12-24
 
