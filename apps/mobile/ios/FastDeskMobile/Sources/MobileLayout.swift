@@ -116,14 +116,14 @@ struct TypingViewport {
     /// Where to move the picture after the pointer or the caret moved. Nil while it is well in view,
     /// so the picture rests while someone types or moves the pointer a little.
     static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize) -> CGPoint? {
-        func near(_ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> Bool {
-            abs((point - 0.5) * length + pan) <= span * 0.3
+        // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
+        func moved(_ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> CGFloat {
+            let at = (point - 0.5) * length + pan
+            let near = min(span * 0.3, max(-span * 0.3, at))
+            let overflow = max(0, (length - span) / 2)
+            return abs(at - near) < 0.5 ? pan : max(-overflow, min(overflow, pan + near - at))
         }
-        let across = near(point.x, picture.width, pan.x, area.width)
-        let down = near(point.y, picture.height, pan.y, area.height)
-        if across && down { return nil }
-        let middle = centered(on: point, picture: picture, in: area)
-        let next = CGPoint(x: across ? pan.x : middle.x, y: down ? pan.y : middle.y)
+        let next = CGPoint(x: moved(point.x, picture.width, pan.x, area.width), y: moved(point.y, picture.height, pan.y, area.height))
         return abs(next.x - pan.x) < 1 && abs(next.y - pan.y) < 1 ? nil : next
     }
 }

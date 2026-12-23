@@ -113,6 +113,8 @@ internal enum class PowerAction(val wire: String, private val zh: String, privat
     SLEEP("sleep", "睡眠", "Sleep"), RESTART("reboot", "重启", "Restart");
 
     val button: String get() = words(zh, en)
+    val done: String get() = if (this == SLEEP) words("电脑即将睡眠", "The computer is going to sleep")
+        else words("电脑正在重启", "The computer is restarting")
     val question: String get() = if (this == SLEEP) words("让电脑睡眠？", "Put the computer to sleep?")
         else words("重启电脑？", "Restart the computer?")
     val message: String get() = if (this == SLEEP) words("电脑睡眠后连接会断开，之后可以在设备列表里唤醒它。",
@@ -195,12 +197,15 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onScrollSpeed: (Float) -> Unit, showGestures: () -> Unit
+    onScrollSpeed: (Float) -> Unit, follow: Boolean, onFollow: (Boolean) -> Unit, showGestures: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
-    PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), onClick = showGestures)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PanelTile(Icons.Outlined.Mouse, words("放大时跟随鼠标", "Follow the mouse"), Modifier.weight(1f), follow) { onFollow(!follow) }
+        PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+    }
 }
 
 @Composable

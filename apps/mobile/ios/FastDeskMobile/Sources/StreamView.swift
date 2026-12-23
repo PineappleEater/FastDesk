@@ -1435,13 +1435,12 @@ struct StreamView: View {
             if let panel {
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
-                    .transition(accessibilityReduceMotion ? .opacity
-                        : .move(edge: landscape ? .leading : .bottom).combined(with: .opacity))
+                    .transition(.opacity)
                     .id(panel)
                     .modifier(Placed(dock.panel))
             }
         }
-        .animation(accessibilityReduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.3, dampingFraction: 0.9), value: panel)
+        .animation(.easeInOut(duration: 0.18), value: panel)
     }
 
     private var foldButton: some View {

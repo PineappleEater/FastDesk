@@ -28,7 +28,7 @@ class MobileLayoutTest {
         // The same numbers as LayoutTests.swift.
         assertNull(TypingViewport.following(.5f, .5f, 400f, 300f, 1600f, 900f, 0f, 0f))
         assertNull(TypingViewport.following(.57f, .59f, 400f, 300f, 1600f, 900f, 0f, 0f))
-        assertEquals(-400f to 0f, TypingViewport.following(.75f, .5f, 400f, 300f, 1600f, 900f, 0f, 0f))
+        assertEquals(-280f to 0f, TypingViewport.following(.75f, .5f, 400f, 300f, 1600f, 900f, 0f, 0f))
         assertEquals(600f to 300f, TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f))
         assertNull(TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 600f, 300f))
         assertNull(TypingViewport.following(0f, .5f, 400f, 300f, 400f, 900f, 0f, 0f))

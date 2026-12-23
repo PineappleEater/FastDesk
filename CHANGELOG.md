@@ -14,6 +14,11 @@ All notable changes to FastDesk are documented in this file.
 - All displays opens and closes with a transition: the picture shrinks into its place among the displays, and the one you choose grows to full size.
 - With the full trackpad, an enlarged picture stops at the edge of the screen instead of leaving an empty strip beside it.
 - When a connection goes silent for about two seconds, phones and tablets open a second one beside it and move over if that gets through first. The computer notes in its log how the previous connection was lost.
+- On phones and tablets, the picture glides to its new place when the keyboard opens, the zoom changes or it follows the mouse, instead of jumping. While it follows, it moves only as far as needed.
+- Following the mouse while enlarged can be turned off, under Input or in Settings. With zooming while you work on, the picture returns to full view about 0.7 seconds after you let go, instead of two.
+- The Tools page on iPhone and iPad shows the computer's current picture, larger tiles for Terminal, Files, Clipboard and Task Manager, and a row to unlock, lock, sleep or restart. It keeps its layout while the connection opens.
+- Every device has a ⋯ button above its connection that opens its tools. On Android they open as a panel with the same parts. A green dot before the name replaces the word Online.
+- Desktop previews fade in, and the cards keep their size while a preview loads. The panels of a running desktop fade in and out instead of sliding through the bar.
 
 ## [0.3.21] - 2026-12-24
 

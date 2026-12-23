@@ -264,7 +264,7 @@ struct ControlPanel: View {
     }
 
     private var clipboard: some View {
-        PanelTile(icon: "doc.on.clipboard", title: mobileActionLabel("剪贴板", "Clipboard")) { open(.clipboard) }
+        PanelTile(icon: "clipboard", title: mobileActionLabel("剪贴板", "Clipboard")) { open(.clipboard) }
     }
 
     private var tasks: some View {
@@ -405,6 +405,7 @@ struct InputPanel: View {
     @Binding var zoomScale: Double
     let showGestures: () -> Void
     @AppStorage(TapMagnet.key) private var magnet = true
+    @AppStorage(AutoFocus.followKey) private var follow = true
 
     var body: some View {
         VStack(spacing: 14) {
@@ -417,6 +418,7 @@ struct InputPanel: View {
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
             HStack(spacing: 8) {
+                PanelTile(icon: "cursorarrow.motionlines", title: mobileActionLabel("放大时跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
                 PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
                 PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
             }
@@ -452,6 +454,14 @@ struct ValueSlider<Control: View>: View {
             .accessibilityHidden(true)
             control.accessibilityValue(text)
         }
+    }
+}
+
+struct FollowPointerRow: View {
+    @AppStorage(AutoFocus.followKey) private var enabled = true
+
+    var body: some View {
+        Toggle(mobileActionLabel("放大时跟随鼠标", "Follow the mouse when enlarged"), isOn: $enabled)
     }
 }
 

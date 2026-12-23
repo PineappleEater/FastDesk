@@ -151,6 +151,7 @@ internal fun HomePreferences() {
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var touch by remember { mutableStateOf(prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)) }
     var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
+    var follow by remember { mutableStateOf(prefs.getBoolean(FOLLOW_POINTER, true)) }
     var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
     val modes = TouchControlMode.entries
     val modeLabels = modes.map { it.name(landscape = false) }
@@ -172,6 +173,10 @@ internal fun HomePreferences() {
         SwitchRow(words("画面适应$phone", "Fit the picture to the $phone"), fit) {
             fit = it
             prefs.edit().putBoolean("remote.fitWindow", it).apply()
+        }
+        SwitchRow(words("放大时跟随鼠标", "Follow the mouse when enlarged"), follow) {
+            follow = it
+            prefs.edit().putBoolean(FOLLOW_POINTER, it).apply()
         }
         ScrollSpeedRow(modes.firstOrNull { it.code == touch } ?: TouchControlMode.DIRECT_TOUCH)
     }

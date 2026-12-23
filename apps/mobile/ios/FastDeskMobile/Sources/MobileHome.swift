@@ -95,7 +95,7 @@ struct HomeView: View {
             deviceList.tabItem { devicesLabel }.tag(HomePage.devices)
             FilesPage(config: config, peers: peers, computer: computer) { reach(again: true) }
                 .tabItem { Label(mobileActionLabel("文件", "Files"), systemImage: "folder") }.tag(HomePage.files)
-            ToolsPage(config: config, peers: peers, computer: computer) { reach(again: true) }
+            ToolsPage(config: config, peers: peers, computer: computer, page: $page) { reach(again: true) }
                 .tabItem { Label(mobileActionLabel("工具", "Tools"), systemImage: "wrench.and.screwdriver") }.tag(HomePage.tools)
             settings.tabItem { settingsLabel }.tag(HomePage.settings)
         }
@@ -186,6 +186,7 @@ struct HomeSettings: View {
                     }
                     Toggle(mobileActionLabel("画面适应\(deviceWord)", "Fit the picture to the \(deviceWord)"), isOn: $fitWindow)
                     ScrollSpeedRow(mode: TouchControlMode(rawValue: touch) ?? .directTouch).id(touch)
+                    FollowPointerRow()
                     TapMagnetRow()
                 }
                 Section(mobileActionLabel("我的设备", "My devices")) {

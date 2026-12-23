@@ -34,10 +34,22 @@ enum LayoutTests {
             TypingViewport.following(CGPoint(x: x, y: y), picture: picture, pan: pan, in: view)
         }
         precondition(follow(0.5, 0.5) == nil && follow(0.57, 0.59) == nil)
-        precondition(follow(0.75, 0.5) == CGPoint(x: -400, y: 0))
+        precondition(follow(0.75, 0.5) == CGPoint(x: -280, y: 0))
         precondition(follow(0, 0) == CGPoint(x: 600, y: 300))
         precondition(follow(0, 0, CGPoint(x: 600, y: 300)) == nil)
         precondition(follow(0, 0.5, CGPoint(x: 0, y: 0), CGSize(width: 400, height: 900)) == nil)
+        // The picture arrives without overshoot, and keeps its speed when the goal moves.
+        let goal = CGRect(x: -300, y: -200, width: 1200, height: 800)
+        for hz in [60.0, 120.0] {
+            var glide = PictureGlide(from: CGRect(x: 0, y: 0, width: 400, height: 300))
+            var last = glide.shown, steps = 0
+            while glide.advance(to: goal, seconds: 1 / hz) {
+                precondition(glide.shown.width >= last.width && glide.shown.width <= goal.width + 0.01)
+                last = glide.shown
+                steps += 1
+            }
+            precondition(glide.shown == goal && Double(steps) / hz < 0.9)
+        }
         print("Verified adaptive sizes and keyboard focus")
 
         let cases: [(Int, Int, Bool, Bool, Int)] = [

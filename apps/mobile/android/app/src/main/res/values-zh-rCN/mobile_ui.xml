@@ -23,7 +23,6 @@
     <string name="mobile_scan">扫描设备</string>
     <string name="mobile_settings">工作区设置</string>
     <string name="mobile_reset_zoom">显示完整画面</string>
-    <string name="mobile_device_online">在线</string>
     <string name="mobile_device_paired">已配对</string>
     <string name="mobile_device_offline">离线</string>
     <string name="mobile_route_lan">局域网直连</string>

@@ -23,7 +23,6 @@
     <string name="mobile_scan">Scan for devices</string>
     <string name="mobile_settings">Workspace settings</string>
     <string name="mobile_reset_zoom">Show the whole picture</string>
-    <string name="mobile_device_online">Online</string>
     <string name="mobile_device_paired">Paired</string>
     <string name="mobile_device_offline">Offline</string>
     <string name="mobile_route_lan">LAN</string>

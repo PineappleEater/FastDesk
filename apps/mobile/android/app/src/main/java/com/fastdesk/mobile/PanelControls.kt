@@ -55,13 +55,13 @@ internal fun FitText(text: String, style: TextStyle, modifier: Modifier = Modifi
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PanelTile(
-    icon: ImageVector, title: String, modifier: Modifier = Modifier, on: Boolean? = null,
+    icon: ImageVector, title: String, modifier: Modifier = Modifier, on: Boolean? = null, enabled: Boolean = true,
     onHold: (() -> Unit)? = null, onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(modifier.fillMaxWidth().heightIn(min = 64.dp).clip(Corner.medium)
         .background(if (on == true) scheme.primary else scheme.onSurface.copy(alpha = .08f))
-        .combinedClickable(role = Role.Button, onLongClick = onHold, onClick = onClick)
+        .combinedClickable(enabled, role = Role.Button, onLongClick = onHold, onClick = onClick)
         .semantics { if (on != null) stateDescription = if (on) words("已开启", "On") else words("已关闭", "Off") }
         .padding(horizontal = 4.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically)) {

@@ -20,9 +20,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -338,6 +336,8 @@ fun StreamScreen(
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+    val glide = remember { PictureGlide() }
+    LaunchedEffect(glide) { glide.run() }
     var systemKeyboardActive by remember { mutableStateOf(false) }
     var imeWasVisibleDuringSession by remember { mutableStateOf(false) }
     var kbdFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
@@ -506,6 +506,7 @@ fun StreamScreen(
 
     fun applyTouch(events: List<MoonlightInputEventDto>) {
         events.lastOrNull { it.kind == "viewport_changed" }?.let {
+            if (zoom != it.zoom || panX != it.pan_x || panY != it.pan_y) glide.hold()
             zoom = it.zoom
             panX = it.pan_x
             panY = it.pan_y
@@ -923,6 +924,7 @@ fun StreamScreen(
         NativeCore.touchResetZoomJson(touchHandle)
         momentum.speed = ScrollSpeed.get(prefs, options.touchMode)
         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
+        glide.release()
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -1343,6 +1345,7 @@ fun StreamScreen(
             NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
                 NativeCore.touchApplyPinchPanJson(touchHandle, scale, dx, dy))
         }.getOrNull() ?: return
+        glide.release()
         zoom = change.zoom
         panX = change.pan_x
         panY = change.pan_y
@@ -1354,6 +1357,7 @@ fun StreamScreen(
             NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
         }.getOrNull()
         if (ev != null) {
+            glide.release()
             zoom = ev.zoom
             panX = ev.pan_x
             panY = ev.pan_y
@@ -1476,6 +1480,7 @@ fun StreamScreen(
         val next = runCatching {
             NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
         }.getOrNull() ?: return@LaunchedEffect
+        glide.release()
         zoom = next.zoom
         panX = next.pan_x
         panY = next.pan_y
@@ -1486,36 +1491,45 @@ fun StreamScreen(
     // where this device last put it.
     val typingArea by rememberUpdatedState((inputWidth - pad.right * density.density).coerceAtLeast(1f) to
         (inputHeight - pad.bottom * density.density).coerceAtLeast(1f))
-    LaunchedEffect(typing, streamGeneration) {
-        if (!typing) return@LaunchedEffect
+    var followPointer by remember { mutableStateOf(prefs.getBoolean(FOLLOW_POINTER, true)) }
+    LaunchedEffect(typing, streamGeneration, followPointer) {
+        if (!typing || !followPointer) return@LaunchedEffect
         NativeCore.coreWatchPointer(true)
         try {
-            var last: List<Float>? = null
+            var caret: Pair<Float, Float>? = null
+            var mouse: Pair<Float, Float>? = null
             var local = inputDispatcher.pointerX to inputDispatcher.pointerY
+            var movedAt = 0L
             var pending = false
+            fun look(at: Pair<Float, Float>) {
+                typingAnchor[0] = at.first
+                typingAnchor[1] = at.second
+                pending = true
+            }
             while (isActive) {
-                delay(100)
-                val now = NativeCore.corePointer()?.toList()
-                if (now != null && now.size == 4) {
-                    if (now != last) {
-                        if (now[2] >= 0 && now.drop(2) != last?.drop(2)) {
-                            typingAnchor[0] = now[2]
-                            typingAnchor[1] = now[3]
-                            pending = true
-                        } else if (now.take(2) != last?.take(2)) {
-                            typingAnchor[0] = now[0]
-                            typingAnchor[1] = now[1]
-                            pending = true
-                        }
-                        inputDispatcher.pointerX = now[0]
-                        inputDispatcher.pointerY = now[1]
-                        last = now
+                delay(50)
+                val time = android.os.SystemClock.uptimeMillis()
+                val here = inputDispatcher.pointerX to inputDispatcher.pointerY
+                if (here != local) {
+                    local = here
+                    movedAt = time
+                    look(here)
+                }
+                NativeCore.corePointer()?.takeIf { it.size == 4 }?.let { now ->
+                    val first = caret == null
+                    val nextCaret = now[2] to now[3]
+                    val nextMouse = now[0] to now[1]
+                    val typed = nextCaret != caret && now[2] >= 0
+                    caret = nextCaret
+                    if (typed) look(nextCaret)
+                    // The report is one trip old. While the mouse moves, this device knows better.
+                    if (nextMouse != mouse && time - movedAt > 300) {
+                        mouse = nextMouse
+                        local = nextMouse
+                        inputDispatcher.pointerX = nextMouse.first
+                        inputDispatcher.pointerY = nextMouse.second
+                        if (!typed || !first) look(nextMouse)
                     }
-                } else if (local != (inputDispatcher.pointerX to inputDispatcher.pointerY)) {
-                    local = inputDispatcher.pointerX to inputDispatcher.pointerY
-                    typingAnchor[0] = local.first
-                    typingAnchor[1] = local.second
-                    pending = true
                 }
                 // Two fingers are placing the picture themselves. A finger on the picture must not
                 // have it move away underneath, so there it waits until the finger lifts.
@@ -1527,15 +1541,13 @@ fun StreamScreen(
                 val scale = minOf(w / streamW, h / streamH) * zoom
                 val (x, y) = TypingViewport.following(typingAnchor[0], typingAnchor[1], w, h,
                     streamW * scale, streamH * scale, panX, panY) ?: continue
-                val from = Offset(panX, panY)
                 val next = runCatching {
                     NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
                         NativeCore.touchApplyPinchPanJson(touchHandle, 1f, x - panX, y - panY))
                 }.getOrNull() ?: continue
-                androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(180)) { part, _ ->
-                    panX = from.x + (next.pan_x - from.x) * part
-                    panY = from.y + (next.pan_y - from.y) * part
-                }
+                glide.release()
+                panX = next.pan_x
+                panY = next.pan_y
             }
         } finally {
             NativeCore.coreWatchPointer(false)
@@ -1619,21 +1631,10 @@ fun StreamScreen(
     }
 
     pendingPower?.let { action ->
-        AlertDialog(
-            onDismissRequest = { pendingPower = null }, shape = Corner.large,
-            title = { Text(action.question) },
-            text = { Text(action.message) },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingPower = null
-                    systemAction(action.wire, done = if (action == PowerAction.SLEEP) words("电脑即将睡眠", "The computer is going to sleep")
-                        else words("电脑正在重启", "The computer is restarting"))
-                }) { Text(action.button, color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingPower = null }) { Text(stringResource(R.string.mobile_action_cancel)) }
-            }
-        )
+        PowerQuestion(action, dismiss = { pendingPower = null }) {
+            pendingPower = null
+            systemAction(action.wire, done = action.done)
+        }
     }
 
     if (showGestureHelp) GestureGuide { showGestureHelp = false }
@@ -1904,11 +1905,19 @@ fun StreamScreen(
             },
             modifier = placed(canvas).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
                 .graphicsLayer {
-                    val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
-                    scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
-                    scaleY = zoom * effectiveStreamH * fit / size.height.coerceAtLeast(1f)
-                    translationX = panX
-                    translationY = panY
+                    val scale = zoom * minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
+                    val halfW = effectiveStreamW * scale / 2f
+                    val halfH = effectiveStreamH * scale / 2f
+                    val middleX = canvas.left + size.width / 2f
+                    val middleY = canvas.top + size.height / 2f
+                    // The keyboard, the pad and a zoom move the picture over. Fingers move it at once.
+                    val (left, top, right, bottom) = glide.place(
+                        floatArrayOf(middleX + panX - halfW, middleY + panY - halfH, middleX + panX + halfW, middleY + panY + halfH),
+                        on = listOf(effectiveStreamW, effectiveStreamH, rootSizePx))
+                    scaleX = (right - left) / size.width.coerceAtLeast(1f)
+                    scaleY = (bottom - top) / size.height.coerceAtLeast(1f)
+                    translationX = (left + right) / 2f - middleX
+                    translationY = (top + bottom) / 2f - middleY
                 }
         )
 
@@ -2404,6 +2413,9 @@ fun StreamScreen(
                     }, onScrollSpeed = {
                         momentum.speed = it
                         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
+                    }, follow = followPointer, onFollow = {
+                        followPointer = it
+                        prefs.edit().putBoolean(FOLLOW_POINTER, it).apply()
                     }, showGestures = { panel = null; showGestureHelp = true })
                 }
             }
@@ -2601,8 +2613,7 @@ private fun BoxScope.StreamControls(
     SideEffect { panel?.let { shown = it } }
     Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.CenterLeft else Alignment.BottomCenter) {
         AnimatedVisibility(panel != null,
-            enter = fadeIn(tween(140)) + if (landscape) slideInHorizontally(tween(180)) { -it / 8 } else slideInVertically(tween(180)) { it / 8 },
-            exit = fadeOut(tween(120)) + if (landscape) slideOutHorizontally(tween(140)) { -it / 8 } else slideOutVertically(tween(140)) { it / 8 }) {
+            enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             val kind = panel ?: shown
             key(kind) {
                 PanelSurface(kind.title) {

@@ -15,7 +15,9 @@ the bar, as Liquid Glass from iOS 26, and may move it to the top on iPad. Files
 and Tools share one choice of computer at the top of the page. Put connection
 defaults first in Settings, never below the device list. Defaults apply to every device. Show the bare mark beside the page name.
 
-Limit a single online device to a 720 pt/dp column. Group the hostname, OS, presence and route above the screenshot.
+Limit a single online device to a 720 pt/dp column. Group the hostname, OS, presence and route above the screenshot. Presence is a green dot
+before the name, with a spoken label. The ⋯ button above the route opens the tools of that computer: the Tools page on iOS,
+a panel with the same parts on Android. Offline devices have it too. A preview fades in, and its card keeps the last shape meanwhile.
 Keep these labels and settings on the page background. Reserve glass for
 navigation and controls over images or video.
 
@@ -47,7 +49,7 @@ Check the layout breakpoints and host-specific actions with the Android unit
 tests. From the iOS directory, run the equivalent Swift checks on macOS.
 
 ```sh
-swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout}.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
+swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout,PictureGlide}.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
 "$TMPDIR/fastdesk-layout-tests"
 ```
 
@@ -67,8 +69,9 @@ Opening the keyboard changes only the local crop. Keep the previous reading
 size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
 pan on dismissal. While the keyboard is open, the host reports its pointer and, where
 the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
-`supports_pointer`). The picture follows whichever moved last, and rests while that point stays
-in the middle 60%. It never moves under a finger that touches it. With an older host, the
+`supports_pointer`). The picture follows whichever moved last, only as far as needed to keep that point in the
+middle 60%. People can turn this off. It never moves under a finger that touches it. Every move that no
+finger makes glides there (`PictureGlide`): the keyboard, the pad, a zoom, following. A new resolution or a turned screen is placed at once. With an older host, the
 point comes from absolute touches or accumulated relative movement starting at the centre.
 
 ## Unlocking
@@ -143,10 +146,11 @@ the left, in the same order, and a small arrow folds it away. They never cover t
 
 | Display | Rotate | Control center | Input | Keyboard |
 | --- | --- | --- | --- | --- |
-| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, on iOS zoom while working | |
+| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, following the mouse, on iOS zoom while working | |
 
 The two on the left change what you see, the two on the right change how you work.
 
+- A panel fades in and out in its place. It never slides through the bar.
 - A panel has one layer. No More button, no tabs, no second page. It opens from the bar, and a
   tap on the picture or on the same button closes it.
 - Disconnect is in the middle of the bottom row, red, and acts at once. Only Sleep and Restart
