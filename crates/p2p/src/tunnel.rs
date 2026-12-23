@@ -122,6 +122,18 @@ pub fn read_windows_service_host_endpoint_id() -> Option<String> {
     }
 }
 
+/// Where this process keeps its local files: ProgramData for the Windows service.
+pub(crate) fn diag_dir() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var("FASTDESK_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        return Some(PathBuf::from(custom.trim()));
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var("USERNAME").is_ok_and(|u| u.ends_with('$') || u.eq_ignore_ascii_case("SYSTEM")) {
+        return Some(PathBuf::from(std::env::var("ProgramData").ok()?).join("FastDesk"));
+    }
+    Some(dirs::data_local_dir()?.join("FastDesk"))
+}
+
 pub fn load_or_create_secret_key(path: Option<&Path>) -> Result<SecretKey, String> {
     let target = path.map(PathBuf::from).unwrap_or_else(|| {
         if let Ok(custom) = std::env::var("FASTDESK_DATA_DIR") {
@@ -2019,6 +2031,7 @@ pub fn spawn_host_acceptor_full(
                 else {
                     return;
                 };
+                crate::stale::track(&conn);
                 if conn.alpn() == PUNCH_ALPN {
                     let pctx = punch_clone.lock().ok().and_then(|g| g.clone());
                     if let Some(ctx) = pctx {
@@ -2630,7 +2643,7 @@ impl P2pNode {
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
-                    self.endpoint.connect(target_addr, CORE_ALPN),
+                    crate::stale::connect(&self.endpoint, target_addr, CORE_ALPN),
                 )
                 .await
                 .map_err(|_| "Core QUIC 连接超时".to_string())?
@@ -2988,7 +3001,7 @@ impl TunnelBridge {
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
-                    node.endpoint.connect(target_addr, TUNNEL_ALPN),
+                    crate::stale::connect(&node.endpoint, target_addr, TUNNEL_ALPN),
                 )
                 .await
                 .map_err(|_| "iroh connect timed out".to_string())?

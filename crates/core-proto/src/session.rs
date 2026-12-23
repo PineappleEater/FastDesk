@@ -17,6 +17,7 @@ use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
 use fastdesk_p2p::crypto::{compute_tunnel_hmac, verify_tunnel_hmac};
 use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
+use fastdesk_workspace_sync::policy::Standing;
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -25,6 +26,24 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 
 static SESSION_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// The host's owner paused remote access. Trying again would not help.
+pub const HOST_PAUSED: &str = "被控主机当前已暂停或关闭远程受控服务";
+
+/// Only a host too old for this engine, or without it, needs the compatible one.
+/// Every other failure is worth another try.
+pub fn core_unsupported(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    ["known protocol", "application protocol", "alpn", "core_host_unavailable", "协议版本不兼容"]
+        .iter()
+        .any(|m| e.contains(m))
+}
+
+/// The host has no fresh list of the user's devices yet. Trying again may work.
+pub const CLOSE_UNVERIFIED: u32 = 8;
+
+/// How long a new connection waits for that list, within the client's handshake timeout.
+const VERIFY_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Another device now controls the host. The close reason carries its name.
 pub const CLOSE_TAKEN_OVER: u32 = 7;
@@ -669,6 +688,19 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 
     /// Handle a single accepted `iroh` QUIC connection whose ALPN is `CORE_ALPN`.
     pub async fn handle_connection(self: Arc<Self>, conn: Connection, host_ep_bytes: [u8; 32]) {
+        let started = Instant::now();
+        let from: String = conn.remote_id().to_string().chars().take(8).collect();
+        fastdesk_p2p::diag::note(&format!("host {from} connected"));
+        self.serve(conn.clone(), host_ep_bytes).await;
+        let reason = tokio::time::timeout(Duration::from_millis(300), conn.closed()).await;
+        fastdesk_p2p::diag::note(&format!(
+            "host {from} ended after {} ms: {}",
+            started.elapsed().as_millis(),
+            reason.map_or("still open".into(), |r| r.to_string())
+        ));
+    }
+
+    async fn serve(self: Arc<Self>, conn: Connection, host_ep_bytes: [u8; 32]) {
         let remote_ep = conn.remote_id();
         let remote_ep_str = remote_ep.to_string();
 
@@ -691,12 +723,13 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             return;
         };
 
+        let hello_at = Instant::now();
         if !self.is_enabled() {
             let _ = write_json_frame(
                 &mut ctrl_send,
                 &ServerHello {
                     accepted: false,
-                    reject_reason: "被控主机当前已暂停或关闭远程受控服务".into(),
+                    reject_reason: HOST_PAUSED.into(),
                     session_id: 0,
                     resumed: false,
                     host_name: self.backend.host_name(),
@@ -742,6 +775,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }))
         } else { None };
         let guest = guest_session.is_some();
+        let mut standing = Standing::Member;
         if guest {
             hello.unlock_password = None;
             hello.requested.display_mode = DisplayMode::Physical;
@@ -751,17 +785,31 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             hello.requested.dpi_percent = None;
             hello.requested.secondary_display = false;
             allowed = None;
-        } else if membership.as_ref().is_some_and(|p| !p.permits(&remote_ep_str)) {
-            allowed = Some(HashSet::new());
+        } else if let Some(policy) = membership.as_ref() {
+            // Only a client that knows the workspace key may make the host fetch the list.
+            let patience = if auth_ok { VERIFY_PATIENCE } else { Duration::ZERO };
+            standing = policy.verify(&remote_ep_str, patience).await;
+            if standing != Standing::Member {
+                allowed = Some(HashSet::new());
+            }
         }
 
         if let Some(allowset) = allowed {
             if !allowset.contains(&remote_ep_str) {
+                let unverified = standing == Standing::Unverified;
+                fastdesk_p2p::diag::note(&format!(
+                    "host {} turned away: {standing:?}, key accepted {auth_ok}",
+                    remote_ep_str.chars().take(8).collect::<String>()
+                ));
                 let _ = write_json_frame(
                     &mut ctrl_send,
                     &ServerHello {
                         accepted: false,
-                        reject_reason: "设备未获授权，或设备列表需要更新".into(),
+                        reject_reason: if unverified {
+                            "这台电脑还没核对完设备列表，请稍后再试".into()
+                        } else {
+                            "设备未获授权，或设备列表需要更新".into()
+                        },
                         session_id: 0,
                         resumed: false,
                         host_name: self.backend.host_name(),
@@ -777,7 +825,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 )
                 .await;
                 let _ = ctrl_send.finish();
-                conn.close(3u32.into(), b"not_allowlisted");
+                if unverified {
+                    conn.close(CLOSE_UNVERIFIED.into(), b"roster_unverified");
+                } else {
+                    conn.close(3u32.into(), b"not_allowlisted");
+                }
                 return;
             }
         }
@@ -1096,6 +1148,12 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         } else {
             encoder.has_deferred_display()
         };
+        fastdesk_p2p::diag::note(&format!(
+            "host {} session {session_id} ready {} ms after hello, resumed {resumed}, automatic {}, unlocked {pre_unlock_attempted}/{pre_unlock_ok}, aux {is_secondary}",
+            remote_ep_str.chars().take(8).collect::<String>(),
+            hello_at.elapsed().as_millis(),
+            hello.automatic,
+        ));
         let reply = ServerHello {
             accepted: true,
             reject_reason: String::new(),
@@ -1144,7 +1202,14 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                     && cfg.allowed_clients.as_ref().is_none_or(|set| set.contains(&endpoint))
                             };
                             if !permitted {
-                                connection.close(3u32.into(), b"membership_no_longer_valid");
+                                let unverified = guest_session.is_none()
+                                    && server.cfg.read().unwrap_or_else(|e| e.into_inner()).membership.as_ref()
+                                        .is_some_and(|p| p.standing(&endpoint) == Standing::Unverified);
+                                if unverified {
+                                    connection.close(CLOSE_UNVERIFIED.into(), b"roster_unverified");
+                                } else {
+                                    connection.close(3u32.into(), b"membership_no_longer_valid");
+                                }
                                 break;
                             }
                         }
@@ -1671,6 +1736,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         }
 
+        fastdesk_p2p::diag::note(&format!(
+            "host session {session_id} stopped: {}",
+            conn.close_reason().map_or("the control stream ended".into(), |r| r.to_string())
+        ));
         membership_watch.abort();
         input_task.abort();
         input_ack_task.abort();
@@ -3096,6 +3165,62 @@ mod tests {
         accept_task.abort();
         host_ep.close().await;
         client_ep.close().await;
+    }
+
+    #[tokio::test]
+    async fn only_an_old_host_needs_the_compatible_engine() {
+        let old = bind_local_endpoint(Some(b"fastdesk-tunnel/1")).await;
+        let client = bind_local_endpoint(None).await;
+        let error = tokio::time::timeout(Duration::from_secs(5), client.connect(old.addr(), crate::CORE_ALPN));
+        let accept = async { old.accept().await.unwrap().await.err() };
+        let (error, _) = tokio::join!(error, accept);
+        assert!(core_unsupported(&format!("{:#}", error.unwrap().unwrap_err())));
+        for retry in ["Core QUIC 连接超时", "Core 握手超时", "设备未获授权，或设备列表需要更新", "timed out"] {
+            assert!(!core_unsupported(retry));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_just_started_waits_for_its_device_list() {
+        use fastdesk_workspace_sync::policy::Policy;
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let policy = Arc::new(Policy::new("group".into(), Duration::from_secs(90), host_ep.id().to_string()));
+        let server = CoreHostServer::new(
+            Arc::new(DisplayLogBackend { log: Arc::default() }),
+            CoreHostConfig { membership: Some(Arc::clone(&policy)), auth_key: keys.auth_key, allowed_clients: None },
+        );
+        let host_id = *host_ep.id().as_bytes();
+        let ep_accept = host_ep.clone();
+        tokio::spawn(async move {
+            while let Some(inc) = ep_accept.accept().await {
+                if let Ok(conn) = inc.await {
+                    tokio::spawn(Arc::clone(&server).handle_connection(conn, host_id));
+                }
+            }
+        });
+        let attach = |key: [u8; 32]| {
+            let (client_ep, addr) = (client_ep.clone(), host_ep.addr());
+            async move {
+                let conn = client_ep.connect(addr, crate::CORE_ALPN).await.unwrap();
+                let started = Instant::now();
+                let id = *client_ep.id().as_bytes();
+                let result = CoreClientSession::attach(conn.clone(), id, key, "Mac".into(), OsKind::MacOS, StreamSpec::default()).await;
+                assert!(result.is_err());
+                let reason = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await.unwrap();
+                (started.elapsed(), reason.to_string())
+            }
+        };
+        // The list never comes: the host asked for it, waited, and says that a retry may work.
+        let (waited, reason) = attach(keys.auth_key).await;
+        assert!(waited >= VERIFY_PATIENCE && waited < Duration::from_secs(9), "{waited:?}");
+        assert!(reason.contains("roster_unverified"), "{reason}");
+        tokio::time::timeout(Duration::from_millis(50), policy.wanted()).await.expect("nobody asked for the list");
+        // A stranger cannot make it wait or fetch.
+        let (waited, _) = attach([9; 32]).await;
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+        assert!(tokio::time::timeout(Duration::from_millis(50), policy.wanted()).await.is_err());
     }
 
     #[tokio::test]

@@ -14,12 +14,23 @@ struct Accepted {
     refreshed: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Member,
+    /// A fresh roster does not list the device.
+    Removed,
+    /// There is no fresh roster, for example right after start or while the
+    /// discovery server is out of reach. Asking again later may work.
+    Unverified,
+}
+
 #[derive(Debug)]
 pub struct Policy {
     pinned_id: String,
     freshness: Duration,
     local: String,
     accepted: RwLock<Option<Accepted>>,
+    wanted: tokio::sync::Notify,
 }
 
 impl Policy {
@@ -33,6 +44,7 @@ impl Policy {
             freshness,
             local,
             accepted: RwLock::new(None),
+            wanted: tokio::sync::Notify::new(),
         }
     }
 
@@ -70,10 +82,33 @@ impl Policy {
     }
 
     pub fn permits(&self, endpoint: &str) -> bool {
-        self.accepted.read().ok().is_some_and(|guard| {
-            guard.as_ref().is_some_and(|state| {
-                state.refreshed.elapsed() < self.freshness && state.allowed.contains(endpoint)
-            })
-        })
+        self.standing(endpoint) == Standing::Member
+    }
+
+    pub fn standing(&self, endpoint: &str) -> Standing {
+        let accepted = self.accepted.read().unwrap_or_else(|e| e.into_inner());
+        match accepted.as_ref().filter(|a| a.refreshed.elapsed() < self.freshness) {
+            Some(a) if a.allowed.contains(endpoint) => Standing::Member,
+            Some(_) => Standing::Removed,
+            None => Standing::Unverified,
+        }
+    }
+
+    /// Without a fresh roster, asks for one now and waits up to `patience` for it.
+    pub async fn verify(&self, endpoint: &str, patience: Duration) -> Standing {
+        let deadline = tokio::time::Instant::now() + patience;
+        loop {
+            let standing = self.standing(endpoint);
+            if standing != Standing::Unverified || tokio::time::Instant::now() >= deadline {
+                return standing;
+            }
+            self.wanted.notify_one();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Completes when `verify` needs a fresh roster.
+    pub async fn wanted(&self) {
+        self.wanted.notified().await;
     }
 }

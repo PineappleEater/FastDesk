@@ -583,6 +583,7 @@ fn emit_stream_health(
     max_attempts: u32,
     message: impl Into<String>,
 ) {
+    fastdesk_p2p::diag::note(&format!("client health {status} {attempt}/{max_attempts}"));
     let ev = StreamHealthEvent {
         status: status.to_string(),
         attempt,
@@ -7240,6 +7241,33 @@ async fn teardown_active_session_locked(
 async fn open_stream_window(
     app: AppHandle,
     state: State<'_, AppState>,
+    config: StreamConfig,
+    guest_uri: Option<String>,
+) -> Result<String, String> {
+    // A host that just started, woke up or changed networks may need a moment, and its
+    // addresses may have changed. Look it up again and retry.
+    let give_up = Instant::now() + CORE_RETRY_FOR;
+    loop {
+        let result = open_stream_attempt(&app, &state, config.clone(), guest_uri.clone()).await;
+        let Err(reason) = &result else { return result };
+        let Some(reason) = reason.strip_prefix(CORE_RETRY) else { return result };
+        if Instant::now() >= give_up || reason == fastdesk_core_proto::session::HOST_PAUSED {
+            return Err(reason.to_string());
+        }
+        if let Ok(rt) = ensure_p2p_runtime(&state).await {
+            let _ = tokio::time::timeout(Duration::from_secs(3), rt.discover_workspace_peers()).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Marks a failure of the current engine that a retry may fix.
+const CORE_RETRY: &str = "core-retry:";
+const CORE_RETRY_FOR: Duration = Duration::from_secs(20);
+
+async fn open_stream_attempt(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
     mut config: StreamConfig,
     guest_uri: Option<String>,
 ) -> Result<String, String> {
@@ -7377,6 +7405,10 @@ async fn open_stream_window(
                           rtt: Option<u32>,
                           pline: String,
                           cur_steps: &[ConnectStepItem]| {
+            fastdesk_p2p::diag::note(&format!(
+                "client {seq} {milestone} {status} at {} ms, {lmode} {rtt:?}",
+                t0.elapsed().as_millis()
+            ));
             let _ = app.emit(
                 "fastdesk-connect-stage",
                 ConnectStageEvent {
@@ -7626,6 +7658,12 @@ async fn open_stream_window(
                                 },
                             )
                             .await };
+                        if let Err(e) = &dial {
+                            fastdesk_p2p::diag::note(&format!("client {seq} dial failed: {e}"));
+                            if guest.is_none() && !fastdesk_core_proto::session::core_unsupported(e) {
+                                return Err(format!("{CORE_RETRY}{e}"));
+                            }
+                        }
                         if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
                             let path_st =
@@ -8315,6 +8353,7 @@ async fn open_stream_window(
                                             if first_video.is_some() && vf.meta.is_keyframe() {
                                                 if let Some((app, mut event)) = first_video.take() {
                                                     event.elapsed_ms = t0.elapsed().as_millis() as u64;
+                                                    fastdesk_p2p::diag::note(&format!("client {seq} keyframe at {} ms", event.elapsed_ms));
                                                     event.steps[3].state = "done".into();
                                                     event.steps[3].ms = Some(decoder_started.elapsed().as_millis() as u64);
                                                     event.steps[3].meta = "IDR".into();
@@ -8516,6 +8555,12 @@ async fn open_stream_window(
                                                         last_app_rtt_ms = None;
                                                         last_pong_at = None;
                                                         let st = app_c.state::<AppState>();
+                                                        fastdesk_p2p::diag::note(&format!(
+                                                            "client {core_session_id} link lost: {}, no control for {} ms, no video for {} ms",
+                                                            cli_c.current_connection().close_reason().map_or("open".into(), |r| r.to_string()),
+                                                            cli_c.ms_since_last_control(),
+                                                            cli_c.ms_since_last_video(),
+                                                        ));
                                                         if let Some(by) = cli_c.taken_over_by() {
                                                             health_notified_disconnected = true;
                                                             report_taken_over(&app_c, &st, by).await;
@@ -8951,9 +8996,12 @@ async fn open_stream_window(
                                     return Ok("live_stream_core".into());
                                 }
                                 Err(e) => {
-                                    eprintln!("[FastDesk Core] fallback to legacy engine: {e}");
+                                    fastdesk_p2p::diag::note(&format!("client {seq} handshake failed: {e}"));
                                     if let Some(ep) = owned_relay_ep {
                                         ep.close().await;
+                                    }
+                                    if guest.is_none() && !fastdesk_core_proto::session::core_unsupported(&e) {
+                                        return Err(format!("{CORE_RETRY}{e}"));
                                     }
                                     steps[0].state = "active".into();
                                     steps[0].ms = None;

@@ -907,9 +907,11 @@ fun StreamScreen(
                         if (st.stage == "error" || st.stage == "stopped") {
                             trace.failed()
                             clearRemoteInput(flushBeforeStop = true)
-                            val retry = established && st.isCoreEngine() && !st.hostRefused && st.takenOverBy == null
-                            retryIn = if (retry) reconnect.next() else null
-                            reconnecting = retryIn != null
+                            val retry = st.isCoreEngine() && !st.hostRefused && st.takenOverBy == null && tunnel.link_mode != "guest"
+                            retryIn = if (retry) reconnect.next(established) else null
+                            // Until the first picture, keep showing the connection steps.
+                            reconnecting = retryIn != null && established
+                            if (retryIn != null && !established) streamStatus = null
                             nativeSession.stop()
                             break
                         }

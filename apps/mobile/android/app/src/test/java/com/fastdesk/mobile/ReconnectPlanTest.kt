@@ -12,6 +12,8 @@ class ReconnectPlanTest {
         assertNull(plan.next())
         plan.reset()
         assertEquals(0L, plan.next())
+        plan.reset()
+        assertEquals(listOf(0L, 1_000L, 2_000L), generateSequence { plan.next(opened = false) }.toList())
     }
 
     @Test fun waitsForTheAppAndTheNetwork() {

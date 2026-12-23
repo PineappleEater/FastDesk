@@ -4160,6 +4160,23 @@ async fn run_sidecar_zk_p2p(
             ))
         });
 
+        // Start this first. Until the list of the user's devices is here, every device is turned away.
+        let membership_refresh = membership.clone().map(|policy| {
+            let view = cfg.to_workspace_relay_view();
+            let proxy = node.bypass_proxy_url().cloned();
+            tokio::spawn(async move {
+                loop {
+                    let fresh = fastdesk_p2p::device_group::refresh_policy(&view, &policy, proxy.as_ref())
+                        .await
+                        .is_ok();
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(if fresh { 20 } else { 3 })) => {}
+                        _ = policy.wanted() => tokio::time::sleep(Duration::from_millis(500)).await,
+                    }
+                }
+            })
+        });
+
         #[cfg(target_os = "windows")]
         let core_server = {
             let hn = host_name.clone();
@@ -4358,11 +4375,6 @@ async fn run_sidecar_zk_p2p(
             relay_opt
         );
         loop {
-            if let Some(policy) = membership.as_ref() {
-                let _ = fastdesk_p2p::device_group::refresh_policy(
-                    &cfg.to_workspace_relay_view(), policy, node.bypass_proxy_url(),
-                ).await;
-            }
             if host_paused.load(Ordering::Relaxed) {
                 if !was_paused {
                     was_paused = true;
@@ -4482,6 +4494,9 @@ async fn run_sidecar_zk_p2p(
             }
         }
         drop(beacon.take());
+        if let Some(task) = membership_refresh {
+            task.abort();
+        }
         acceptor.abort();
         for (sep, task) in standby_acceptors.drain(..) {
             task.abort();
