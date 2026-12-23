@@ -96,19 +96,3 @@ for theme, ink in [('light', '#1d1d1f'), ('dark', '#f0f6fc')]:
 </svg>
 '''
     (ROOT / f'assets/github/brand-lockup-{theme}.svg').write_text(lockup)
-
-# Standalone repository card. Keep the wordmark independent of OS theme.
-social = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640">
-  <defs>
-{defs}  </defs>
-  <rect width="1280" height="640" fill="#F6F7FA"/>
-  <g transform="translate(672 14) scale(1.18)">
-{planes}  </g>
-  <g font-family="Helvetica Neue, Helvetica, sans-serif">
-    <text x="86" y="284" font-size="110" font-weight="700" letter-spacing="-5" fill="#17181C">FastDesk</text>
-    <text x="91" y="361" font-size="42" fill="#41434A">Open-source remote desktop</text>
-    <text x="92" y="448" font-size="24" fill="#636571">Windows · macOS · iOS · iPadOS · Android</text>
-  </g>
-</svg>
-'''
-render(social, 1280, ROOT / 'assets/github/social-preview.png', 640)

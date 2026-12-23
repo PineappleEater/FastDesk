@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { MotionConfig } from "motion/react";
-import { AdvantagesSection } from "./components/AdvantagesSection";
-import { ChromaShowcase } from "./components/ChromaShowcase";
-import { DocsPage } from "./components/DocsPage";
-import { DOWNLOAD_ITEMS, DownloadSection } from "./components/DownloadSection";
-import { HeroDesktopDemo } from "./components/HeroDesktopDemo";
-import { MobileDeviceShowcase } from "./components/MobileDeviceShowcase";
-import { detectVisitorOs, Navbar, type PlatformKind, type SitePage } from "./components/Navbar";
-import { PrivacyPage } from "./components/PrivacyPage";
+import { flushSync } from "react-dom";
+import { DocPage } from "./components/DocPage";
+import { Home } from "./components/Home";
+import { Navbar, type SitePage } from "./components/Navbar";
+import { detectVisitorOs, type PlatformKind } from "./downloads";
 import { COPY, type Lang } from "./i18n";
-import { runViewTransition } from "./lib/motion";
+import { DOCS } from "./docsContent";
+import { privacyDoc } from "./privacyDoc";
+
+/** Fades between themes and pages where the browser can. */
+function runViewTransition(update: () => void) {
+  if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) update();
+  else document.startViewTransition(() => flushSync(update));
+}
 
 function detectInitialLang(): Lang {
   // Links such as /?lang=en from the READMEs open the matching language.
@@ -23,6 +26,16 @@ function detectInitialLang(): Lang {
   return navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
 }
 
+type Theme = "light" | "dark";
+
+function detectInitialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem("fastdesk_site_theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function readPageFromLocation(): SitePage {
   const path = window.location.pathname;
   if (path.startsWith("/docs")) return "docs";
@@ -31,12 +44,20 @@ function readPageFromLocation(): SitePage {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<Theme>(() => detectInitialTheme());
   const [lang, setLang] = useState<Lang>(() => detectInitialLang());
   const [detectedOs] = useState<PlatformKind>(() => detectVisitorOs());
   const [page, setPage] = useState<SitePage>(() => readPageFromLocation());
 
   const copy = COPY[lang];
+
+  function toggleTheme() {
+    const next = theme === "light" ? "dark" : "light";
+    try {
+      localStorage.setItem("fastdesk_site_theme", next);
+    } catch {}
+    runViewTransition(() => setTheme(next));
+  }
 
   function toggleLang() {
     // Drop ?lang= so a reload keeps the visitor's own choice.
@@ -54,7 +75,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-    document.title = page === "privacy" ? copy.privacy.pageTitle : copy.pageTitle;
+    document.title = page === "privacy" ? copy.privacy.pageTitle : page === "docs" ? `${DOCS[lang].title} · FastDesk` : copy.pageTitle;
     document.querySelector('meta[name="description"]')?.setAttribute("content", copy.pageDescription);
     try {
       localStorage.setItem("fastdesk_lang", lang);
@@ -99,49 +120,32 @@ export default function App() {
     }, 35);
   }, [page]);
 
-  const primaryItem =
-    DOWNLOAD_ITEMS.find((d) => d.id === detectedOs) ?? DOWNLOAD_ITEMS[0];
-
   return (
-    <MotionConfig reducedMotion="user">
+    <>
       <Navbar
         theme={theme}
-        onToggleTheme={() =>
-          runViewTransition(() => setTheme((t) => (t === "light" ? "dark" : "light")))
-        }
+        onToggleTheme={toggleTheme}
         lang={lang}
         onToggleLang={toggleLang}
-        detectedOs={detectedOs}
-        downloadHref={primaryItem.url}
+        os={detectedOs}
         activePage={page}
         onNavigate={navigateTo}
       />
       <main>
         {page === "docs" ? (
-          <DocsPage lang={lang} onBackHome={() => navigateTo("home")} />
+          <DocPage key="docs" doc={DOCS[lang]} />
         ) : page === "privacy" ? (
-          <PrivacyPage
-            lang={lang}
-            onBackHome={() => navigateTo("home")}
-            onOpenDocs={() => navigateTo("docs")}
-          />
+          <DocPage key="privacy" doc={privacyDoc(lang)} />
         ) : (
-          <>
-            <HeroDesktopDemo lang={lang} detectedOs={detectedOs} downloadHref={primaryItem.url} />
-            <MobileDeviceShowcase lang={lang} />
-            <ChromaShowcase lang={lang} />
-            <AdvantagesSection lang={lang} onOpenDocs={(hash) => navigateTo("docs", hash)} />
-            <DownloadSection lang={lang} detectedOs={detectedOs} onOpenDocs={(hash) => navigateTo("docs", hash)} />
-          </>
+          <Home lang={lang} theme={theme} os={detectedOs} onOpenDocs={(hash) => navigateTo("docs", hash)} />
         )}
       </main>
       <footer className="site-footer">
-        <div className="site-container site-footer-inner">
-          <span className="mono">{copy.footer.left}</span>
+        <div className="wrap site-footer-inner">
+          <span>{copy.footer.left}</span>
           <div className="site-footer-links">
             <a
               href="/docs"
-              className="footer-docs-link"
               onClick={(e) => {
                 e.preventDefault();
                 navigateTo("docs");
@@ -151,7 +155,6 @@ export default function App() {
             </a>
             <a
               href="/privacy"
-              className="footer-docs-link"
               onClick={(e) => {
                 e.preventDefault();
                 navigateTo("privacy");
@@ -159,10 +162,10 @@ export default function App() {
             >
               {copy.footer.privacyLink}
             </a>
-            <span>{copy.footer.right}</span>
+            <a href="https://github.com/PineappleEater/FastDesk" target="_blank" rel="noreferrer">{copy.footer.right}</a>
           </div>
         </div>
       </footer>
-    </MotionConfig>
+    </>
   );
 }

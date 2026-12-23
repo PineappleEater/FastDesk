@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- New website and README. Pictures come from the real apps instead of a simulated interface. The website follows the system's light or dark appearance and loads smaller fonts.
+
 ## [0.3.21] - 2026-12-24
 
 ### Changed

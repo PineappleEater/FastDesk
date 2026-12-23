@@ -1,134 +1,130 @@
-<div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/brand-lockup-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/brand-lockup-light.svg" />
-    <img src="assets/github/brand-lockup-light.svg" alt="FastDesk" width="230" />
-  </picture>
-  <p><strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
-  <p>
-    Open-source remote desktop for Windows, macOS, iOS, iPadOS and Android.<br />
-    120 Hz, 10-bit 4:4:4 color, direct end-to-end encrypted connections, no account.
-  </p>
-  <p>
-    <a href="https://github.com/PineappleEater/FastDesk/releases/latest"><img src="https://img.shields.io/github/v/release/PineappleEater/FastDesk?style=flat&labelColor=1f2328&color=0071e3&label=release" alt="Latest release" /></a>
-    <a href="https://github.com/PineappleEater/FastDesk/releases"><img src="https://img.shields.io/github/downloads/PineappleEater/FastDesk/total?style=flat&labelColor=1f2328&color=57606a&label=downloads" alt="Downloads" /></a>
-    <a href="#download"><img src="https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20iOS%20%C2%B7%20Android-57606a?style=flat&labelColor=1f2328" alt="Platforms: Windows, macOS, iOS, Android" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=1f2328" alt="License: GPL-3.0" /></a>
-    <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=1f2328" alt="LINUX DO community" /></a>
-  </p>
-  <p>
-    <a href="https://fastdesk.pages.dev/?lang=en">Website and live demo</a>
-    &nbsp;&middot;&nbsp;
-    <a href="#download">Download</a>
-    &nbsp;&middot;&nbsp;
-    <a href="#quick-start">Quick start</a>
-    &nbsp;&middot;&nbsp;
-    <a href="#self-hosted-relay">Self-hosted relay</a>
-    &nbsp;&middot;&nbsp;
-    <a href="CHANGELOG.md">Changelog</a>
-  </p>
-</div>
+<p align="right"><strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center">
-  <a href="https://fastdesk.pages.dev">
+<h1 align="center">
+  <a href="https://fastdesk.pages.dev/?lang=en">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/github/demo-dark.webp" />
-      <source media="(prefers-color-scheme: light)" srcset="assets/github/demo-light.webp" />
-      <img src="assets/github/demo-light.webp" alt="Connecting to a Windows host, opening Control Center and switching from the virtual display to the physical display" width="100%" />
+      <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-en-dark.webp" />
+      <img src="assets/github/hero-en-light.webp" alt="FastDesk. Leave your desk. Keep your computer. A computer and an iPhone show the same terminal." width="100%" />
     </picture>
   </a>
-</p>
-<p align="center">
-  <sub>Recorded from the interactive demo on <a href="https://fastdesk.pages.dev">fastdesk.pages.dev</a>, which uses sample data.</sub>
-</p>
-
-## Features
-
-- **Sharp text at 120 Hz.** The stream is HEVC 10-bit 4:4:4 at up to 120 fps, so code, small fonts and Chinese characters stay crisp. Devices that cannot decode 4:4:4 fall back to 4:2:0 or H.264 on their own.
-- **Direct and encrypted.** Devices find each other on the local network or connect peer-to-peer over QUIC. Traffic is end-to-end encrypted with keys created on your devices, and there is no account. A relay is used only when a direct path fails, and you can run your own.
-- **A display that fits the client.** On Windows hosts, FastDesk adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
-- **Several monitors.** Switch between remote monitors from the toolbar or with `Ctrl+Alt+1..9` (`⌃⌘1..9` on a Mac), or open two monitors in separate windows.
-- **Everyday tools.** Two-way clipboard for text and images, file transfer, port forwarding saved per device, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
-- **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with two rows of PC keys (Esc, Tab, Ctrl, Alt, Win, Copy, Paste and arrows). The controls stay beside the picture. They also work with hardware keyboards and mice and include a terminal for the host.
+</h1>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/mobile-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/mobile-light.webp" />
-    <img src="assets/github/mobile-light.webp" alt="FastDesk on iPad with a Magic Keyboard and on iPhone with the system keyboard and PC key row" width="100%" />
-  </picture>
+  FastDesk is an open-source remote desktop.<br />
+  Carry on with your Mac or Windows PC from a phone, an iPad or another computer.
 </p>
 
-To let Codex, Claude Code or another AI app on your Mac use your other computers, see [AI and MCP setup](docs/local-agent.md).
+<p align="center">
+  <a href="#download"><strong>Download</strong></a> &nbsp;·&nbsp;
+  <a href="https://fastdesk.pages.dev/?lang=en">Website</a> &nbsp;·&nbsp;
+  <a href="https://fastdesk.pages.dev/docs?lang=en">Docs</a> &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/PineappleEater/FastDesk/releases/latest"><img src="https://img.shields.io/github/v/release/PineappleEater/FastDesk?style=flat&labelColor=16141b&color=c2264b&label=release" alt="Latest release" /></a>
+  <a href="https://github.com/PineappleEater/FastDesk/releases"><img src="https://img.shields.io/github/downloads/PineappleEater/FastDesk/total?style=flat&labelColor=16141b&color=57606a&label=downloads" alt="Downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-57606a?style=flat&labelColor=16141b" alt="License: GPL-3.0" /></a>
+  <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=16141b" alt="LINUX DO community" /></a>
+</p>
+
+## Finish it from your phone
+
+Computer screens are made for a mouse. We rebuilt how fingers work on them, starting with five things you do every day.
+
+<img src="assets/github/five-en.webp" alt="Five phones: a tap beside a small button, selected text with a Copy button, typing with two rows of computer keys, a trackpad with a scroll strip, and an AI asking to commit" width="100%" />
+
+- **Hit small buttons.** A tap on the empty space beside a button goes to that button. Needs iOS 17.4 or later, and you can turn it off.
+- **Select and copy.** Drag over some text and Copy appears beside your finger. What you copy on the computer is ready to paste on your phone.
+- **Type in any language.** Use your phone's own keyboard, with dictation and Chinese input. Esc, Ctrl, arrows and the other keys a phone lacks sit in two rows above it.
+- **Scroll long pages.** Slide on the picture, or switch to a trackpad with left and right keys and a scroll strip.
+- **Answer your AI.** Let Codex or Claude Code keep working on the computer. When it stops to ask, look at the result and tap to confirm.
+
+## Turn your iPad sideways and it is a computer
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/ipad-en-dark.webp" />
+  <img src="assets/github/ipad-en-light.webp" alt="FastDesk on an iPad showing a Windows desktop, with the controls on the left and the trackpad and scroll strip on the right" width="100%" />
+</picture>
+
+The picture, the trackpad and the left key each have their own side. A keyboard and mouse work too. On Windows, FastDesk adds a display in the size of your iPad, so nothing is stretched and there are no black bars.
+
+## From another computer, text stays sharp
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/desk-en-dark.webp" />
+  <img src="assets/github/desk-en-light.webp" alt="FastDesk on the desktop with the device list on the left and a live picture of the studio PC" width="100%" />
+</picture>
+
+- **Up to 120 Hz with full color.** Small text, code and thin strokes look the way they do in front of that computer.
+- **Several displays.** Switch with a click, or open two displays in two windows.
+- **Files and clipboard.** Text, images and files move directly between both computers.
+- **Privacy.** The other computer's screen stays black while you work.
+- **Mac and Windows together.** `⌘ C` becomes `Ctrl C` on its own.
+- **The rest is there too.** Terminal, port forwarding, Wake-on-LAN and unlocking a locked Windows PC.
+
+You see the color difference in colored text. Many remote desktops save data by dropping most of the color resolution. FastDesk keeps it by default, and falls back to a compatible format when a device needs it.
+
+| FastDesk, 4:4:4 10-bit | Common, 4:2:0 8-bit |
+| :---: | :---: |
+| <img src="assets/github/chroma-444-en.png" alt="Red, green and blue terminal text with clean edges" width="100%" /> | <img src="assets/github/chroma-420-en.png" alt="The same text with soft, smeared colors" width="100%" /> |
+
+<sub>One frame encoded both ways with x265, then enlarged. Not retouched.</sub>
+
+## Or hand the computer to your AI
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/ai-en-dark.webp" />
+  <img src="assets/github/ai-en-light.webp" alt="The AI page in FastDesk's settings, with one switch for each computer" width="100%" />
+</picture>
+
+Turn on one switch on your Mac, and Codex, Claude Code or another AI app can use that computer: see its screen, click, run commands and copy files. Allow each computer once and turn it off at any time. AI stops and waits as soon as you touch the mouse or keyboard.
+
+```bash
+codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp
+```
+
+Every program on that Mac can then use the computer, and what the AI sees may be sent to its provider. Read [AI and MCP setup](docs/local-agent.md) before you turn it on.
+
+## The connection is yours
+
+- **No account.** Scan a code, compare eight characters on both screens and choose **Allow**.
+- **Direct first.** Your devices talk to each other directly. A relay is used only when that fails.
+- **End-to-end encrypted.** Keys are created on your devices and stay there. A relay sees nothing but encrypted data.
+- **Your own relay, or none.** [Run one](#self-hosted-relay) on a small server, or turn relaying off.
+- **Free, with all code public.** GPL-3.0 and no paid version.
 
 ## Download
 
-| Platform | Download | Notes |
+| | Download | Before you install |
 | --- | --- | --- |
-| macOS 13+ (Apple Silicon) | [DMG](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | The app is not notarized yet. On first launch, allow it in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
-| Windows 10/11 (x64) | [Installer](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [Portable ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer sets up the host service, the SudoVDA virtual display driver and firewall rules. The portable build works as a controller. To host from it, run the included `bootstrap_host.ps1`. |
-| iOS / iPadOS 16+ | [IPA](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | The `.ipa` is unsigned. Install it with AltStore, SideStore or Sideloadly and a free Apple ID, or build it with Xcode. |
-| Android 8.0+ | [APK](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | Supports `arm64-v8a` and `x86_64`. If the signing certificate changes, follow [Android upgrades](apps/mobile/ANDROID_RELEASE.md) before reinstalling. |
-| Linux (relay only) | [Server binary](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional relay and discovery server for your own VPS. There is no Linux desktop app yet. |
+| **macOS** 13+<br />Apple Silicon | [FastDesk.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | Not notarized yet. Allow it once in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
+| **Windows** 10/11<br />x64 | [Installer](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [Portable ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer adds the host service, the virtual display driver and firewall rules. Use the portable version to control other computers. To host from it, run `bootstrap_host.ps1`. |
+| **iPhone, iPad**<br />iOS 16+ | [FastDesk.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | Not in the App Store yet. Install it with AltStore, SideStore or Sideloadly and your Apple ID, or build it with Xcode. |
+| **Android** 8.0+ | [FastDesk.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | `arm64-v8a` and `x86_64`. Upgrading from v0.3.18 or older? Read [Android upgrades](apps/mobile/ANDROID_RELEASE.md). |
+| **Linux**<br />relay only | [fastdesk-server](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional [relay and discovery server](#self-hosted-relay). There is no Linux desktop app yet. |
 
-Every release is built by GitHub Actions and ships with `SHA256SUMS.txt`. The desktop app checks for updates and verifies them before installing.
+GitHub Actions builds every release and publishes `SHA256SUMS.txt`. The desktop app verifies updates before installing them.
 
 ## Quick start
 
-1. Install FastDesk on the computer you want to reach (the host) and on the device you will use to control it.
-2. On the first computer, choose **Add Device** in the sidebar. Scan the QR code with the second device, or copy the invitation and paste it there. An invitation lasts five minutes.
-3. The first computer asks about the new device. Check that both show the same eight-character code, then choose **Allow**.
-4. The host shows up in the device list. Click it to open the remote window.
+1. Install FastDesk on the computer you want to reach, then on the device you carry.
+2. On the computer, choose **Add Device**. Scan the code with your phone, or paste the invitation on another computer. It lasts five minutes.
+3. Check that both screens show the same eight characters, then choose **Allow**.
+4. Open the computer from the device list.
 
-If you paired devices before v0.3.19, choose **Enable sync** under **Add Device → My devices** first. See [device sync](docs/DEVICE_SYNC.md).
-
-## Questions
-
-**Is it free?** Yes. FastDesk is GPL-3.0 and has no paid tier.
-
-**Do I need an account?** No. A new device joins with a QR code or link, and you approve it on a device you already use. Keys stay on your devices.
-
-**Which relay does it use?** Direct connections come first. When none works, traffic goes through a public relay in Shenzhen that the project runs. The relay forwards encrypted packets and cannot read them. You can turn relaying off or [run your own](#self-hosted-relay).
-
-**macOS says the app cannot be opened.** It is not notarized yet. See the note under [Download](#download).
-
-**Does it run on Linux?** Only the relay server for now.
-
-## How it compares
-
-| | FastDesk | Moonlight + Apollo | RustDesk / Parsec |
-| --- | :---: | :---: | :---: |
-| 120 Hz HEVC 10-bit 4:4:4 without a paid plan | Yes, with automatic fallback | Yes | Paid, or 4:2:0 by default |
-| Host software for Windows and macOS included | Yes | Separate host install | Yes |
-| Virtual display, privacy curtain, monitor tabs and second window | Built in | Host side only, single window | Partial or paid |
-| Pairing without an account, self-hosted relay | Built in | Manual VPN or port forwarding | Cloud relay or self-hosted |
-| Clipboard, file transfer and Cmd↔Ctrl | Built in | Host side or manual | Partial |
-
-## 10-bit 4:4:4 vs. 4:2:0
-
-Most remote desktop tools send 4:2:0 video, which keeps brightness at full resolution but halves color resolution in both directions. Colored code on a dark background and thin Chinese strokes turn soft. The crops below come from a real `libx265` encode of the same frame, enlarged 4×.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/chroma-dark.webp" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/chroma-light.webp" />
-    <img src="assets/github/chroma-light.webp" alt="HEVC 10-bit 4:4:4 and 8-bit 4:2:0 compared on colored code and Chinese text" width="100%" />
-  </picture>
-</p>
+Paired before v0.3.19? Choose **Enable sync** under **Add Device → My devices** first. See [device sync](docs/DEVICE_SYNC.md). For gestures, display modes and common problems, see the [docs](https://fastdesk.pages.dev/docs?lang=en).
 
 ## How it works
 
-FastDesk keeps video and interface apart. On the desktop, the stream is drawn in a native window (`NSWindow` on macOS, `Win32` on Windows) straight from the hardware decoder, and Tauri provides only the device console and the toolbar. Video, audio, input and control share one authenticated QUIC connection with forward error correction and adaptive bitrate.
+The host captures and encodes the screen in hardware. The picture travels over one authenticated QUIC connection together with sound, input and control, with forward error correction and a bitrate that follows the network. The client decodes in hardware and draws straight into a native window.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/github/architecture-light.svg" />
-    <img src="assets/github/architecture-light.svg" alt="FastDesk architecture: host capture and encode, connection paths, end-to-end encryption, and client decode and display" width="100%" />
-  </picture>
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-dark.svg" />
+  <img src="assets/github/architecture-light.svg" alt="FastDesk architecture: host capture and encode, connection paths, end-to-end encryption, and client decode and display" width="100%" />
+</picture>
 
-The wire protocol, Sidecar API and key handling are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [apps/mobile/README.md](apps/mobile/README.md).
+More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [apps/mobile/README.md](apps/mobile/README.md).
 
 <details>
 <summary><strong>Hardware support</strong></summary>
@@ -143,7 +139,8 @@ FastDesk checks the encoders and decoders of both devices when a session starts.
 | macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |
 | macOS client, Intel | Automatic fallback | Drops to HEVC 4:2:0 or H.264 based on `VTIsHardwareDecodeSupported`. |
 | Windows client, x64 | Verified on NVIDIA and Intel | `D3D11VA → DXGI SwapChain` zero-copy. 10-bit 4:4:4 (`DXGI_FORMAT_Y410`) where the GPU supports it: 1.0 ms per frame on an RTX 5090, 4.7 ms on an Intel Core Ultra iGPU. Falls back to `P010` 4:2:0 or H.264. |
-| iOS, iPadOS and Android clients | Build and core verified | Shared Rust core. `AVSampleBufferDisplayLayer` on iOS, `MediaCodec` on Android. Apollo/Moonlight hosts are supported as a fallback. |
+| iOS and iPadOS clients | Verified on iPhone | Shared Rust core, `AVSampleBufferDisplayLayer`. Apollo/Moonlight hosts are supported as a fallback. |
+| Android client | Tested in emulators, not yet on a phone | Shared Rust core, `MediaCodec`. Apollo/Moonlight hosts are supported as a fallback. |
 | Linux | Relay only | `fastdesk-server` relay and discovery binary for `x86_64`. |
 
 </details>
@@ -186,6 +183,16 @@ To run your own relay and discovery service on a Linux VPS, run this from your c
 ```bash
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10
 ```
+
+Useful options:
+
+| Option | What it does |
+| --- | --- |
+| `--quota-gb 50` | Monthly relay traffic per token, 50 GB by default |
+| `--max-mbps 25` | Bandwidth per client, 25 Mbps by default |
+| `--domain relay.example.com` | Use an HTTPS domain in the generated addresses |
+| `--require-token true` | Only relay for clients that have the token |
+| `--uninstall` | Remove the service, its binary and its configuration |
 
 Or run the release binary on the VPS without cloning the repository. It uses about 15–30 MB of memory. If the script runs on a small machine that cannot download from GitHub, add `--bin ./fastdesk-server-linux-x64`.
 
