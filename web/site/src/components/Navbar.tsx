@@ -41,7 +41,8 @@ export function Navbar({ theme, onToggleTheme, lang, onToggleLang, os, activePag
           FastDesk
         </a>
         <nav aria-label={nav.menu}>
-          <a href="/#phone" onClick={go("home", "phone")}>{nav.phone}</a>
+          <a href="/#speed" onClick={go("home", "speed")}>{nav.speed}</a>
+          <a href="/#modes" onClick={go("home", "modes")}>{nav.phone}</a>
           <a href="/#desktop" onClick={go("home", "desktop")}>{nav.desktop}</a>
           <a href="/#ai" onClick={go("home", "ai")}>{nav.ai}</a>
           <a href="/docs" aria-current={activePage === "docs" ? "page" : undefined} onClick={go("docs")}>{nav.docs}</a>

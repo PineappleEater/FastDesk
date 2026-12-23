@@ -21,10 +21,10 @@ export function Console({ lang, theme, alt }: P & { alt: string }) {
 }
 const CONSOLE = [1500, 2300, 1800, 2200, 300, 3200] as const;
 
-const Mini = ({ children, className = "" }: { children: React.ReactNode; className?: string }) => (
+export const Mini = ({ children, className = "" }: { children: React.ReactNode; className?: string }) => (
   <Fit w={400} h={260} className={`mini ${className}`}>{children}</Fit>
 );
-function useMini(steps: readonly number[], rest: number) {
+export function useMini(steps: readonly number[], rest: number) {
   const ref = useRef<HTMLDivElement>(null);
   return [ref, useScene(steps, useOnScreen(ref, "-8% 0px -8% 0px"), rest)] as const;
 }

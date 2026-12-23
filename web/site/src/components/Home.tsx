@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Desktop } from "../demo/Desktop";
 import { AiSwitch, Compare, Console, Displays, Files, Keys, Paths, Privacy } from "../demo/Features";
 import { Fit, stillMotion, useOnScreen, useScene } from "../demo/motion";
+import { Edge, PhoneKeys, Tune, ZoomIn } from "../demo/Details";
+import { ModePhone, useModes } from "../demo/Modes";
 import { HeroPhone, PhoneFrame, SCENES } from "../demo/Phone";
+import { Clicks, Rates, Reconnect, Weak } from "../demo/Speed";
 import { Tablet } from "../demo/Tablet";
 import { DOWNLOADS, REPO, type PlatformKind } from "../downloads";
 import { HOME, type StepId } from "../homeCopy";
@@ -55,6 +58,61 @@ function Hero({ lang, theme, children }: { lang: Lang; theme: Theme; children: R
           <div className="hero-screen"><div className="monitor"><div className="screen"><Fit w={1280} h={800}><Desktop lang={lang} stage={stage} /></Fit></div></div></div>
           <div className="hero-phone"><HeroPhone lang={lang} theme={theme} stage={stage} finger={step === 4 ? 1 : step === 5 ? 2 : 0} /></div>
         </div>
+      </div>
+    </section>
+  );
+}
+
+function Speed({ lang }: { lang: Lang }) {
+  const c = HOME[lang].speed;
+  return (
+    <section id="speed" className="speed wrap">
+      <Rise as="header" className="head"><h2>{c.title}</h2><p>{c.lead}</p></Rise>
+      <div className="speed-clicks">
+        <div><h3>{c.clicks.title}</h3><p>{c.clicks.body}</p></div>
+        <Clicks label={c.clicks.label} unit={c.clicks.unit} middle={c.clicks.middle} />
+      </div>
+      <div className="speed-pair">
+        <div><h3>{c.rates.title}</h3><p>{c.rates.body}</p><Rates fast={c.rates.fast} slow={c.rates.slow} /></div>
+        <div><h3>{c.drop.title}</h3><p>{c.drop.body}</p><Reconnect lang={lang} label={c.drop.label} /></div>
+      </div>
+      <div className="speed-weak">
+        <h3>{c.weak.title}</h3><p>{c.weak.body}</p>
+        <Weak lang={lang} panes={c.weak.panes as Parameters<typeof Weak>[0]["panes"]} />
+      </div>
+      <p className="fine">{c.note}</p>
+    </section>
+  );
+}
+
+function Modes({ lang, theme }: { lang: Lang; theme: Theme }) {
+  const c = HOME[lang].modes;
+  const stage = useRef<HTMLDivElement>(null);
+  const on = useOnScreen(stage, "-25% 0px -25% 0px");
+  const { active, pick } = useModes(on);
+  const [gesture, show] = useState(-1);
+  return (
+    <section id="modes" className="modes wrap">
+      <Rise as="header" className="head"><h2>{c.title}</h2><p>{c.lead}</p></Rise>
+      <div className="modes-tabs" role="group" aria-label={c.label}>
+        {c.items.map((m) => <button key={m.id} type="button" aria-pressed={active === m.id} onClick={() => pick(m.id)}>{m.name}</button>)}
+      </div>
+      <div ref={stage} className="stage modes-stage" aria-hidden="true">
+        <Scenery theme={theme} pan={(c.items.findIndex((m) => m.id === active) - 1) * 4} />
+        {c.items.map((m) => (
+          <div key={m.id} className={active === m.id ? "is-on" : ""} onClick={() => pick(m.id)}>
+            <ModePhone id={m.id} lang={lang} active={active === m.id} playing={on} show={show} />
+          </div>
+        ))}
+      </div>
+      <div className="modes-text">
+        {c.items.map((m) => (
+          <div key={m.id} className={active === m.id ? "is-on" : ""}>
+            <h3>{m.name}</h3>
+            <p>{m.when}</p>
+            <dl>{m.gestures.map(([name, does], i) => <div key={name} className={active === m.id && gesture === i ? "on" : ""}><dt>{name}</dt><dd>{does}</dd></div>)}</dl>
+          </div>
+        ))}
       </div>
     </section>
   );
@@ -130,6 +188,7 @@ function InlineStage({ id, lang, title }: { id: StepId; lang: Lang; title: strin
 }
 
 const FEATURES = [Displays, Files, Privacy, Keys];
+const DETAILS = [ZoomIn, Edge, PhoneKeys, Tune];
 
 export function Home({ lang, theme, os, onOpenDocs }: { lang: Lang; theme: Theme; os: PlatformKind; onOpenDocs: (hash?: string) => void }) {
   const c = HOME[lang];
@@ -151,7 +210,15 @@ export function Home({ lang, theme, os, onOpenDocs }: { lang: Lang; theme: Theme
         <p className="fine">{c.hero.facts}</p>
       </Hero>
 
+      <Speed lang={lang} />
+      <Modes lang={lang} theme={theme} />
       <Steps lang={lang} theme={theme} />
+      <dl className="four details wrap">
+        {c.details.map((r, i) => {
+          const Demo = DETAILS[i];
+          return <div key={r.title}><dt>{r.title}</dt><dd>{r.body}</dd><dd className="four-demo" aria-hidden="true"><Demo lang={lang} /></dd></div>;
+        })}
+      </dl>
 
       <section id="ipad" className="ipad">
         <Tablet lang={lang} theme={theme}>

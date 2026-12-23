@@ -4,7 +4,7 @@ export const stillMotion = () => matchMedia("(prefers-reduced-motion: reduce)").
 
 /** Slows every scene down while pictures for the README are taken, and notes when it began. */
 type Recorder = { __slow?: number; __began?: number };
-const pace = () => (window as Recorder).__slow ?? 1;
+export const pace = () => (window as Recorder).__slow ?? 1;
 
 /** Walks through a scene: each number is how long that step stays, in ms. Without motion it shows `rest`. */
 export function useScene(steps: readonly number[], playing: boolean, rest: number): number {

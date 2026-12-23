@@ -3,7 +3,7 @@ import type { Lang } from "../i18n";
 import { Chat, Desktop, Handbook, Sheet, Taskbar, Terminal, Window } from "./Desktop";
 import { Fit, stillMotion, useScene } from "./motion";
 
-const shot = (name: string) => `/shots/${name}.webp`;
+export const shot = (name: string) => `/shots/${name}.webp`;
 
 export function PhoneFrame({ children, className = "", night }: { children: ReactNode; className?: string; night?: boolean }) {
   return (
@@ -33,7 +33,7 @@ function useAnswer(root: RefObject<HTMLElement | null>, step: number): [number, 
 }
 
 /** The remote picture sits below the camera area, 440 points wide. It is drawn 460 wide, as on a real phone-sized display. */
-const Picture = ({ h, children }: { h: number; children: ReactNode }) => (
+export const Picture = ({ h, children }: { h: number; children: ReactNode }) => (
   <div className="p-picture" style={{ height: h }}><div style={{ width: 460, height: h / (440 / 460) }}>{children}</div></div>
 );
 

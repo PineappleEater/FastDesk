@@ -4,6 +4,7 @@ export interface SiteCopy {
   pageTitle: string;
   pageDescription: string;
   nav: {
+    speed: string;
     phone: string;
     desktop: string;
     ai: string;
@@ -91,6 +92,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     pageTitle: "FastDesk · 离开座位，电脑还在手边",
     pageDescription: "开源的远程桌面。用手机、iPad 或另一台电脑，接着用你的 Mac 和 Windows。免费，端到端加密，不用注册账号。",
     nav: {
+      speed: "性能",
       phone: "手机和 iPad",
       desktop: "电脑",
       ai: "AI",
@@ -227,6 +229,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     pageTitle: "FastDesk · Leave your desk. Keep your computer.",
     pageDescription: "Open-source remote desktop. Carry on with your Mac or Windows PC from a phone, an iPad or another computer. Free, end-to-end encrypted, no account.",
     nav: {
+      speed: "Speed",
       phone: "Phone and iPad",
       desktop: "Desktop",
       ai: "AI",

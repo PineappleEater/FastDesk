@@ -1,6 +1,7 @@
 import type { Lang } from "./i18n";
 
 export type StepId = "tap" | "copy" | "type" | "page" | "agent";
+export type ModeId = "direct" | "pad" | "full";
 
 const zh = {
   hero: {
@@ -10,6 +11,35 @@ const zh = {
     facts: "免费，不用注册账号",
     alt: "一台电脑和一部 iPhone 显示着同一个终端，手机上正准备确认提交",
   },
+  speed: {
+    title: "点下去，画面就跟上来",
+    lead: "两台设备直接通信，每秒最多 120 帧。网络差也尽量不卡，断了自己接回来。",
+    clicks: { title: "约 30 毫秒，新画面就到", body: "这是一次实测里的全部 24 次点击，慢放 50 倍。每个点是一次点击等到新画面的时间，其中 21 次不到 50 毫秒。", label: "24 次点击的延迟分布，单位毫秒，中位数 31 毫秒", unit: "毫秒", middle: "一半在 31 毫秒以内" },
+    rates: { title: "每秒 119 帧，几乎不丢", body: "拖一下窗口，每个位置都看得到。实测 99.9% 的画面都送到了。下面慢放 10 倍。", fast: "FastDesk，每秒 119 帧", slow: "每秒 30 帧" },
+    drop: { title: "断了，自己接回来", body: "信号断开时，画面停在最后一帧，后台一直重试。10 秒内接上，桌面还在原处，约 0.5 秒就有画面。", label: "手机上显示正在重新连接，最后一帧画面保留着，随后恢复" },
+    weak: {
+      title: "网络很差，也能接着用",
+      body: "一条很差的中继线路：带宽 1.5 Mbps，往返 200 毫秒，丢包 0.5%。三个画面滚动的是同一页，第一个就是那台电脑。",
+      panes: [{ name: "那台电脑上", fact: "正在滚动" }, { name: "现在的 FastDesk", fact: "每秒 57–59 帧，慢 0.2 秒以内" }, { name: "改进之前", fact: "每秒 3 帧，慢 5 秒多" }],
+    },
+    note: "2026 年 12 月实测。延迟和帧率：RTX 5090 笔记本连到 M4 Pro 的 Mac，校园网 Wi-Fi，点对点直连，2560 × 1600，4:4:4 10-bit。延迟从发出点击算到新画面到达，不含本机解码和显示。重连从线路接通算起，10 次的中位数。弱网是本机模拟的线路，演示按测到的帧率和延迟重放。",
+  },
+  modes: {
+    title: "三种操作方式，随时换",
+    lead: "看网页、改表格、点很小的图标，顺手的方式不一样。在“操作”里点一下就能换，选过的会记住。",
+    label: "操作方式",
+    items: [
+      { id: "direct" as ModeId, name: "直接触控", when: "看网页、点按钮，最快。", gestures: [["单指滑动", "翻页"], ["点一下再按住", "拖动、选文字"], ["轻点", "点那里"]] },
+      { id: "pad" as ModeId, name: "下方触控板", when: "要用左右键，或者一次用很久。", gestures: [["在触控板上滑", "移动光标"], ["左键、右键", "单击，也能按住"], ["滚动条", "翻长页面"]] },
+      { id: "full" as ModeId, name: "全屏触控板", when: "目标很小，手指不想挡住它。", gestures: [["在任何位置滑", "移动光标，快划走得远"], ["轻点", "在光标处单击"], ["双指轻点", "在光标处右键"]] },
+    ],
+  },
+  details: [
+    { title: "操作时放大", body: "移动光标或打字时，指针附近自动放大，最多 2 倍。停手两秒就恢复。iPhone 和 iPad 可用。" },
+    { title: "拖到边缘，画面跟着走", body: "放大后选文字或拖东西，手指靠近边缘，外面的画面会自己移进来。" },
+    { title: "电脑上的键都在", body: "Ctrl、Alt、Win、Esc 和方向键排成两行，贴着手机键盘。按 Fn 换成 F1–F12。" },
+    { title: "手感自己调", body: "滚动速度、放大倍数、吸附小按钮，都在同一个面板里。" },
+  ],
   steps: {
     title: "在手机上，把电脑上的事做完",
     lead: "电脑界面是给鼠标设计的。我们重做了手指的操作方式，先让这五件事顺手。",
@@ -81,6 +111,35 @@ const en: typeof zh = {
     facts: "Free, no account needed",
     alt: "A computer and an iPhone showing the same terminal, with the phone about to confirm a commit",
   },
+  speed: {
+    title: "Click, and the picture is there",
+    lead: "Your devices talk to each other directly, at up to 120 frames a second. On a poor network it keeps moving, and after a drop it comes back on its own.",
+    clicks: { title: "A new picture in about 30 ms", body: "All 24 clicks of one recorded session, 50 times slower. Each dot is how long one click waited for its new picture. 21 of them took less than 50 ms.", label: "Delay of 24 clicks in milliseconds, with a median of 31 ms", unit: "ms", middle: "Half arrive within 31 ms" },
+    rates: { title: "119 frames a second, almost none lost", body: "Drag a window and you see every place it passes. In our test 99.9% of the pictures arrived. Shown 10 times slower.", fast: "FastDesk, 119 frames a second", slow: "30 frames a second" },
+    drop: { title: "Drops, then comes back on its own", body: "When the signal goes, the last picture stays and FastDesk keeps trying. Back within 10 seconds, your desktop is where you left it and shows up in about 0.5 s.", label: "A phone showing Reconnecting above the last picture, then the live picture again" },
+    weak: {
+      title: "Still usable on a bad network",
+      body: "A poor relay link: 1.5 Mbps, 200 ms round trip and 0.5% packet loss. The same page is scrolling in all three. The first is the computer itself.",
+      panes: [{ name: "On the computer", fact: "Scrolling" }, { name: "FastDesk now", fact: "57–59 fps, under 0.2 s behind" }, { name: "Before our changes", fact: "3 fps, over 5 s behind" }],
+    },
+    note: "Measured in December 2026. Delay and frame rate: a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. Delay runs from sending the click to receiving the new picture, without decoding and display on the Mac. Reconnecting is counted from the moment the route is up, median of 10. The poor network was simulated on one computer, and the demonstration replays the frame rates and delays we measured.",
+  },
+  modes: {
+    title: "Three ways to control it",
+    lead: "Reading a page, editing a sheet and hitting a tiny icon each ask for something different. Switch under Input with one tap. FastDesk remembers your choice.",
+    label: "Input mode",
+    items: [
+      { id: "direct", name: "Direct touch", when: "Fastest for reading and pressing buttons.", gestures: [["Slide", "Scroll"], ["Tap, then hold", "Drag or select text"], ["Tap", "Click there"]] },
+      { id: "pad", name: "Trackpad", when: "For real mouse keys and longer work.", gestures: [["Slide on the pad", "Move the pointer"], ["Left and right keys", "Click or hold"], ["Scroll strip", "Scroll long pages"]] },
+      { id: "full", name: "Full trackpad", when: "For tiny targets your finger would cover.", gestures: [["Slide anywhere", "Move the pointer"], ["Tap", "Click at the pointer"], ["Two-finger tap", "Right-click"]] },
+    ],
+  },
+  details: [
+    { title: "Zoom while working", body: "The picture grows around the pointer while you move or type, up to 2×, and returns two seconds after you stop. On iPhone and iPad." },
+    { title: "The edge brings in more", body: "Select or drag on an enlarged picture, and it moves along when your finger gets close to the edge." },
+    { title: "The keys a phone lacks", body: "Ctrl, Alt, Win, Esc and the arrows sit in two rows above your keyboard. Fn turns them into F1 to F12." },
+    { title: "Set it to your hand", body: "Scroll speed, zoom and help with small buttons are all in one panel." },
+  ],
   steps: {
     title: "Finish it from your phone",
     lead: "Computer screens are made for a mouse. We rebuilt how fingers work on them, starting with five things you do every day.",

@@ -28,6 +28,41 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=16141b" alt="LINUX DO 社区" /></a>
 </p>
 
+## 点下去，画面就跟上来
+
+两台设备直接通信，每秒最多 120 帧。网络差也尽量不卡，断了自己接回来。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/clicks-zh-dark.webp" />
+  <img src="assets/github/clicks-zh-light.webp" alt="24 次点击的延迟分布，中位数 31 毫秒，21 次不到 50 毫秒" width="100%" />
+</picture>
+
+<sub>一次实测里的全部 24 次点击，慢放 50 倍。每个点是一次点击等到新画面的时间，单位毫秒。</sub>
+
+| | 实测 |
+| --- | --- |
+| **点击到新画面到达** | 一半在 31 毫秒以内，24 次里有 21 次不到 50 毫秒 |
+| **帧率** | 每秒 119 帧，99.9% 的画面都送到了 |
+| **10 秒内重新连上** | 桌面还在原处，约 0.5 秒就有画面 |
+| **很差的中继线路** | 每秒 57–59 帧，慢 0.2 秒以内。改进之前是每秒 3 帧，慢 5 秒多 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/weak-zh-dark.webp" />
+  <img src="assets/github/weak-zh-light.webp" alt="同一个页面在滚动：那台电脑上、现在的 FastDesk、改进之前" width="100%" />
+</picture>
+
+<sub>2026 年 12 月实测。延迟和帧率：RTX 5090 笔记本连到 M4 Pro 的 Mac，校园网 Wi-Fi，点对点直连，2560 × 1600，4:4:4 10-bit，延迟不含本机解码和显示。重连从线路接通算起，10 次的中位数。弱网是本机模拟的线路：1.5 Mbps，往返 200 毫秒，丢包 0.5%，动图按测到的帧率和延迟重放。详见[弱网测试](docs/WEAK_NETWORK_TESTING.md)（英文）。</sub>
+
+## 三种操作方式，随时换
+
+看网页、改表格、点很小的图标，顺手的方式不一样。在**操作**里点一下就能换，选过的会记住。
+
+| 直接触控 | 下方触控板 | 全屏触控板 |
+| :---: | :---: | :---: |
+| <img src="assets/github/mode-direct-zh.webp" alt="直接触控：滑动翻页，拖动选中一句话，点任务栏打开终端" width="100%" /> | <img src="assets/github/mode-pad-zh.webp" alt="下方触控板：移动光标，按左键打开表格，按右键出菜单，用滚动条翻页" width="100%" /> | <img src="assets/github/mode-full-zh.webp" alt="全屏触控板：手指在下方滑动，光标点中上方的小图标，双指轻点出右键菜单" width="100%" /> |
+| 看网页、点按钮，最快 | 要用左右键，或者一次用很久 | 目标很小，手指不想挡住它 |
+| 滑动翻页，轻点就是点那里，点一下再按住是拖动 | 滑动移动光标，有左键、右键和滚动条 | 在任何位置滑都能移动光标，轻点单击，双指轻点右键 |
+
 ## 在手机上，把电脑上的事做完
 
 电脑界面是给鼠标设计的。我们重做了手指的操作方式，先让这五件事顺手。
@@ -45,6 +80,8 @@
 - **打中文。** 用你手机上的输入法，拼音、手写、听写都行。手机上没有的 Esc、Ctrl 和方向键，排成两行放在键盘上方。
 - **翻长页面。** 在画面上滑动就能翻页，也可以换成触控板，有左右键和滚动条。
 - **给 AI 回话。** 让 Codex 或 Claude Code 在电脑上继续干活。它停下来问你时，看一眼结果，点一下确认。
+
+手机上还有这些：放大后拖到边缘，画面跟着走；滚动速度自己调；在 iPhone 和 iPad 上，移动光标或打字时，指针附近可以自动放大。
 
 ## iPad 横过来，就是一台电脑
 

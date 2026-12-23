@@ -109,7 +109,7 @@ const ROWS: [string, string, string, string][] = [
   ["桌子", "Desk", "z", "899"], ["台灯", "Lamp", "l", "159"], ["摄像头", "Webcam", "c", "420"], ["纸张", "Paper", "l", "62"], ["快递", "Shipping", "z", "137"], ["维修", "Repairs", "c", "530"], ["培训", "Training", "l", "1,900"], ["咖啡", "Coffee", "z", "208"], ["清洁", "Cleaning", "c", "260"], ["水电", "Power", "l", "745"],
 ];
 
-export function Sheet({ lang, filtered, pressed }: Props & { filtered: boolean; pressed: boolean }) {
+export function Sheet({ lang, filtered, pressed, scroll = 0, row }: Props & { filtered?: boolean; pressed?: boolean; scroll?: number; row?: number }) {
   const t = pick(lang);
   const people: Record<string, string> = { z: t("小周", "Zoe"), c: t("老陈", "Chen"), l: t("小林", "Lin") };
   const tools = ["M8 5L4 9l4 4M4 9h8a4 4 0 010 8h-2", "M12 5l4 4-4 4M16 9H8a4 4 0 000 8h2", "", "M6 4v12M6 4h5a3 3 0 010 6H6h6a3 3 0 010 6H6", "M11 4h4M5 16h4M12 4L8 16", "M4 5h12M4 10h8M4 15h12", "M4 5h12M8 10h8M4 15h12", "", "M4 4h12v12H4zM4 8h12M9 8v8", "M4 6h12l-5 6v4l-2 1v-5z", "M4 16V9M10 16V4M16 16v-5"];
@@ -118,11 +118,21 @@ export function Sheet({ lang, filtered, pressed }: Props & { filtered: boolean; 
       <div className="d-tools">{tools.map((d, i) => d ? <u key={i} className={i === 5 || (i === 9 && filtered) ? "on" : i === 9 && pressed ? "hit" : ""}><Icon d={d} /></u> : <s key={i} />)}</div>
       <div className="d-sheet">
         <div className="d-row head"><span>{t("项目", "Item")}</span><span>{t("负责", "Owner")}</span><span>{t("金额", "Amount")}</span></div>
-        {ROWS.map((r) => (
-          <div key={r[1]} className={`d-row ${filtered && r[2] !== "z" ? "gone" : ""}`}><span>{t(r[0], r[1])}</span><span>{people[r[2]]}</span><span>{r[3]}</span></div>
-        ))}
+        <div className="d-rows"><div className="d-page" style={{ transform: `translateY(${-scroll}px)` }}>{ROWS.map((r, i) => (
+          <div key={r[1]} className={`d-row ${filtered && r[2] !== "z" ? "gone" : ""} ${row === i ? "picked" : ""}`}><span>{t(r[0], r[1])}</span><span>{people[r[2]]}</span><span>{r[3]}</span></div>
+        ))}</div></div>
       </div>
     </>
+  );
+}
+
+/** What a right click opens, in the points of the picture. */
+export function Menu({ lang, x, y, on }: Props & { x: number; y: number; on: boolean }) {
+  const t = pick(lang);
+  return (
+    <div className={`d-menu ${on ? "on" : ""}`} style={{ left: x, top: y }}>
+      {[t("剪切", "Cut"), t("复制", "Copy"), t("粘贴", "Paste"), t("插入一行", "Insert row"), t("删除这一行", "Delete row")].map((item, i) => <p key={item} className={i === 3 ? "line" : ""}>{item}</p>)}
+    </div>
   );
 }
 

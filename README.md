@@ -28,6 +28,41 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=16141b" alt="LINUX DO community" /></a>
 </p>
 
+## Click, and the picture is there
+
+Your devices talk to each other directly, at up to 120 frames a second. On a poor network it keeps moving, and after a drop it comes back on its own.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/clicks-en-dark.webp" />
+  <img src="assets/github/clicks-en-light.webp" alt="Delay of 24 clicks, with a median of 31 ms and 21 of them under 50 ms" width="100%" />
+</picture>
+
+<sub>All 24 clicks of one recorded session, 50 times slower. Each dot is how long one click waited for its new picture, in milliseconds.</sub>
+
+| | Measured |
+| --- | --- |
+| **Click to new picture received** | Half within 31 ms, 21 of 24 under 50 ms |
+| **Frame rate** | 119 frames a second, 99.9% of the pictures arrived |
+| **Back within 10 seconds of a drop** | Your desktop is where you left it and shows up in about 0.5 s |
+| **A poor relay link** | 57–59 fps, under 0.2 s behind. Before our changes: 3 fps, over 5 s behind |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/weak-en-dark.webp" />
+  <img src="assets/github/weak-en-light.webp" alt="The same page scrolling on the computer, in FastDesk now, and before our changes" width="100%" />
+</picture>
+
+<sub>Measured in December 2026. Delay and frame rate: a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. The delay leaves out decoding and display on the Mac. Reconnecting is counted from the moment the route is up, median of 10. The poor network was simulated on one computer: 1.5 Mbps, 200 ms round trip, 0.5% loss. The animation replays the frame rates and delays we measured. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).</sub>
+
+## Three ways to control it
+
+Reading a page, editing a sheet and hitting a tiny icon each ask for something different. Switch under **Input** with one tap. FastDesk remembers your choice.
+
+| Direct touch | Trackpad | Full trackpad |
+| :---: | :---: | :---: |
+| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, drag to select a sentence, tap the taskbar to open the terminal" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: move the pointer, open a sheet with the left key, open a menu with the right key, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
+| Fastest for reading and pressing buttons | For real mouse keys and longer work | For tiny targets your finger would cover |
+| Slide to scroll, tap to click there, tap then hold to drag | Slide to move the pointer, with left and right keys and a scroll strip | Slide anywhere to move the pointer, tap to click, tap with two fingers to right-click |
+
 ## Finish it from your phone
 
 Computer screens are made for a mouse. We rebuilt how fingers work on them, starting with five things you do every day.
@@ -45,6 +80,8 @@ Computer screens are made for a mouse. We rebuilt how fingers work on them, star
 - **Type in any language.** Use your phone's own keyboard, with dictation and Chinese input. Esc, Ctrl, arrows and the other keys a phone lacks sit in two rows above it.
 - **Scroll long pages.** Slide on the picture, or switch to a trackpad with left and right keys and a scroll strip.
 - **Answer your AI.** Let Codex or Claude Code keep working on the computer. When it stops to ask, look at the result and tap to confirm.
+
+Also on your phone: an enlarged picture moves along when you drag to its edge, and you set the scroll speed. On iPhone and iPad it can grow around the pointer while you move or type.
 
 ## Turn your iPad sideways and it is a computer
 
