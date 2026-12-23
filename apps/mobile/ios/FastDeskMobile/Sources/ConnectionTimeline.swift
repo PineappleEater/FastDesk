@@ -6,19 +6,19 @@ extension ConnectionEvent {
         switch kind {
         case "probe": return ("·", tr("探测可用线路", "Probing routes"), "")
         case "route": return ("✓", tr("选用线路", "Route selected"), detail)
-        case "health": return ("↑", tr("检查远端服务", "Checking host"), "")
-        case "dial": return ("↑", tr("建立视频连接", "Connecting video"), "Core")
-        case "quic": return ("✓", tr("加密通道就绪", "Secure channel ready"), "QUIC")
-        case "client_hello": return ("↑", tr("发送连接请求", "Request sent"), "ClientHello")
-        case "server_hello": return ("↓", tr("远端接受连接", "Request accepted"), "ServerHello")
-        case "quality": return ("✓", tr("画质已确认", "Video negotiated"), detail)
-        case "display": return ("✓", tr("画面尺寸已确认", "Display negotiated"), detail)
-        case "wait_video": return ("·", tr("等待视频关键帧", "Waiting for keyframe"), "IDR")
-        case "video": return ("↓", tr("收到视频帧", "Video received"), detail)
+        case "health": return ("↑", tr("检查电脑", "Checking the computer"), "")
+        case "dial": return ("↑", tr("建立画面连接", "Connecting the picture"), "")
+        case "quic": return ("✓", tr("加密通道就绪", "Secure channel ready"), "")
+        case "client_hello": return ("↑", tr("发送连接请求", "Request sent"), "")
+        case "server_hello": return ("↓", tr("电脑接受连接", "Request accepted"), "")
+        case "quality": return ("✓", tr("画质已确认", "Quality agreed"), detail)
+        case "display": return ("✓", tr("画面尺寸已确认", "Picture size agreed"), detail)
+        case "wait_video": return ("·", tr("等待第一帧画面", "Waiting for the picture"), "")
+        case "video": return ("↓", tr("收到画面", "Picture received"), detail)
         case "fallback": return ("·", tr("改用兼容模式", "Compatibility mode"), "")
         case "pairing": return ("·", tr("校验设备配对", "Checking pairing"), "")
         case "legacy_verified": return ("✓", tr("设备已验证", "Device verified"), "")
-        case "legacy_decode": return ("·", tr("启动视频流", "Starting video"), "RTSP")
+        case "legacy_decode": return ("·", tr("启动画面", "Starting the picture"), "")
         case "failed": return ("!", tr("连接失败", "Connection failed"), "")
         default: return ("·", tr("发起连接", "Connecting"), "")
         }
@@ -36,10 +36,14 @@ final class ConnectionTrace: ObservableObject {
     private var base: UInt64?
     private var consumed = 0
 
+    /// Settings shows the steps of the latest connection until the app closes.
+    static private(set) var last: ConnectionTrace?
+
     init(_ name: String, backdrop: UIImage? = nil) {
         self.backdrop = backdrop
         self.name = name
         events = [.init(ms: 0, kind: "probe", detail: "")]
+        Self.last = self
     }
 
     var elapsed: TimeInterval { max(0, ProcessInfo.processInfo.systemUptime - start) }
@@ -79,11 +83,11 @@ final class ConnectionTrace: ObservableObject {
     var title: String {
         switch events.last?.kind {
         case "probe": return mobileActionLabel("正在查找线路", "Finding a route")
-        case "health": return mobileActionLabel("正在检查远端", "Checking host")
+        case "health": return mobileActionLabel("正在检查电脑", "Checking the computer")
         case "quic", "client_hello", "pairing": return mobileActionLabel("正在验证设备", "Verifying device")
-        case "server_hello", "quality", "display", "legacy_verified": return mobileActionLabel("正在协商画面", "Negotiating video")
-        case "wait_video", "legacy_decode": return mobileActionLabel("正在等待首帧", "Waiting for video")
-        case "video": return mobileActionLabel("正在解码", "Decoding")
+        case "server_hello", "quality", "display", "legacy_verified": return mobileActionLabel("正在准备画面", "Preparing the picture")
+        case "wait_video", "legacy_decode": return mobileActionLabel("正在等待首帧", "Waiting for the picture")
+        case "video": return mobileActionLabel("正在显示画面", "Showing the picture")
         default: return mobileActionLabel("正在连接", "Connecting")
         }
     }
@@ -102,7 +106,8 @@ private struct ConnectionRow: View {
                 .frame(width: 13)
             Text(text).font(.subheadline).layoutPriority(1)
             Spacer(minLength: 0)
-            Text(detail).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            // The exact video format is for the record, not for someone who waits.
+            Text(history || event.kind != "quality" ? detail : "").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
         }
         .lineLimit(history ? nil : 1)
         .minimumScaleFactor(0.8)
@@ -169,7 +174,7 @@ struct ConnectionTimeline: View {
             .padding(.horizontal, proxy.size.width < 360 ? 12 : 18)
             .padding(.vertical, compact ? 12 : 16)
             .frame(maxWidth: limit == 5 ? 460 : 420)
-            .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -191,11 +196,10 @@ struct ConnectionTimeline: View {
 struct ConnectionHistory: View {
     @ObservedObject var trace: ConnectionTrace
     var body: some View {
-        DisclosureGroup(mobileActionLabel("连接记录", "Connection log")) {
-            let events = trace.events
-            ForEach(events.indices, id: \.self) { index in
-                ConnectionRow(event: events[index], history: true)
-            }
+        List {
+            ForEach(trace.events.indices, id: \.self) { ConnectionRow(event: trace.events[$0], history: true) }
         }
+        .navigationTitle(trace.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

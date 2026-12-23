@@ -24,7 +24,7 @@ struct ScreenshotViewer: View {
                         if refreshing { ProgressView() }
                         else { Image(systemName: "arrow.clockwise") }
                     }.frame(width: 44, height: 44).remoteSurface(Circle(), interactive: true)
-                }.disabled(refreshing).accessibilityLabel(mobileActionLabel("刷新截图", "Refresh Preview"))
+                }.disabled(refreshing).accessibilityLabel(mobileActionLabel("刷新截图", "Refresh preview"))
             }.buttonStyle(.plain).padding(12)
         }
         .environment(\.colorScheme, .dark)

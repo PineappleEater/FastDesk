@@ -6,13 +6,13 @@ enum LayoutTests {
     static func main() {
         let phone = CGSize(width: 440, height: 860)
         let landscape = CGSize(width: 832, height: 420)
-        precondition(DesktopSize.matching(window: phone, separate: false, limit: 1920)
+        precondition(DesktopSize.matching(canvas: phone, landscape: false, separate: false, limit: 1920)
             == DesktopSize(width: 984, height: 1920))
-        precondition(DesktopSize.matching(window: phone, separate: true, limit: 1920)
-            == DesktopSize(width: 1560, height: 1920))
-        precondition(DesktopSize.matching(window: landscape, separate: true, limit: 1920)
-            == DesktopSize(width: 1920, height: 1360))
-        precondition(DesktopSize.matching(window: CGSize(width: 0, height: 0), separate: true, limit: 1920) == nil)
+        precondition(DesktopSize.matching(canvas: phone, landscape: false, separate: true, limit: 1920)
+            == DesktopSize(width: 1408, height: 1920))
+        precondition(DesktopSize.matching(canvas: landscape, landscape: true, separate: true, limit: 1920)
+            == DesktopSize(width: 1920, height: 1240))
+        precondition(DesktopSize.matching(canvas: CGSize(width: 0, height: 0), landscape: false, separate: true, limit: 1920) == nil)
         let video = CGSize(width: 1920, height: 1080)
         let before = TypingViewport(zoom: 1, pan: CGPoint(x: 0, y: 0), picture: CGSize(width: 592, height: 333))
         let input = CGSize(width: 592, height: 174)
@@ -46,8 +46,8 @@ enum LayoutTests {
         var checks = 0
         for (width, height, _, _, _) in cases + [(830, 420, true, false, 2), (1210,782,true,false,2)] {
             let wide = width > height
-            let size = CGSize(width: CGFloat(width) - (wide ? TrackpadLayout.rail : 0), height: CGFloat(height))
-            let minimum = min(340, size.height * 0.37)
+            let size = DockLayout(in: CGSize(width: CGFloat(width), height: CGFloat(height)), landscape: wide).canvas.size
+            let minimum = min(260, size.height * 0.34)
             for video in [CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1600),
                           CGSize(width: 1080, height: 1920), CGSize(width: 3440, height: 1440)] {
                 let fitBelow = min(size.width / video.width, (size.height - minimum) / video.height)
@@ -74,38 +74,47 @@ enum LayoutTests {
         precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: false).bottom > 0)
         precondition(TrackpadLayout(in: reduced, video: desktop, zoom: 1, landscape: true).right > 0)
         print("Verified \(checks) trackpad placements")
-        checkShortcut()
+        checkDock()
         for os in ["darwin", "Darwin 25", "macOS", "Linux"] { precondition(!isWindowsDesktop(os)) }
         for os in ["Win32", "Windows 11"] { precondition(isWindowsDesktop(os)) }
         print("Verified \(cases.count) layouts and six host names")
     }
 
-    /// Dropped anywhere, the shortcut rests at an edge and covers no other control.
-    static func checkShortcut() {
-        var drops = 0
-        for size in [CGSize(width: 375, height: 647), CGSize(width: 390, height: 763), CGSize(width: 834, height: 1150),
-                     CGSize(width: 844, height: 390), CGSize(width: 1194, height: 814)] {
-            for (pad, bar) in [(true, false), (true, true), (false, false), (false, true)] {
-                let wide = size.width > size.height
-                let controls = StreamControls(size: size, landscape: wide, typing: false, separatePad: pad, topBar: bar,
-                                              leading: wide ? 47 : 0, bottom: wide ? 21 : 34,
-                                              phone: size.width < 834 || size.height < 700,
-                                              video: CGSize(width: 1920, height: 1080), zoom: 1)
-                let dock = controls.dock(44)
-                for x in stride(from: 0, through: size.width, by: 30) {
-                    for y in stride(from: 0, through: size.height, by: 30) {
-                        let rest = dock.rest(near: CGPoint(x: x, y: y))
-                        let slot = dock.slots.contains(rest)
-                        precondition(slot || rest.x == dock.travel.minX || rest.x == dock.travel.maxX, "\(size) \(rest)")
-                        let button = CGRect(x: rest.x - 22, y: rest.y - 22, width: 44, height: 44)
-                        precondition(!dock.others.contains { $0.width > 0 && $0.height > 0 && $0.insetBy(dx: 0.01, dy: 0.01).intersects(button) },
-                                     "\(size) \(rest)")
-                        precondition(dock.rest(near: rest) == rest)
-                        drops += 1
+    /// The controls stay on screen, apart from each other and off the picture.
+    static func checkDock() {
+        var checks = 0
+        for size in [CGSize(width: 320, height: 548), CGSize(width: 375, height: 647), CGSize(width: 440, height: 897),
+                     CGSize(width: 834, height: 1170), CGSize(width: 667, height: 375), CGSize(width: 844, height: 390),
+                     CGSize(width: 956, height: 440), CGSize(width: 1194, height: 814)] {
+            let wide = size.width > size.height
+            let screen = CGRect(origin: CGPoint(x: 0, y: 0), size: size)
+            for housing in wide ? [CGFloat(0), 62] : [0] {
+                for mouseKey in [false, true] {
+                    let dock = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, mouseKey: mouseKey)
+                    let parts = [dock.bar, dock.leftKey, dock.fold].compactMap { $0 }
+                    precondition(dock.bar != nil && (dock.fold != nil) == wide)
+                    for (index, part) in parts.enumerated() {
+                        precondition(screen.contains(part), "\(size) \(part)")
+                        precondition(part.width >= 44 && part.height >= 44)
+                        precondition(!part.intersects(dock.canvas) && !part.intersects(dock.panel), "\(size) \(part)")
+                        for other in parts.dropFirst(index + 1) { precondition(!part.intersects(other), "\(size)") }
                     }
+                    let bar = dock.bar!
+                    precondition((wide ? bar.height : bar.width) / 5 >= 44)
+                    // The middle button is in the middle of the window.
+                    if !wide { precondition(abs(bar.midX - size.width / 2) < 0.01) }
+                    if wide && size.height >= 420 && !mouseKey { precondition(abs(bar.midY - size.height / 2) < 0.01) }
+                    precondition(screen.contains(dock.panel) && screen.contains(dock.canvas))
+                    if mouseKey && wide { precondition(dock.leftKey!.height >= 48, "\(size)") }
+
+                    let folded = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, folded: true)
+                    precondition((folded.canvas == screen) == wide)
+                    let typing = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, typing: true)
+                    precondition(typing.bar == nil && typing.fold == nil && typing.canvas == screen)
+                    checks += 1
                 }
             }
         }
-        print("Verified \(drops) shortcut drops")
+        print("Verified \(checks) dock layouts")
     }
 }

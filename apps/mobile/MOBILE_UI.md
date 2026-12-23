@@ -30,8 +30,9 @@ where space permits. Offline devices omit the preview and keep
 Wake when available. A preview failure must leave the connection available.
 
 Choose the input mode and scroll speed in Settings or while connected. The quality menu shows
-the requested resolution and refresh rate for the selected preset. Both
-platforms group the control center into Quality, Display, Input and Session.
+the requested resolution and refresh rate for the selected preset. Settings also holds what
+nobody changes in the middle of a session: the mapping of hardware keys and the steps of the
+last connection. On Android the control center still has Quality, Display, Input and Session.
 Check for updates from either the pairing screen or the device list.
 See [Android upgrades](ANDROID_RELEASE.md) for the installer flow.
 The unsigned iOS archive needs signing before installation.
@@ -46,15 +47,15 @@ Check the layout breakpoints and host-specific actions with the Android unit
 tests. From the iOS directory, run the equivalent Swift checks on macOS.
 
 ```sh
-swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,ShortcutDock}.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
+swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout}.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
 "$TMPDIR/fastdesk-layout-tests"
 ```
 
 ## Display size and typing
 
-**Fit virtual display to window** is an opt-in preference in Settings
-and in Quality. It follows the usable window and reserves space for a separate
-pad. The preset supplies a long-edge limit. Dimensions are aligned to eight
+**Fit phone** (Fit virtual display to window on Android) is an opt-in preference in Settings
+and in the display panel. It follows the usable window and reserves space for the bar and a separate
+pad. Folding the bar away does not change the resolution. The preset supplies a long-edge limit. Dimensions are aligned to eight
 pixels, subject to host minimums. Portrait and landscape can use different
 resolutions. The host can reject a size or choose the nearest supported mode.
 A physical display, an active physical monitor in an extended desktop, and a
@@ -68,7 +69,7 @@ cursor telemetry, so a mouse used directly at the host can move independently.
 
 ## Touch layouts
 
-Choose a layout from the hand or pointer item in the shortcut palette. The
+Choose a layout under Input in the bar, or in the shortcut palette on Android. The
 choice persists on this controller. The pressed button never persists.
 
 The picture answers like a tablet and a pad like a laptop's. Direct touch is all
@@ -109,26 +110,58 @@ viewport. Any edge can reach the centre. Returning to fit recentres the image.
 Two fingers on the separate pad and its scroll strip continue to
 scroll the remote document. Touch again to stop scroll momentum. A quick
 two-finger tap right-clicks. Fit the complete desktop without stretching it.
-The portrait pad keeps a compact height, at most 37% of the window. The rest
+The portrait pad keeps a compact height, at most 34% of the area above the bar. The rest
 belongs to the picture. Fill increases the video area and allows
 panning across content outside the viewport.
 
-In portrait, tap Rotate in the bottom row to switch to landscape. In
-landscape, rotate, zoom, keyboard and the left mouse key are on the left. In
-portrait, the left and right keys are the bottom of the pad. The
-separate pad and its scroll strip are on the right with the shortcut above
-the strip. Direct touch and full-screen trackpad keep their input surface.
+In portrait, the left and right keys are the bottom of the pad. In landscape the
+separate pad and its scroll strip are on the right, and a left mouse key stands under
+the column of controls. Direct touch and full-screen trackpad keep their input surface.
 Use the actual window orientation before applying keyboard insets. Check
 both the on-screen button and physical rotation while connected, including
 a return to portrait without toggling the remote mouse button.
 
-After a drag the shortcut springs to the nearer edge, or to the free end of the
-button row. It goes around the other controls, which never move for it. The
-control panel rests at the nearer side.
-
 For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot
 leak from a menu into the desktop and that the next session starts released.
+
+## The bar beside the picture (iOS)
+
+Five controls stay visible in one row under the picture. In landscape they are a column at
+the left, in the same order, and a small arrow folds it away. They never cover the picture.
+
+| Display | Rotate | Control center | Input | Keyboard |
+| --- | --- | --- | --- | --- |
+| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, zoom while working | |
+
+The two on the left change what you see, the two on the right change how you work.
+
+- A panel has one layer. No More button, no tabs, no second page. It opens from the bar, and a
+  tap on the picture or on the same button closes it.
+- Disconnect is in the middle of the bottom row, red, and acts at once. Only Sleep and Restart
+  ask first, because they affect the computer.
+- Everything is mirrored around the middle: five equal buttons, four equal tiles, equal keys.
+- The bar works before the first picture arrives, so that leaving never needs a second way.
+- While the keyboard is open the bar is gone. Its keys fill two rows of eight, one row of
+  sixteen in landscape, and never scroll. Fn shows F1 to F12, Home and End in the same places.
+- After a drag or a double tap, Copy appears beside the finger for four seconds. Paste brings
+  over what was copied on the phone first.
+- In landscape, the column moves inwards when the camera housing is on its side.
+
+`DockLayout.swift` holds all positions. The layout tests check that nothing overlaps.
+
+## One vocabulary, one style
+
+- Say computer, display, Privacy and Disconnect (电脑、显示器、防窥、断开). Not host, remote,
+  desktop, monitor or screen for the same thing.
+- Keep names such as HEVC, 4:4:4, WOL, IDR and Core out of the interface. The connection log may
+  show the exact video format.
+- Three corner sizes: 8 for chips, 14 for tiles and cards, 24 for panels and the pad. Round
+  controls are circles or capsules. The smallest text is Caption.
+- Color means state: accent for on or chosen, green for online, orange for a warning, red for
+  Disconnect and errors.
+- Sheets close with Done, forms with Cancel, pictures in full screen with ×.
+- English labels use sentence case. One symbol has one meaning.
 
 ## Controls over video
 
@@ -136,23 +169,15 @@ leak from a menu into the desktop and that the next session starts released.
   out over the first picture. Keep the decoder mounted during the transition.
 - Keep the last picture while reconnecting, slightly dimmed, with the status in a
   small bar at the top. Never replace it with a black screen.
-- Use a single icon strip at the left in landscape. Each icon has a spoken
-  label. The active mouse hold has a distinct selected state.
-- Open **Displays** in the shortcut bar to see the host's current selection.
-  Switch only to enabled displays in the same Core session. Wait for the host
+- Switch only to enabled displays in the same Core session. Wait for the host
   to confirm the requested ID before resetting zoom. This leaves the host's
   privacy mode and monitor power settings unchanged.
-
-- On iOS and iPadOS 26 or later, use native Liquid Glass for the shortcut
-  button, shortcut palette, optional top bar, lock and zoom actions, and the
-  preview refresh control. Use regular glass over the changing desktop for
-  legibility. The iOS launcher tracks the pressed finger directly in UIKit. Keep
-  its gesture independent of the menu animation. Toolbars and sheets handle their own
-  materials. Use system glass on floating buttons, the keyboard row
-  and terminal controls. Keep preview images, QR codes, text and video sharp.
+- On iOS and iPadOS 26 or later, use native Liquid Glass for the bar, its panels,
+  the lock and Copy buttons, and the preview refresh control. Use regular glass over the
+  changing desktop for legibility. Toolbars and sheets handle their own
+  materials. The keys above the keyboard look like the keys below them, not like glass. Keep preview images, QR codes, text and video sharp.
 - On earlier versions, use regular material. Increased Contrast or Reduce
-  Transparency uses a solid system background with a visible outline and no
-  idle dimming on the launcher. Keep Reduce Motion independent of contrast.
+  Transparency uses a solid system background with a visible outline. Keep Reduce Motion independent of contrast.
 - On Android, use the FastDesk adaptive icon, translucent surfaces and a
   high-contrast tint above video. On API 31 and later, the top bar and quick
   palette blur the video behind the controls on hardware-accelerated devices
@@ -167,13 +192,12 @@ leak from a menu into the desktop and that the next session starts released.
   receives frames but fails to display them can retry once at 720p H.264.
   Preserve privacy and display choices and never resend an unlock password
   during this retry. Distinguish a missing video stream from a decode failure.
-- The optional top bar collapses utility actions into More on narrow screens.
+- On Android, the optional top bar collapses utility actions into More on narrow screens.
   Keep disconnect, controls and hide visible. Keep route information in the
   expanded shortcuts even with the top bar hidden. Do not change video or
   input coordinates to make room for floating controls.
-- Preserve 44 pt targets on iOS and 48 dp on Android. The launcher follows
-  the drag and stays at the release position. Drag the control panel by its
-  title, preserving list scrolling below. Default idle dimming starts after three
+- Preserve 44 pt targets on iOS and 48 dp on Android. On Android the launcher follows
+  the drag and stays at the release position, and idle dimming starts after three
   seconds. Keep the iOS docked keyboard inset and Android keyboard dismissal
   behavior.
 
@@ -181,7 +205,7 @@ See [Apple Materials](https://developer.apple.com/design/human-interface-guideli
 [SwiftUI custom controls](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
 and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/layouts/adaptive).
 
-For a drag regression test, move the shortcut from the right edge across the
+For a drag regression test on Android, move the shortcut from the right edge across the
 middle of the screen. Check intermediate positions during the stroke and
 verify no tap fires on release. Open it at each corner, tap outside and confirm
 the desktop receives no input. Rotate while the panel is open and check that
@@ -193,7 +217,7 @@ its title and Close button remain reachable. Compare the four corners of a
 - Make the preview the connection target. Keep Refresh separate, with independent accessibility labels. Zoom and soften the image on a supported pointer hover or press. Use only dimming under reduced motion. A scroll must never launch a session.
 - Keep Wake full width when available. Preserve the card gutters and spacing above, and reflow secondary actions into rows or a vertical stack whenever text or touch targets outgrow the available width.
 - Use `sp` on Android and semantic Dynamic Type styles on iOS. Let action labels grow or wrap. Give every action a non-overlapping hit region of at least 48 × 48 dp on Android or 44 × 44 pt on iOS. Check the preview action and the edges between adjacent items during hit testing. [Compose accessibility](https://developer.android.com/develop/ui/compose/accessibility/api-defaults) · [Apple button guidance](https://developer.apple.com/design/human-interface-guidelines/buttons)
-- Keep Keyboard, Pointer or Touch, and More visible when the bar opens in a narrow window. Keep Disconnect in More and require confirmation, including when disconnecting from the top bar. Move lower-priority actions into More when they cannot fit. Keep icon labels and state announcements available to TalkBack and VoiceOver.
+- On Android, keep Keyboard, Pointer or Touch, and More visible when the bar opens in a narrow window. Keep Disconnect in More. Move lower-priority actions into More when they cannot fit. Keep icon labels and state announcements available to TalkBack and VoiceOver.
 - Expose route and presence by text and to accessibility services. Keep selected and destructive states identifiable without color alone. Check text and icon contrast over light and dark video and previews as well as in both app themes. [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 - Keep direct manipulation responsive and preserve edge snapping within safe bounds when the window or keyboard changes. Under reduced motion, use a direct position change or a brief fade in place of spring and scale effects. Check this behavior on devices with system animation settings reduced. [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 - Put user-facing labels and accessibility strings in native localization resources. Key device and shortcut actions provide English and Simplified Chinese labels. Other screens still contain hard-coded Chinese strings.
@@ -203,9 +227,9 @@ its title and Close button remain reachable. Compare the four corners of a
 Run both native apps in light and dark, in Simplified Chinese and English, with default and maximum system text sizes. Check the narrowest supported device or split-window size with the keyboard closed and open. Include a 320 dp Android window and a 320 pt iOS window where supported. On Android 14 or newer use the maximum 200% font setting. On iOS include the largest accessibility Dynamic Type size. [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling) · [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 
 1. Tap a preview, its refresh control, and a placeholder separately. Drag to scroll starting over the preview and check that only deliberate taps connect. Use a long hostname and exercise online, paired, offline, connecting, waking, and video-paused states. Verify primary and utility actions stay readable and operable, and route and presence labels remain distinct.
-2. Open the shortcut bar on both edges and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
+2. Open every panel (on Android the shortcut bar on both edges) and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
 3. Check LAN or campus, P2P, and relay sessions. Verify the card text matches the discovered route and the live shortcut indicator follows the active route. Use TalkBack on Android and VoiceOver on iOS to check focus order and the spoken label and state of each control. Measure tap bounds separately and repeat the drag and dismissal checks with system motion reduced.
 
-4. On iPad, resize between one, two and three columns. Compare the system glass over dark and bright desktop windows, then enable Reduce Transparency and Increased Contrast separately. Check that the launcher remains visible after it would normally dim.
+4. On iPad, resize between one, two and three columns. Compare the system glass over dark and bright desktop windows, then enable Reduce Transparency and Increased Contrast separately. Check that the bar stays readable.
 
 Record the app revision, OS, available width, theme, locale, and text size with any failed check.

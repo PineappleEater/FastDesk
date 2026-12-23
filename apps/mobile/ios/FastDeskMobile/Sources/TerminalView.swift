@@ -1880,7 +1880,7 @@ struct TerminalView: View {
                                 .padding(.vertical, 6)
                                 .background(
                                     selected ? Color.white.opacity(0.14) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    in: RoundedRectangle(cornerRadius: Corner.small, style: .continuous)
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1941,7 +1941,7 @@ struct TerminalView: View {
                 keyboardFocused = false
                 dismiss()
             } label: {
-                Text(mobileActionLabel("关闭", "Close"))
+                Text(mobileActionLabel("完成", "Done"))
                     .font(.system(size: 14, weight: .regular))
                     .foregroundColor(.white.opacity(0.75))
                     .padding(.horizontal, 8)
@@ -1952,7 +1952,7 @@ struct TerminalView: View {
             .padding(.trailing, 6)
         }
         .frame(height: 42)
-        .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
         .environment(\.colorScheme, .dark)
         .overlay(alignment: .bottom) {
             Rectangle().fill(separatorColor).frame(height: 0.5)
@@ -2024,7 +2024,7 @@ struct TerminalView: View {
                             .padding(.horizontal, 8)
                             .background(
                                 stickyCtrl ? Color.white : keyCapBg,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: Corner.small, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
@@ -2055,7 +2055,7 @@ struct TerminalView: View {
                             .padding(.horizontal, 8)
                             .background(
                                 keyCapBg,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: Corner.small, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
@@ -2069,7 +2069,7 @@ struct TerminalView: View {
                             .frame(width: 36, height: 32)
                             .background(
                                 keyCapBg,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: Corner.small, style: .continuous)
                             )
                     }
                     .buttonStyle(.plain)
@@ -2077,7 +2077,7 @@ struct TerminalView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
             }
-            .remoteSurface(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
             .environment(\.colorScheme, .dark)
         }
     }
@@ -2091,7 +2091,7 @@ struct TerminalView: View {
                 .padding(.horizontal, 7)
                 .background(
                     keyCapBg,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: Corner.small, style: .continuous)
                 )
         }
         .buttonStyle(.plain)

@@ -102,7 +102,7 @@ struct DeviceListView: View {
                         Button { self.infoBanner = nil } label: { dismissBannerLabel }
                     }
                     .padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
                 }
 
                 if let errorBanner {
@@ -116,7 +116,7 @@ struct DeviceListView: View {
                         Button { self.errorBanner = nil } label: { dismissBannerLabel }
                     }
                     .padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
                 }
 
                 if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
@@ -133,7 +133,7 @@ struct DeviceListView: View {
                 if !offlinePeers.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Label(mobileActionLabel("离线设备", "Offline Devices"), systemImage: "moon.zzz.fill")
+                            Label(mobileActionLabel("离线设备", "Offline devices"), systemImage: "moon.zzz.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(.secondary)
                             Spacer()
@@ -290,7 +290,7 @@ struct DeviceListView: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 20)
-            Button(mobileActionLabel("重新扫描", "Scan Again")) {
+            Button(mobileActionLabel("重新扫描", "Scan again")) {
                 Task { await refreshPeers() }
             }
             .mobileButton()
@@ -432,7 +432,7 @@ struct DeviceListView: View {
                             "Cleared saved unlock password for \(peer.hostname)"
                         )
                     } label: {
-                        Label(mobileActionLabel("清除已保存密码", "Clear Saved Password"), systemImage: "trash")
+                        Label(mobileActionLabel("清除保存的密码", "Remove saved password"), systemImage: "trash")
                     }
                 }
             }
@@ -471,14 +471,14 @@ struct DeviceListView: View {
                     Text(macs.count > 1
                          ? mobileActionLabel("\(firstMac) 等 \(macs.count) 个网卡", "\(firstMac) +\(macs.count - 1) more")
                          : firstMac)
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.secondary)
                 } else {
                     Text(mobileActionLabel(
                         "\(peer.os) · 设备上线后可记录唤醒地址",
                         "\(peer.os) · Wake address available after discovery"
                     ))
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
@@ -496,7 +496,7 @@ struct DeviceListView: View {
                         }
                         Text(isWaking
                              ? mobileActionLabel("正在唤醒…", "Waking…")
-                             : mobileActionLabel("唤醒桌面", "Wake Desktop"))
+                             : mobileActionLabel("唤醒电脑", "Wake computer"))
                             .font(.subheadline.weight(.semibold))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -540,11 +540,11 @@ struct DeviceListView: View {
                     .padding(.vertical, 4)
                 }
 
-                Section(mobileActionLabel("Windows 登录密码", "Windows Password")) {
+                Section(mobileActionLabel("Windows 登录密码", "Windows password")) {
                     if let unlockFailure { Text(unlockFailure).foregroundStyle(.red) }
-                    SecureField(mobileActionLabel("输入 Windows 账户密码 / PIN", "Enter Windows Password or PIN"), text: $unlockPasswordInput)
+                    SecureField(mobileActionLabel("密码或 PIN", "Password or PIN"), text: $unlockPasswordInput)
                         .textContentType(.password)
-                    Toggle(mobileActionLabel("存入本机钥匙串，下次自动解锁", "Save to Keychain"), isOn: $unlockSaveToKeychain)
+                    Toggle(mobileActionLabel("保存在这台设备上，下次自动解锁", "Save on this device and unlock automatically"), isOn: $unlockSaveToKeychain)
                 }
 
                 Section {
@@ -557,7 +557,7 @@ struct DeviceListView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Label(mobileActionLabel("立即解锁桌面", "Unlock Desktop"), systemImage: "lock.open.fill")
+                            Label(mobileActionLabel("解锁", "Unlock"), systemImage: "lock.open.fill")
                                 .font(.headline)
                             Spacer()
                         }
@@ -565,7 +565,7 @@ struct DeviceListView: View {
                     .disabled(unlockPasswordInput.isEmpty)
                 }
             }
-            .navigationTitle(mobileActionLabel("Win11 远端解锁", "Remote Windows Unlock"))
+            .navigationTitle(mobileActionLabel("解锁电脑", "Unlock computer"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -719,7 +719,7 @@ struct DeviceListView: View {
         } else if advertisedOnline.isEmpty && rvResult == nil {
             discoveryError = mobileActionLabel("云端扫描失败。检查网络连接或工作区设置后重试。", "Could not search online. Check the network or workspace settings and try again.")
         } else if advertisedOnline.isEmpty && lanResult == nil {
-            discoveryError = mobileActionLabel("局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
+            discoveryError = mobileActionLabel("局域网里没有找到电脑。检查手机和电脑的 Wi-Fi 后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
         } else {
             discoveryError = nil
         }
@@ -747,7 +747,7 @@ struct DeviceListView: View {
             ), health.media_ready == false {
                 RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
                 if health.media_engine == "paused" {
-                    errorBanner = mobileActionLabel("\(peer.hostname) 当前已暂停桌面共享，但仍可直接打开「终端」、文件传输与剪贴板。", "\(peer.hostname) paused desktop sharing. Terminal, files and clipboard still work.")
+                    errorBanner = mobileActionLabel("\(peer.hostname) 暂停了远程画面，终端、文件和剪贴板仍可使用。", "\(peer.hostname) paused its picture. Terminal, files and clipboard still work.")
                 } else {
                     errorBanner = mobileActionLabel("画面暂不可用，仍可使用文件、终端和剪贴板。",
                         "Video is unavailable. Files, Terminal and Clipboard are still available.")
@@ -805,7 +805,7 @@ struct DeviceListView: View {
             case .clipboard: showClipboardSheet = true
             }
         } catch {
-            errorBanner = mobileActionLabel("侧通道连接失败: \(error.localizedDescription)", "Could not connect: \(error.localizedDescription)")
+            errorBanner = mobileActionLabel("没有连上：\(error.localizedDescription)", "Could not connect: \(error.localizedDescription)")
         }
     }
 
@@ -853,7 +853,7 @@ struct DeviceListView: View {
                 KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
             }
             errorBanner = nil
-            infoBanner = "\(peer.hostname)：\(res.message ?? mobileActionLabel("桌面已解锁", "Unlocked"))"
+            infoBanner = "\(peer.hostname)：\(res.message ?? mobileActionLabel("电脑已解锁", "Unlocked"))"
         } catch {
             guard isVisible, activeWorkspaceScope == workspaceScope else { return }
             unlockFailure = mobileActionLabel("解锁失败，请检查连接和密码。", "Check the connection and password, then try again.")
@@ -885,7 +885,7 @@ struct DeviceListView: View {
         guard !wakingIds.contains(peer.id) else { return }
         let macs = peer.effectiveMacAddrs
         guard !macs.isEmpty else {
-            errorBanner = mobileActionLabel("\(peer.hostname) 暂无可用网卡 MAC 地址", "No wake address is known for \(peer.hostname)")
+            errorBanner = mobileActionLabel("还不知道怎么唤醒 \(peer.hostname)，先在它开机时连接一次", "Connect to \(peer.hostname) once while it is on, to be able to wake it later")
             return
         }
         let targetWorkspace = workspaceScope
@@ -1035,7 +1035,7 @@ struct DeviceListView: View {
                     onlineHostnames.append(check.hostname)
                     wakeMessages.removeValue(forKey: peerId)
                 } else {
-                    wakeMessages[peerId] = mobileActionLabel("\(check.sentSummary)。主机可能需要 10–30 秒启动，稍后下拉刷新。", "\(check.sentSummary). It may take 10–30 seconds to start. Pull down to refresh.")
+                    wakeMessages[peerId] = mobileActionLabel("\(check.sentSummary)。电脑可能需要 10–30 秒启动，稍后下拉刷新。", "\(check.sentSummary). It may take 10–30 seconds to start. Pull down to refresh.")
                 }
             }
             if !onlineHostnames.isEmpty {
@@ -1155,7 +1155,7 @@ private struct DesktopPreview: View {
                 .remoteSurface(Circle(), interactive: true)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh Preview")))
+            .accessibilityLabel(Text(mobileActionLabel("刷新预览", "Refresh preview")))
             .disabled(busy || refreshing)
             .padding(8)
         }
@@ -1183,7 +1183,7 @@ private struct PreviewButtonStyle: ButtonStyle {
                     Color.black.opacity(0.12)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Corner.small, style: .continuous))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
     }
 }

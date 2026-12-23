@@ -29,7 +29,7 @@ struct WorkspaceOnboardingView: View {
                 VStack(spacing: 14) {
                     VStack(spacing: 14) {
                         HomeMark(size: 76)
-                        Text(mobileActionLabel("添加设备", "Add Device")).font(.title2.bold())
+                        Text(mobileActionLabel("添加设备", "Add device")).font(.title2.bold())
                         Text(mobileActionLabel("在电脑的 FastDesk 中打开「添加设备」",
                                               "On your computer, open Add Device in FastDesk."))
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -73,8 +73,8 @@ struct WorkspaceOnboardingView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityLabel(Text(revealPassphrase
-                                        ? mobileActionLabel("隐藏密钥", "Hide Key")
-                                        : mobileActionLabel("显示密钥", "Show Key")))
+                                        ? mobileActionLabel("隐藏密钥", "Hide key")
+                                        : mobileActionLabel("显示密钥", "Show key")))
                                 }
 
                                 if !derivedNamespacePreview.isEmpty {
@@ -87,11 +87,11 @@ struct WorkspaceOnboardingView: View {
                                     errorMessage = nil
                                     importMessage = nil
                                 } label: {
-                                    Label(mobileActionLabel("生成新密钥", "Generate New Key"), systemImage: "key")
+                                    Label(mobileActionLabel("生成新密钥", "Create new key"), systemImage: "key")
                                 }
                                 if !config.passphrase.isEmpty {
                                     Button { showQRGenerator = true } label: {
-                                        Label(mobileActionLabel("显示配对二维码", "Show Pairing QR Code"), systemImage: "qrcode")
+                                        Label(mobileActionLabel("显示配对二维码", "Show pairing QR code"), systemImage: "qrcode")
                                     }
                                 }
                                 if importMessage == nil || config.passphrase.isEmpty { joinButton }
@@ -101,14 +101,14 @@ struct WorkspaceOnboardingView: View {
                                 .frame(minHeight: 44)
                         }
                         Divider()
-                        DisclosureGroup(mobileActionLabel("高级网络设置", "Advanced Network Settings"), isExpanded: $showNetwork) {
+                        DisclosureGroup(mobileActionLabel("高级网络设置", "Advanced network settings"), isExpanded: $showNetwork) {
                             TextField(mobileActionLabel("设备发现服务地址", "Discovery service URL"), text: $config.rendezvousURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.system(.subheadline, design: .monospaced))
 
-                            TextField(mobileActionLabel("中继地址", "Relay URL"), text: $config.relayURL)
+                            TextField(mobileActionLabel("中继地址", "Relay address"), text: $config.relayURL)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -126,7 +126,7 @@ struct WorkspaceOnboardingView: View {
                     .textFieldStyle(.roundedBorder).padding(.horizontal, 6)
                 }.padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
-            .navigationTitle(onCancel == nil ? "FastDesk" : mobileActionLabel("工作区设置", "Workspace Settings"))
+            .navigationTitle(onCancel == nil ? "FastDesk" : mobileActionLabel("工作区设置", "Workspace settings"))
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { if !config.passphrase.isEmpty { showKey = true } }
             .onChange(of: config.passphrase) { value in if !value.isEmpty { showKey = true } }
@@ -187,7 +187,7 @@ struct WorkspaceOnboardingView: View {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
         if devices.accept(trimmed, config: config) { return nil }
         guard let uriKind = FastDeskURIKind.classify(trimmed) else {
-            return mobileActionLabel("请扫描桌面端的 FastDesk 配对二维码，或粘贴完整的连接码。", "Scan the code FastDesk shows on your computer, or paste the whole link.")
+            return mobileActionLabel("扫描电脑上 FastDesk 显示的二维码，或粘贴完整的连接码。", "Scan the code FastDesk shows on your computer, or paste the whole link.")
         }
         do {
             switch uriKind {
@@ -198,12 +198,12 @@ struct WorkspaceOnboardingView: View {
                 if !relay.access_token.isEmpty { config.inviteCode = relay.access_token }
                 errorMessage = nil
                 showNetwork = true
-                importMessage = mobileActionLabel("已导入中继配置。配对需要工作区密钥或桌面配对二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
+                importMessage = mobileActionLabel("已导入中继设置。配对还需要工作区密钥，或电脑上的二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
                 return nil
             case .join:
                 let parsed = try RustCoreBridge.parseQrURI(trimmed)
                 guard !parsed.passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return mobileActionLabel("连接码缺少工作区密钥，请让桌面端重新生成。", "The link has no workspace key. Create a new one on your computer.")
+                    return mobileActionLabel("连接码缺少工作区密钥，请在电脑上重新生成。", "The link has no workspace key. Create a new one on your computer.")
                 }
                 config.passphrase = parsed.passphrase
                 if !parsed.rendezvous_url.isEmpty {
@@ -223,8 +223,8 @@ struct WorkspaceOnboardingView: View {
             }
         } catch {
             return uriKind == .relay
-                ? mobileActionLabel("无法导入中继配置，请让桌面端重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
-                : mobileActionLabel("无法读取配对数据。请重新扫描桌面端二维码或粘贴完整链接。", "Could not read the pairing data. Scan the code again or paste the whole link.")
+                ? mobileActionLabel("无法导入中继设置，请在电脑上重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
+                : mobileActionLabel("无法读取配对数据。请重新扫描电脑上的二维码，或粘贴完整链接。", "Could not read the pairing data. Scan the code again or paste the whole link.")
         }
     }
 
@@ -232,7 +232,7 @@ struct WorkspaceOnboardingView: View {
         Button { joinNow() } label: {
             Group {
                 if isJoining { ProgressView() }
-                else { Text(mobileActionLabel("进入工作区", "Join Workspace")) }
+                else { Text(mobileActionLabel("进入工作区", "Join workspace")) }
             }.frame(maxWidth: .infinity, minHeight: 44)
         }.mobileButton(prominent: true).disabled(config.passphrase.isEmpty || isJoining)
     }

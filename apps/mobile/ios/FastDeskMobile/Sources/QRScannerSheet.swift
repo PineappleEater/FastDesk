@@ -85,7 +85,7 @@ struct QRScannerSheet: View {
                 onDetect: importLink,
                 onError: { cameraError = $0 }
             )
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
                 .strokeBorder(.white.opacity(0.85), lineWidth: 2)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 244)
@@ -95,7 +95,7 @@ struct QRScannerSheet: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
-                Text(importError ?? mobileActionLabel("将 FastDesk 桌面端生成的配对二维码放入取景框。", "Point the camera at the code FastDesk shows on your computer."))
+                Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                 if importError != nil {
@@ -115,7 +115,7 @@ struct QRScannerSheet: View {
             }
             .frame(maxWidth: .infinity)
             .padding(12)
-            .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
             .padding(.horizontal, 12)
         }
     }
@@ -331,8 +331,8 @@ struct QRGeneratorSheet: View {
                             .scaledToFit()
                             .frame(maxWidth: 264)
                             .padding(16)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .accessibilityLabel(Text(mobileActionLabel("配对二维码", "Pairing QR Code")))
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+                            .accessibilityLabel(Text(mobileActionLabel("配对二维码", "Pairing QR code")))
                     } else if let errorMsg {
                         Text(errorMsg).foregroundStyle(.red)
                     }
@@ -350,7 +350,7 @@ struct QRGeneratorSheet: View {
                         copied = true
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { copied = false }
                     } label: {
-                        Label(copied ? mobileActionLabel("已复制", "Copied") : mobileActionLabel("复制连接码", "Copy Link"),
+                        Label(copied ? mobileActionLabel("已复制", "Copied") : mobileActionLabel("复制连接码", "Copy link"),
                               systemImage: copied ? "checkmark" : "doc.on.doc")
                             .frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -369,7 +369,7 @@ struct QRGeneratorSheet: View {
                 .frame(maxWidth: .infinity)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(mobileActionLabel("配对二维码", "Pairing QR Code"))
+            .navigationTitle(mobileActionLabel("配对二维码", "Pairing QR code"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

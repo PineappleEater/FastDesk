@@ -1,0 +1,742 @@
+import SwiftUI
+import UIKit
+
+enum StreamPanel { case display, controls, input }
+
+/// The five controls of a running desktop. The two on the left change what you see,
+/// the two on the right change how you work. The control center sits between them.
+struct StreamDock: View {
+    let landscape: Bool
+    let ready: Bool
+    let open: StreamPanel?
+    let toggle: (StreamPanel) -> Void
+    let rotate: () -> Void
+    let keyboard: () -> Void
+
+    var body: some View {
+        let layout = landscape ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
+            item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
+                .disabled(!ready).accessibilityIdentifier("stream.rotate")
+            Button { press { toggle(.controls) } } label: {
+                Image(systemName: "switch.2")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 48, height: 48)
+                    .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
+                    .foregroundStyle(open == .controls ? Color.white : Color.primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
+            .accessibilityIdentifier("stream.controls")
+            .accessibilityAddTraits(open == .controls ? .isSelected : [])
+            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
+            item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
+                .disabled(!ready).accessibilityIdentifier("stream.keyboard")
+        }
+        .buttonStyle(.plain)
+        .padding(landscape ? .vertical : .horizontal, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .remoteSurface(Capsule())
+        // Like a system tab bar, the bar keeps its size. The panels follow the text size.
+        .dynamicTypeSize(...DynamicTypeSize.large)
+    }
+
+    private func panel(_ kind: StreamPanel, _ icon: String, _ title: String) -> some View {
+        item(icon, title, selected: open == kind) { toggle(kind) }
+    }
+
+    private func item(_ icon: String, _ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        Button { press(action) } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .padding(.horizontal, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func press(_ action: () -> Void) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        action()
+    }
+}
+
+/// One layer above the bar. It is as tall as its content and scrolls only when the window is short.
+struct PanelSurface<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content.padding(16)
+            ScrollView { content.padding(16) }
+        }
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+    }
+}
+
+struct PanelTile: View {
+    let icon: String
+    let title: String
+    var on = false
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(on ? Color.white : Color.primary)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 64)
+            .background(on ? Color.accentColor : Color.primary.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A setting with a menu, in the text size and color of the panel.
+private struct PanelMenu<Value: Hashable>: View {
+    let title: String
+    let value: String
+    @Binding var selection: Value
+    let choices: [(Value, String)]
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Spacer(minLength: 0)
+            Menu {
+                Picker(title, selection: $selection) {
+                    ForEach(choices, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: value).monospacedDigit().lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+        }
+        .font(.subheadline)
+    }
+}
+
+// MARK: - Control center
+
+enum PowerAction: String, Identifiable {
+    case sleep, reboot
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sleep: return mobileActionLabel("让电脑睡眠？", "Put the computer to sleep?")
+        case .reboot: return mobileActionLabel("重启电脑？", "Restart the computer?")
+        }
+    }
+
+    var button: String {
+        switch self {
+        case .sleep: return mobileActionLabel("睡眠", "Sleep")
+        case .reboot: return mobileActionLabel("重启", "Restart")
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .sleep: return mobileActionLabel("电脑睡眠后连接会断开，之后可以在设备列表里唤醒它。", "The connection ends when the computer sleeps. You can wake it from the device list.")
+        case .reboot: return mobileActionLabel("电脑会马上重启，没保存的文档可能丢失。", "The computer restarts at once. Unsaved documents may be lost.")
+        }
+    }
+}
+
+struct ControlPanel: View {
+    let peer: PeerDevice
+    let route: String
+    let locked: Bool
+    @Binding var options: StreamSessionOptions
+    let core: Bool
+    let baseURL: String
+    let trustToken: String
+    let open: (StreamTool) -> Void
+    let unlock: (_ askAgain: Bool) -> Void
+    let power: (PowerAction) -> Void
+    let disconnect: () -> Void
+    let notice: (String) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 2) {
+                Text(peer.hostname).font(.headline).lineLimit(1)
+                Text(route).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            // One grid of four columns, so the row at the bottom lines up with the tiles.
+            let large = typeSize.isAccessibilitySize
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                if large {
+                    GridRow { privacy; phoneSound }
+                    GridRow { computerSound; lock }
+                    GridRow { terminal; files }
+                    GridRow { clipboard; tasks }
+                    GridRow { sleep; restart }
+                    GridRow { end.gridCellColumns(2) }
+                } else {
+                    GridRow { privacy; phoneSound; computerSound; lock }
+                    GridRow { terminal; files; clipboard; tasks }
+                    GridRow { sleep; end.gridCellColumns(2); restart }
+                }
+            }
+        }
+    }
+
+    private var privacy: some View {
+        PanelTile(icon: "eye.slash", title: mobileActionLabel("防窥", "Privacy"), on: options.privacyScreen, action: togglePrivacy)
+    }
+
+    private var phoneSound: some View {
+        PanelTile(icon: options.localAudioMuted ? "speaker.slash" : "speaker.wave.2",
+                  title: mobileActionLabel("\(deviceWord)静音", "Mute \(deviceWord)"), on: options.localAudioMuted) {
+            options.localAudioMuted.toggle()
+        }
+    }
+
+    private var computerSound: some View {
+        PanelTile(icon: options.hostAudioMuted ? "speaker.slash" : "speaker.wave.2",
+                  title: mobileActionLabel("电脑静音", "Mute computer"), on: options.hostAudioMuted, action: toggleComputerSound)
+    }
+
+    @ViewBuilder
+    private var lock: some View {
+        let tile = PanelTile(icon: locked ? "lock.open" : "lock",
+                             title: locked ? mobileActionLabel("解锁", "Unlock") : mobileActionLabel("锁屏", "Lock")) {
+            if locked { unlock(false) } else {
+                send("lock", done: mobileActionLabel("已锁屏", "Locked"))
+            }
+        }
+        if peer.isWindows {
+            tile.contextMenu {
+                Button { unlock(false) } label: { Label(mobileActionLabel("解锁", "Unlock"), systemImage: "lock.open") }
+                Button { unlock(true) } label: { Label(mobileActionLabel("重新输入密码", "Enter the password again"), systemImage: "key") }
+                if KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id) {
+                    Button(role: .destructive) {
+                        KeychainPasswordStore.delete(for: peer.endpoint_id)
+                        notice(mobileActionLabel("已清除保存的密码", "Saved password removed"))
+                    } label: { Label(mobileActionLabel("清除保存的密码", "Remove saved password"), systemImage: "trash") }
+                }
+            }
+        } else {
+            tile
+        }
+    }
+
+    private var terminal: some View {
+        PanelTile(icon: "terminal", title: mobileActionLabel("终端", "Terminal")) { open(.terminal) }
+    }
+
+    private var files: some View {
+        PanelTile(icon: "folder", title: mobileActionLabel("文件", "Files")) { open(.files) }
+    }
+
+    private var clipboard: some View {
+        PanelTile(icon: "doc.on.clipboard", title: mobileActionLabel("剪贴板", "Clipboard")) { open(.clipboard) }
+    }
+
+    private var tasks: some View {
+        let title = peer.isMacOS ? mobileActionLabel("活动监视器", "Activity Monitor") : mobileActionLabel("任务管理器", "Task Manager")
+        return PanelTile(icon: "cpu", title: title) {
+            send("taskmgr", done: mobileActionLabel("已在电脑上打开\(title)", "\(title) opened"))
+        }
+    }
+
+    private var sleep: some View {
+        bottom(PowerAction.sleep.button) { power(.sleep) }
+    }
+
+    private var restart: some View {
+        bottom(PowerAction.reboot.button) { power(.reboot) }
+    }
+
+    private var end: some View {
+        bottom(mobileActionLabel("断开", "Disconnect"), red: true, action: disconnect)
+            .accessibilityIdentifier("stream.disconnect")
+    }
+
+    private func bottom(_ title: String, red: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(red ? .semibold : .regular)).lineLimit(1).minimumScaleFactor(0.7)
+                .foregroundStyle(red ? Color.white : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(red ? Color(red: 0.86, green: 0.21, blue: 0.19) : Color.primary.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func send(_ action: String, done: String) {
+        Task {
+            do {
+                try await RustCoreBridge.sendSystemAction(baseURL: baseURL, trustToken: trustToken, action: action, enabled: nil)
+                notice(done)
+            } catch {
+                notice(mobileActionLabel("没有成功：\(error.localizedDescription)", "That did not work: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func togglePrivacy() {
+        let next = !options.privacyScreen
+        options.privacyScreen = next
+        Task {
+            do {
+                if core { try await RustCoreBridge.coreSetPrivacy(enabled: next) }
+                else { try await RustCoreBridge.setPrivacy(baseURL: baseURL, trustToken: trustToken, enabled: next) }
+                notice(next ? mobileActionLabel("防窥已开启", "Privacy on") : mobileActionLabel("防窥已关闭", "Privacy off"))
+            } catch {
+                options.privacyScreen = !next
+                notice(mobileActionLabel("防窥没有切换：\(error.localizedDescription)", "Could not change privacy: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func toggleComputerSound() {
+        let next = !options.hostAudioMuted
+        options.hostAudioMuted = next
+        Task {
+            do {
+                try await RustCoreBridge.sendSystemAction(baseURL: baseURL, trustToken: trustToken, action: "mute_host", enabled: next)
+                notice(next ? mobileActionLabel("电脑已静音", "Computer muted") : mobileActionLabel("电脑已恢复声音", "Computer sound on"))
+            } catch {
+                options.hostAudioMuted = !next
+                notice(mobileActionLabel("电脑的声音没有切换：\(error.localizedDescription)", "Could not change the computer’s sound: \(error.localizedDescription)"))
+            }
+        }
+    }
+}
+
+enum StreamTool: Int, Identifiable {
+    case terminal, files, clipboard, gestures
+    var id: Int { rawValue }
+}
+
+struct UnlockSheet: View {
+    let submit: (_ password: String, _ save: Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var save = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(mobileActionLabel("Windows 登录密码", "Windows password")) {
+                    SecureField(mobileActionLabel("密码或 PIN", "Password or PIN"), text: $password)
+                        .textContentType(.password)
+                    Toggle(mobileActionLabel("保存在这台设备上，下次自动解锁", "Save on this device and unlock automatically"), isOn: $save)
+                }
+                Button {
+                    dismiss()
+                    submit(password, save)
+                } label: {
+                    Text(mobileActionLabel("解锁", "Unlock")).font(.headline).frame(maxWidth: .infinity)
+                }
+                .disabled(password.isEmpty)
+            }
+            .navigationTitle(mobileActionLabel("解锁电脑", "Unlock computer"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(mobileActionLabel("取消", "Cancel")) { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Input
+
+struct InputPanel: View {
+    let landscape: Bool
+    @Binding var mode: TouchControlMode
+    @Binding var zoomEnabled: Bool
+    @Binding var zoomScale: Double
+    let showGestures: () -> Void
+    @AppStorage(TapMagnet.key) private var magnet = true
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $mode) {
+                ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.name(landscape: landscape)).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            ScrollSpeedRow()
+            zoomWhileWorking
+            HStack(spacing: 8) {
+                PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
+                PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+            }
+        }
+    }
+
+    private var zoomWhileWorking: some View {
+        let value = zoomEnabled ? zoomScale : 1
+        let title = mobileActionLabel("操作时放大", "Zoom while working")
+        return ValueSlider(title: title, text: zoomEnabled ? value.formatted() + "×" : mobileActionLabel("关闭", "Off")) {
+            Slider(value: Binding(get: { value }, set: { next in
+                zoomEnabled = next > 1
+                if next > 1 { zoomScale = next }
+            }), in: 1...2, step: 0.25) { Text(title) }
+        }
+    }
+}
+
+/// A name, the current value, and a slider under both.
+struct ValueSlider<Control: View>: View {
+    let title: String
+    let text: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(verbatim: text).monospacedDigit().foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            .accessibilityHidden(true)
+            control.accessibilityValue(text)
+        }
+    }
+}
+
+/// The same setting on the home screen and while connected.
+struct TapMagnetRow: View {
+    @AppStorage(TapMagnet.key) private var enabled = true
+
+    var body: some View {
+        Toggle(mobileActionLabel("吸附小按钮", "Reach small buttons"), isOn: $enabled)
+    }
+}
+
+struct ScrollSpeedRow: View {
+    @AppStorage(ScrollSpeed.key) private var speed = 1.0
+
+    var body: some View {
+        let title = mobileActionLabel("滚动速度", "Scroll speed")
+        ValueSlider(title: title, text: speed.formatted(.number.precision(.fractionLength(0...2))) + "×") {
+            Slider(value: $speed, in: ScrollSpeed.range, step: 0.25) { Text(title) }
+        }
+    }
+}
+
+// MARK: - Display
+
+struct DisplayPanel: View {
+    let peer: PeerDevice
+    let core: Bool
+    let guest: Bool
+    let activeDisplay: String?
+    let canvas: CGSize
+    let landscape: Bool
+    let zoom: CGFloat
+    let switching: Bool
+    let baseURL: String
+    let trustToken: String
+    @Binding var options: StreamSessionOptions
+    @Binding var fitWindow: Bool
+    @Binding var snapshot: CoreDisplaysSnapshotModel?
+    let setZoom: (CGFloat) -> Void
+    let fill: () -> Void
+    let showAll: () -> Void
+    let select: (RemoteDisplayInfo) -> Void
+    let restart: () -> Void
+    let notice: (String) -> Void
+    @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
+
+    private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
+
+    private var canFit: Bool { core && options.displayMode.usesVirtualDisplay }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
+            VStack(spacing: 8) {
+                if canFit {
+                    Picker(mobileActionLabel("画面比例", "Picture shape"), selection: $fitWindow) {
+                        Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
+                        Text(mobileActionLabel("原始比例", "Original")).tag(false)
+                    }
+                }
+                Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
+                    ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: options.preset, perform: apply)
+            }
+            .pickerStyle(.segmented)
+            zoomSlider
+            Divider()
+            details
+        }
+        .task(id: core) {
+            refresh()
+            guard peer.isWindows, let scale = try? await RustCoreBridge.getDisplayScale(baseURL: baseURL, trustToken: trustToken),
+                  !Task.isCancelled else { return }
+            if let percent = scale.percent, options.dpiPercent != percent { options.dpiPercent = percent }
+            if let available = scale.available, !available.isEmpty { scales = available.filter { (100...250).contains($0) } }
+        }
+        .onChange(of: activeDisplay) { _ in refresh() }
+    }
+
+    // MARK: Displays
+
+    private func cards(_ displays: [RemoteDisplayInfo]) -> some View {
+        let all = !guest && (snapshot?.visibleDisplays.count ?? 0) > 1
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 12) { cardRow(displays, all: all) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) { cardRow(displays, all: all) }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .disabled(switching)
+        .opacity(switching ? 0.5 : 1)
+    }
+
+    @ViewBuilder
+    private func cardRow(_ displays: [RemoteDisplayInfo], all: Bool) -> some View {
+        ForEach(displays) { display in
+            let active = snapshot?.active_display_id == display.id
+            Button { display.isEnabled ? select(display) : setEnabled(display, true) } label: {
+                card(display.name.isEmpty ? display.id : display.name,
+                     display.isEnabled ? "\(display.width) × \(display.height)" : mobileActionLabel("已停用", "Off"),
+                     active: active) {
+                    Image(systemName: display.is_virtual ? "rectangle.dashed" : "display")
+                }
+            }
+            .opacity(display.isEnabled ? 1 : 0.5)
+            .disabled(display.id.isEmpty || active)
+            .accessibilityIdentifier("display." + display.id)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .contextMenu {
+                if core, displays.count > 1, !display.is_primary {
+                    Button { setEnabled(display, !display.isEnabled) } label: {
+                        display.isEnabled ? Label(mobileActionLabel("停用这台显示器", "Turn this display off"), systemImage: "rectangle.slash")
+                            : Label(mobileActionLabel("启用这台显示器", "Turn this display on"), systemImage: "display")
+                    }
+                }
+            }
+        }
+        if all {
+            Button(action: showAll) {
+                card(mobileActionLabel("全部", "All"), mobileActionLabel("\(snapshot?.visibleDisplays.count ?? 0) 台显示器", "\(snapshot?.visibleDisplays.count ?? 0) displays"), active: false) {
+                    Image(systemName: "rectangle.split.2x1")
+                }
+            }
+        }
+    }
+
+    private func card<Icon: View>(_ name: String, _ detail: String, active: Bool, @ViewBuilder icon: () -> Icon) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
+        return VStack(spacing: 4) {
+            icon()
+                .font(.system(size: 22, weight: .regular))
+                .frame(width: 112, height: 60)
+                .background(Color.primary.opacity(0.08), in: shape)
+                .overlay { if active { shape.strokeBorder(Color.accentColor, lineWidth: 2) } }
+            Text(name).font(.caption.weight(active ? .semibold : .regular))
+            Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .frame(width: 112)
+        .foregroundStyle(.primary)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private func refresh() {
+        guard core, let next = RustCoreBridge.coreGetDisplays(), next.ok else { return }
+        snapshot = next
+        if let mode = next.display_mode.flatMap(DisplayModeOption.init), options.displayMode != mode { options.displayMode = mode }
+        if let privacy = next.privacy_screen, options.privacyScreen != privacy { options.privacyScreen = privacy }
+        if let active = next.active_display_id, !active.isEmpty, options.targetDisplayId != active { options.targetDisplayId = active }
+    }
+
+    private func setEnabled(_ display: RemoteDisplayInfo, _ enabled: Bool) {
+        Task {
+            do {
+                try await RustCoreBridge.coreSetDisplayEnabled(displayId: display.id, enabled: enabled)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                refresh()
+            } catch {
+                notice(mobileActionLabel("显示器没有切换：\(error.localizedDescription)", "Could not change the display: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    // MARK: Zoom
+
+    private var zoomSlider: some View {
+        let title = mobileActionLabel("缩放", "Zoom")
+        return ValueSlider(title: title, text: String(format: "%.1f×", zoom)) {
+            HStack(spacing: 4) {
+                end("arrow.down.right.and.arrow.up.left", mobileActionLabel("显示完整画面", "Show the whole picture")) { setZoom(1) }
+                Slider(value: Binding(get: { Double(zoom) }, set: { setZoom(CGFloat($0)) }), in: 1...5) { Text(title) }
+                end("arrow.up.left.and.arrow.down.right", mobileActionLabel("填满", "Fill the screen"), action: fill)
+            }
+        }
+    }
+
+    private func end(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 15, weight: .medium)).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    // MARK: Details
+
+    private var details: some View {
+        VStack(spacing: 0) {
+            if core {
+                PanelMenu(title: mobileActionLabel("使用的显示器", "Display to use"), value: options.displayMode.title,
+                          selection: Binding(get: { options.displayMode }, set: apply),
+                          choices: DisplayModeOption.allCases.map { ($0, $0.title) })
+            }
+            if !(canFit && fitWindow) {
+                PanelMenu(title: mobileActionLabel("分辨率", "Resolution"),
+                          value: "\(options.resolutionWidth) × \(options.resolutionHeight)",
+                          selection: Binding(get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" }, set: { raw in
+                              let size = raw.split(separator: "x").compactMap { Int($0) }
+                              guard size.count == 2 else { return }
+                              (options.resolutionWidth, options.resolutionHeight) = (size[0], size[1])
+                              applySize()
+                          }),
+                          choices: Self.resolutions.map { ($0, $0.replacingOccurrences(of: "x", with: " × ")) })
+            }
+            if peer.isWindows {
+                PanelMenu(title: mobileActionLabel("电脑上的文字大小", "Text size on the computer"), value: "\(options.dpiPercent)%",
+                          selection: Binding(get: { options.dpiPercent }, set: applyScale),
+                          choices: scales.map { ($0, "\($0)%") })
+            }
+            Toggle(isOn: Binding(get: { options.chroma444 }, set: { options.chroma444 = $0; restart() })) {
+                Text(mobileActionLabel("彩色文字更清楚", "Sharper colored text")).font(.subheadline)
+            }
+            .frame(minHeight: 44)
+            Button(action: refreshPicture) {
+                Label(mobileActionLabel("刷新画面", "Refresh the picture"), systemImage: "arrow.clockwise")
+                    .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var requested: DesktopSize {
+        if fitWindow && options.displayMode.usesVirtualDisplay,
+           let fit = DesktopSize.matching(canvas: canvas, landscape: landscape, separate: options.touchMode == .trackpadRelative,
+                                          limit: max(options.resolutionWidth, options.resolutionHeight)) {
+            return fit
+        }
+        return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
+    }
+
+    private func sendDisplay(scale: UInt32? = nil) async throws {
+        try await RustCoreBridge.coreSetDisplay(
+            displayMode: options.displayMode.rawValue,
+            targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+            width: UInt32(requested.width),
+            height: UInt32(requested.height),
+            fps: UInt32(options.fps),
+            dpiPercent: peer.isWindows ? Int32(scale ?? options.dpiPercent) : 0
+        )
+    }
+
+    private func apply(_ preset: StreamPreset) {
+        let sharpnessChanged = options.chroma444 != preset.defaultChroma444
+        options.fps = preset.defaultFps
+        (options.resolutionWidth, options.resolutionHeight) = preset.resolution
+        options.dpiPercent = preset.scaling
+        options.chroma444 = preset.defaultChroma444
+        guard core else { restart(); return }
+        Task {
+            try? await RustCoreBridge.coreSetBitrate(bitrateKbps: preset.bitrateKbps)
+            try? await sendDisplay()
+        }
+        if sharpnessChanged { restart() }
+    }
+
+    private func apply(_ mode: DisplayModeOption) {
+        let previous = options.displayMode
+        options.displayMode = mode
+        options.privacyScreen = mode.hidesPhysicalDisplays
+        Task {
+            do {
+                try await sendDisplay()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                refresh()
+            } catch {
+                options.displayMode = previous
+                notice(mobileActionLabel("显示器没有切换：\(error.localizedDescription)", "Could not change the display: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func applySize() {
+        guard core else { restart(); return }
+        Task {
+            do { try await sendDisplay() } catch {
+                notice(mobileActionLabel("分辨率没有切换：\(error.localizedDescription)", "Could not change the resolution: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func applyScale(_ percent: UInt32) {
+        let previous = options.dpiPercent
+        options.dpiPercent = percent
+        Task {
+            do {
+                if core { try await sendDisplay(scale: percent) } else {
+                    options.dpiPercent = try await RustCoreBridge.setDisplayScale(baseURL: baseURL, trustToken: trustToken, percent: percent).percent ?? percent
+                }
+            } catch {
+                options.dpiPercent = previous
+                notice(mobileActionLabel("文字大小没有切换：\(error.localizedDescription)", "Could not change the text size: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func refreshPicture() {
+        guard core else { RustCoreBridge.requestIdrFrame(); return }
+        Task { try? await RustCoreBridge.coreForceIdr() }
+    }
+}

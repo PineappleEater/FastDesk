@@ -323,6 +323,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
+    /// A drag or a double tap ended here and probably selected something.
+    var onSelected: ((CGPoint) -> Void)?
+    private var selection = SelectionGuess()
+    private var lastFinger = CGPoint.zero
     var dismissOverlayMenuIfOpen: (() -> Bool)?
 
     private struct WeakTouch {
@@ -815,7 +819,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         indirectScrollAccumH = 0
         let scrollState = indirectScrollRecognizer?.state
         swallowingIndirectScroll = (scrollState == .began || scrollState == .changed)
+        selection = SelectionGuess()
         dispatchEvents(releases)
+        selection = SelectionGuess()
     }
 
     /// A mouse key beside the pad went down or up.
@@ -928,6 +934,17 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Keeps the middle of the picture in place.
+    func setZoom(_ zoom: CGFloat) {
+        stopScrolling()
+        relinquishFocus()
+        guard zoom > 1.01 else { return resetZoom() }
+        let ratio = zoom / currentZoom
+        if let event = translator.pinch(scale: ratio, dx: currentPan.x * (ratio - 1), dy: currentPan.y * (ratio - 1)) {
+            dispatchEvents([event])
+        }
+    }
+
     func resetZoom() {
         stopScrolling()
         if let ev = translator.resetZoom() {
@@ -1002,6 +1019,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         pts.reserveCapacity(touches.count)
         for t in touches {
             let loc = t.location(in: self)
+            lastFinger = loc
             let tid = id(for: t)
             pts.append(FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase))
             if phase == UInt8(FD_TOUCH_PHASE_ENDED) || phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
@@ -1012,11 +1030,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         if phase == UInt8(FD_TOUCH_PHASE_BEGAN) {
             if touchIds.count == touches.count {
-                // The mouse keys and buttons below the pad end its surface early.
+                // The mouse keys below the pad end its surface early.
                 let pad = padLayout
                 var inputSize = bounds.size
                 if pad.bottom > 0 {
-                    inputSize.height -= TrackpadLayout.row + 2 * TrackpadLayout.gap + pad.keys(safeBottom: safeAreaInsets.bottom)
+                    inputSize.height -= pad.keys
                 }
                 blockCoast = false
                 touchScrolled = false
@@ -1105,6 +1123,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         if !forwarded.isEmpty {
             onInputEvents?(forwarded)
+            if selection.ended(after: forwarded, now: ProcessInfo.processInfo.systemUptime) {
+                // A pad does not show where the pointer is, so the button stays near the picture's lower edge.
+                let picture = effectiveCanvasSize
+                let onPicture = touchMode != .fullTrackpad && lastFinger.x < picture.width && lastFinger.y < picture.height
+                onSelected?(onPicture ? lastFinger : CGPoint(x: picture.width / 2, y: picture.height))
+            }
         }
     }
 
@@ -1194,6 +1218,40 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
+/// The computer does not report selections. Watches the left button for a drag or a double-click.
+struct SelectionGuess {
+    private var down = false
+    private var travel: CGFloat = 0
+    private var last: CGPoint?
+    private var pressedAt: TimeInterval = -1
+    private var second = false
+
+    mutating func ended(after events: [DecodedInputEvent], now: TimeInterval) -> Bool {
+        var result = false
+        for event in events {
+            switch event {
+            case .mouseButton(true, 1):
+                second = pressedAt >= 0 && now - pressedAt < 0.5
+                pressedAt = now
+                down = true
+                travel = 0
+            case .mouseButton(false, 1) where down:
+                down = false
+                if travel > 24 || second { result = true }
+                if travel > 24 { pressedAt = -1 }
+            case let .mouseMoveAbs(x, y, _, _):
+                let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+                if down, let last { travel += hypot(point.x - last.x, point.y - last.y) }
+                last = point
+            case let .mouseMoveRel(dx, dy) where down: travel += hypot(CGFloat(dx), CGFloat(dy))
+            case .mouseButton: pressedAt = -1
+            default: break
+            }
+        }
+        return result
+    }
+}
+
 struct MetalVideoCanvas: UIViewRepresentable {
     var landscape: Bool
     var typingWindow: CGSize?
@@ -1204,6 +1262,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
+    var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
 
     func makeUIView(context: Context) -> VideoCanvasUIView {
@@ -1217,6 +1276,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
+        v.onSelected = onSelected
         onViewCreated?(v)
         return v
     }
@@ -1231,5 +1291,6 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
+        uiView.onSelected = onSelected
     }
 }

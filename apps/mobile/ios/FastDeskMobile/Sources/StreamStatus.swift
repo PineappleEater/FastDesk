@@ -38,7 +38,7 @@ struct StreamStatusModel: Codable, Equatable {
 
     /// The stream loop still sees every sample. Publish only changes that
     /// affect a visible control. A running frame count is a first-frame flag here.
-    func presentation(hud: Bool, route: Bool) -> Self {
+    func presentation(route: Bool) -> Self {
         var visible = self
         visible.connection_events = nil
         visible.clipboard_waiting = nil
@@ -47,23 +47,13 @@ struct StreamStatusModel: Codable, Equatable {
         if connected == true && stage != "error" && stage != "stopped" {
             visible.status_text = nil
         }
-        if !hud {
-            visible.live_fps = nil
-            visible.bitrate_mbps = nil
-        }
+        visible.live_fps = nil
+        visible.bitrate_mbps = nil
         if !route { visible.rtt_ms = nil }
         return visible
     }
 
     var isCoreEngine: Bool {
         (engine ?? "").lowercased() == "core"
-    }
-
-    var engineBadgeLabel: String {
-        switch (engine ?? "").lowercased() {
-        case "core": return "Core"
-        case "moonlight": return "Apollo"
-        default: return ""
-        }
     }
 }

@@ -37,27 +37,13 @@ enum TouchControlMode: Int, CaseIterable {
     case trackpadRelative = 0
     case fullTrackpad = 2
 
-    var icon: String {
-        switch self {
-        case .directTouch: return "hand.point.up.left"
-        case .trackpadRelative: return "rectangle.bottomhalf.filled"
-        case .fullTrackpad: return "arrow.up.left.and.arrow.down.right"
-        }
-    }
-
-    var title: String {
+    /// The pad is below the picture in portrait and beside it in landscape.
+    func name(landscape: Bool) -> String {
         switch self {
         case .directTouch: return mobileActionLabel("直接触控", "Direct touch")
-        case .trackpadRelative: return mobileActionLabel("独立触控板", "Separate trackpad")
-        case .fullTrackpad: return mobileActionLabel("全屏触控板", "Full-screen trackpad")
-        }
-    }
-
-    var shortTitle: String {
-        switch self {
-        case .directTouch: return mobileActionLabel("触控", "Touch")
-        case .trackpadRelative: return mobileActionLabel("触控板", "Trackpad")
-        case .fullTrackpad: return mobileActionLabel("全屏", "Full pad")
+        case .trackpadRelative:
+            return landscape ? mobileActionLabel("右侧触控板", "Trackpad") : mobileActionLabel("下方触控板", "Trackpad")
+        case .fullTrackpad: return mobileActionLabel("全屏触控板", "Full trackpad")
         }
     }
 }
@@ -72,28 +58,10 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .superScreen: return mobileActionLabel("虚拟屏", "Virtual display")
-        case .physical: return mobileActionLabel("物理屏", "Physical display")
-        case .physicalPrivacy: return mobileActionLabel("物理屏防窥", "Physical display, private")
-        case .virtualExtended: return mobileActionLabel("虚拟扩展屏", "Extended virtual display")
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .superScreen: return mobileActionLabel("在远端新增一块屏幕，物理屏熄灭", "Adds a display on the remote computer and turns its own off")
-        case .physical: return mobileActionLabel("使用远端现有屏幕", "Uses the remote computer’s own display")
-        case .physicalPrivacy: return mobileActionLabel("使用远端现有屏幕，远端显示器熄灭", "Uses the remote computer’s own display and keeps it dark")
-        case .virtualExtended: return mobileActionLabel("物理屏保持点亮，另加一块虚拟屏", "Keeps the computer’s display on and adds a virtual one")
-        }
-    }
-
-    var iconName: String {
-        switch self {
-        case .superScreen: return "sparkles.tv"
-        case .physical: return "display"
-        case .physicalPrivacy: return "eye.slash"
-        case .virtualExtended: return "rectangle.on.rectangle"
+        case .superScreen: return mobileActionLabel("虚拟显示器", "Virtual")
+        case .physical: return mobileActionLabel("电脑自己的", "Computer’s own")
+        case .physicalPrivacy: return mobileActionLabel("电脑自己的，防窥", "Computer’s own, private")
+        case .virtualExtended: return mobileActionLabel("两种都用", "Both")
         }
     }
 
@@ -107,28 +75,19 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
 }
 
 enum StreamPreset: String, CaseIterable, Identifiable {
+    case smoothLowBandwidth = "smooth_low_bandwidth"
     case balanced = "balanced"
     case trueColorOffice = "true_color_office"
-    case smoothLowBandwidth = "smooth_low_bandwidth"
     case lowLatencyGaming = "low_latency_gaming"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .balanced: return mobileActionLabel("标准", "Standard")
-        case .trueColorOffice: return mobileActionLabel("精细文字", "Fine text")
-        case .smoothLowBandwidth: return mobileActionLabel("省流量", "Save data")
-        case .lowLatencyGaming: return mobileActionLabel("高帧率", "High frame rate")
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .balanced: return "HEVC 4:2:0 · 20 Mbps · 60 Hz"
-        case .trueColorOffice: return "HEVC 10-bit 4:4:4 · 60 Mbps"
-        case .smoothLowBandwidth: return "HEVC 4:2:0 · 8 Mbps · 60 Hz"
-        case .lowLatencyGaming: return "HEVC 4:2:0 · 120 Hz"
+        case .smoothLowBandwidth: return mobileActionLabel("流畅", "Smooth")
+        case .balanced: return mobileActionLabel("均衡", "Balanced")
+        case .trueColorOffice: return mobileActionLabel("清晰", "Sharp")
+        case .lowLatencyGaming: return mobileActionLabel("120 帧", "120 fps")
         }
     }
 
@@ -399,9 +358,6 @@ struct StreamSessionOptions: Equatable {
     var hostAudioMuted: Bool = false
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
-    var capsLockAsEsc: Bool = true
-    var swapCmdCtrlOnWindows: Bool = true
-    var showTopHUD: Bool = false
 
     var bitrateKbps: UInt32 { preset.bitrateKbps }
 
