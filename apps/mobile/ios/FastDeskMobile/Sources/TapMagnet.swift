@@ -37,8 +37,12 @@ enum TapMagnet {
         context.render(CIImage(cvPixelBuffer: picture), toBitmap: &pixels, rowBytes: width * 4,
                        bounds: CGRect(x: left, y: h - top - height, width: width, height: height),
                        format: .RGBA8, colorSpace: nil)
-        let luma = stride(from: 0, to: pixels.count, by: 4).map {
-            UInt8((Int(pixels[$0]) * 77 + Int(pixels[$0 + 1]) * 150 + Int(pixels[$0 + 2]) * 29) >> 8)
+        var luma = [UInt8](repeating: 0, count: width * height)
+        for i in luma.indices {
+            let red = Int(pixels[i * 4]) * 77
+            let green = Int(pixels[i * 4 + 1]) * 150
+            let blue = Int(pixels[i * 4 + 2]) * 29
+            luma[i] = UInt8((red + green + blue) >> 8)
         }
         return Patch(luma: luma, width: width, height: height, left: left, top: top)
     }
