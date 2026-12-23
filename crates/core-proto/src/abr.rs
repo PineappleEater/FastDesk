@@ -29,8 +29,10 @@ pub struct AbrDecision {
 const BURST_FEC_GROUP_SIZE: u8 = 3;
 const BURST_FEC_HOLD_TICKS: u8 = 8;
 const RELAY_AUTO_INITIAL_KBPS: u32 = 6_000;
-const RELAY_MIN_KBPS: u32 = 1_000;
-const DIRECT_MIN_KBPS: u32 = 1_500;
+// Relays across the border have carried as little as 500 kbps. A desktop that mostly
+// stands still is usable at that rate, a queue of old pictures is not.
+const RELAY_MIN_KBPS: u32 = 400;
+const DIRECT_MIN_KBPS: u32 = 600;
 
 pub struct AdaptiveBitrateController {
     min_direct_kbps: u32,
@@ -690,7 +692,7 @@ mod tests {
 
         // Sustained emergency bloat continues stepping cleanly down to the relay floor
         let mut cur = d1.target_bitrate_kbps;
-        for _ in 0..6 {
+        for _ in 0..10 {
             cur = abr
                 .on_sample(NetworkSample {
                     rtt_ms: 320,

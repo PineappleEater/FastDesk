@@ -63,3 +63,5 @@ The mobile core and the host were also run against each other over a shaped loop
 | --- | --- | --- |
 | Relay, 1.5 Mbps, 200 ms RTT, 0.5% loss | 3 fps, median delay 5.5–6.0 s | 57–59 fps, median delay 124–195 ms |
 | Direct, 6 Mbps, 80 ms RTT, 1% loss | No picture | 59–60 fps, median delay 52–79 ms |
+
+A further check sent the same stream from a computer behind a real cross-border route to the public relay and back. The route carried about 0.5 Mbps. In 20 seconds the old version showed almost no pictures, with gaps of up to 8.8 seconds. The new one ran at 52–60 fps with a median delay of 144–163 ms over the run. The first 10 seconds were slower, at 1–2 seconds. The lowest bitrate is 400 kbps on a relay and 600 kbps on a direct path.

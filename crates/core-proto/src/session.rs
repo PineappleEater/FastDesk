@@ -87,6 +87,7 @@ fn now_unix_us() -> u64 {
 /// Matches `datagram_send_buffer_size` of the endpoints in `fastdesk-p2p`.
 const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
 const MAX_SEND_DELAY: Duration = Duration::from_millis(120);
+const MIN_KBPS: u32 = 400;
 const RATE_WINDOW: Duration = Duration::from_millis(400);
 
 fn selected_rtt(conn: &Connection) -> Option<Duration> {
@@ -157,7 +158,7 @@ impl RateLimit {
                 return None;
             }
             // Leave room for parity shards, headers and the backlog itself.
-            self.limit = Some((carried * 6 / 10).clamp(1_000, before.max(1_000)));
+            self.limit = Some((carried * 6 / 10).clamp(MIN_KBPS, before.max(MIN_KBPS)));
             self.changed = Some(now);
         } else if waiting < MAX_SEND_DELAY / 3 && since.is_some_and(|t| t >= Duration::from_secs(1)) {
             self.limit = self.limit.map(|limit| limit * 5 / 4).filter(|limit| *limit < self.wanted);
@@ -2928,10 +2929,10 @@ mod tests {
         assert_eq!(rate.observe(long, None, at(50)), None);
         assert_eq!(rate.observe(long, Some(3_000), at(100)), Some(1_800));
         assert_eq!(rate.observe(long, Some(2_000), at(200)), None, "give a change time to work");
-        assert_eq!(rate.observe(long, Some(100), at(600)), Some(1_000));
+        assert_eq!(rate.observe(long, Some(100), at(600)), Some(MIN_KBPS));
         assert_eq!(rate.observe(short, Some(100), at(700)), None);
         let steps = (2..30).filter_map(|s| rate.observe(short, Some(0), at(s * 1_000))).collect::<Vec<_>>();
-        assert_eq!((steps[0], *steps.last().unwrap()), (1_250, 10_000));
+        assert_eq!((steps[0], *steps.last().unwrap()), (500, 10_000));
         assert!(rate.limit.is_none());
     }
 
