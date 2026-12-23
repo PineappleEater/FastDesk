@@ -3,7 +3,9 @@ package com.fastdesk.mobile
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -14,7 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -47,23 +49,23 @@ private sealed interface BarKey {
     data object Copy : BarKey
     data object Paste : BarKey
     data object Function : BarKey
-    data object Hide : BarKey
 }
 
 private fun page(function: Boolean, wide: Boolean): List<BarKey> {
     fun key(label: String, vk: Int) = BarKey.Press(label, vk, MOD_EXTENDED)
     if (function) {
         val keys = (1..12).map { BarKey.Press("F$it", 0x6F + it) } + key("Home", 0x24) + key("End", 0x23)
-        return if (wide) keys + BarKey.Function + BarKey.Hide else keys + key("Ins", 0x2D) + BarKey.Function
+        return if (wide) keys + BarKey.Function else keys + key("Ins", 0x2D) + key("Del", 0x2E) + BarKey.Function
     }
-    val top = listOf(BarKey.Press("Esc", 0x1B), BarKey.Press("Tab", 0x09)) + StickyKey.entries.map { BarKey.Sticky(it) } + key("Del", 0x2E)
-    val bottom = listOf(BarKey.Copy, BarKey.Paste, key("←", 0x25), key("↑", 0x26), key("↓", 0x28), key("→", 0x27),
-        BarKey.Press("^C", 0x43, MOD_CTRL), BarKey.Function)
-    return if (wide) top + bottom + BarKey.Hide else top + BarKey.Hide + bottom
+    val top = listOf(BarKey.Press("Esc", 0x1B), BarKey.Press("Tab", 0x09)) + StickyKey.entries.map { BarKey.Sticky(it) }
+    val stop = BarKey.Press("^C", 0x43, MOD_CTRL)
+    val bottom = listOf(BarKey.Copy, BarKey.Paste, key("←", 0x25), key("↑", 0x26), key("↓", 0x28), key("→", 0x27))
+    return if (wide) top + key("Del", 0x2E) + bottom + stop + BarKey.Function else top + stop + bottom + BarKey.Function
 }
 
-/** The keys a phone keyboard lacks. They fill the width evenly and never scroll: two rows of
- * eight on a phone in portrait, one row of sixteen where there is room. */
+/** The keys a phone keyboard lacks. They fill the width evenly and never scroll: two rows on a phone
+ * in portrait, one row of sixteen where there is room. The blue key at the right end hides the
+ * keyboard, and so does a swipe down anywhere on the bar. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun KeyboardBar(
@@ -77,21 +79,34 @@ internal fun KeyboardBar(
     val density = LocalDensity.current
     // The keys below do not follow the text size either.
     CompositionLocalProvider(LocalDensity provides Density(density.density, 1f)) {
-        BoxWithConstraints(modifier.fillMaxWidth().background(scheme.surface).padding(horizontal = 6.dp, vertical = 6.dp)) {
+        val dismiss by rememberUpdatedState(hide)
+        BoxWithConstraints(modifier.fillMaxWidth().background(scheme.surface).pointerInput(Unit) {
+            var travel = 0f
+            detectVerticalDragGestures(onDragStart = { travel = 0f }) { change, amount ->
+                change.consume()
+                val before = travel
+                travel += amount
+                if (before <= 20.dp.toPx() && travel > 20.dp.toPx()) dismiss()
+            }
+        }.padding(horizontal = 6.dp, vertical = 6.dp)) {
             val wide = maxWidth >= 640.dp
-            Column(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
-                verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                page(function, wide).chunked(if (wide) 16 else 8).forEach { row ->
+            // The last column belongs to the key that hides the keyboard.
+            val columns = if (wide) 15 else if (function) 9 else 7
+            Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(Modifier.weight(columns.toFloat()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                page(function, wide).chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         row.forEach { key ->
                             val state = (key as? BarKey.Sticky)?.let { sticky[it.key] } ?: StickyState.OFF
                             val on = state != StickyState.OFF || (key == BarKey.Function && function)
                             val spoken = when (key) {
-                                BarKey.Hide -> words("收起键盘", "Hide keyboard")
                                 is BarKey.Sticky -> if (mac && key.key == StickyKey.META) "Command" else null
                                 else -> null
                             }
-                            Box(Modifier.weight(1f).height(40.dp).clip(Corner.small)
+                            // Fn takes what is left of its row, so it stays where it was on the first page.
+                            val span = if (key == BarKey.Function) 1f + columns - row.size else 1f
+                            Box(Modifier.weight(span).height(40.dp).clip(Corner.small)
                                 .background(if (on) scheme.primary else scheme.surfaceVariant)
                                 .combinedClickable(enabled = composing == null, role = Role.Button,
                                     onLongClick = (key as? BarKey.Sticky)?.let { { holdSticky(it.key) } }) {
@@ -102,7 +117,6 @@ internal fun KeyboardBar(
                                         BarKey.Copy -> copy()
                                         BarKey.Paste -> paste()
                                         BarKey.Function -> function = !function
-                                        BarKey.Hide -> hide()
                                     }
                                 }.semantics {
                                     if (spoken != null) contentDescription = spoken
@@ -110,8 +124,7 @@ internal fun KeyboardBar(
                                     else if (on) stateDescription = words("已按下", "Held")
                                 }, contentAlignment = Alignment.Center) {
                                 val color = if (on) scheme.onPrimary else scheme.onSurface
-                                if (key == BarKey.Hide) Icon(Icons.Outlined.KeyboardHide, null, Modifier.size(20.dp), tint = color)
-                                else FitText(when (key) {
+                                FitText(when (key) {
                                     is BarKey.Press -> key.label
                                     is BarKey.Sticky -> key.key.label(mac)
                                     BarKey.Copy -> words("复制", "Copy")
@@ -124,6 +137,14 @@ internal fun KeyboardBar(
                         }
                     }
                 }
+            }
+            Box(Modifier.weight(1f).height(if (wide) 40.dp else 85.dp).clip(Corner.small).background(scheme.primary)
+                .clickable(enabled = composing == null, role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    hide()
+                }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.KeyboardHide, words("收起键盘", "Hide keyboard"), Modifier.size(24.dp), tint = scheme.onPrimary)
+            }
             }
             // Letters of an unfinished Chinese or Japanese word. The text field itself is invisible,
             // and the keys have no use until the word is chosen, so the letters take their place.

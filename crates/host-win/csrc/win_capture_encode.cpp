@@ -21,6 +21,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <oleacc.h>
 #include <wrl/client.h>
 
 #include "nvEncodeAPI.h"
@@ -3312,6 +3313,9 @@ struct WinCaptureSession {
     std::atomic<bool> force_idr{true};
     std::atomic<int> pending_bitrate_kbps{0};
     std::atomic<int> desktop_state{0};
+    // Last pointer position on the captured display, and the size it refers to.
+    std::atomic<int64_t> pointer_at{-1};
+    std::atomic<int64_t> pointer_size{0};
     std::thread video_thread;
     std::thread audio_thread;
 
@@ -4426,6 +4430,12 @@ struct WinCaptureSession {
                         cursor.visible = (finfo.PointerPosition.Visible != 0);
                         cursor.x = finfo.PointerPosition.Position.x;
                         cursor.y = finfo.PointerPosition.Position.y;
+                        // Another display reports the pointer when it leaves this one.
+                        if (finfo.PointerPosition.Visible) {
+                            pointer_size.store(((int64_t)dupl_src_w << 32) | (uint32_t)dupl_src_h);
+                            pointer_at.store(((int64_t)(cursor.x < 0 ? 0 : cursor.x) << 32) |
+                                             (uint32_t)(cursor.y < 0 ? 0 : cursor.y));
+                        }
                         if (finfo.PointerShapeBufferSize > 0) {
                             if (cursor.raw_shape.size() < finfo.PointerShapeBufferSize) {
                                 cursor.raw_shape.resize(finfo.PointerShapeBufferSize);
@@ -5006,6 +5016,57 @@ void *fd_host_win_capture_start(int width,
     return fd_host_win_capture_start_ex(
         width, height, fps, bitrate_kbps, codec_mode, nullptr, video_cb, audio_cb, ctx
     );
+}
+
+int fd_host_win_capture_pointer(void *handle, int *x, int *y, int *w, int *h) {
+    auto *sess = (WinCaptureSession *)handle;
+    const int64_t at = sess ? sess->pointer_at.load() : -1;
+    const int64_t size = sess ? sess->pointer_size.load() : 0;
+    if (at < 0 || size <= 0) return 0;
+    *x = (int)(at >> 32);
+    *y = (int)(at & 0xffffffff);
+    *w = (int)(size >> 32);
+    *h = (int)(size & 0xffffffff);
+    return 1;
+}
+
+// Middle of the blinking caret in screen pixels. Classic apps tell the system, Chromium and
+// Office answer the accessibility query for the caret. That query alone does not turn their
+// accessibility mode on. Many other apps say nothing.
+int fd_host_win_caret(int *x, int *y) {
+    GUITHREADINFO gti = {};
+    gti.cbSize = sizeof(gti);
+    if (!GetGUIThreadInfo(0, &gti)) return 0;
+    DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    int found = 0;
+    if (gti.hwndCaret && gti.rcCaret.bottom > gti.rcCaret.top) {
+        POINT pt = {(gti.rcCaret.left + gti.rcCaret.right) / 2, (gti.rcCaret.top + gti.rcCaret.bottom) / 2};
+        if (ClientToScreen(gti.hwndCaret, &pt)) {
+            *x = pt.x;
+            *y = pt.y;
+            found = 1;
+        }
+    }
+    if (!found && gti.hwndFocus && !IsHungAppWindow(gti.hwndFocus)) {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        IAccessible *caret = nullptr;
+        if (SUCCEEDED(AccessibleObjectFromWindow(gti.hwndFocus, (DWORD)OBJID_CARET, IID_IAccessible, (void **)&caret)) && caret) {
+            VARIANT self;
+            VariantInit(&self);
+            self.vt = VT_I4;
+            self.lVal = CHILDID_SELF;
+            long l = 0, t = 0, w = 0, h = 0;
+            if (caret->accLocation(&l, &t, &w, &h, self) == S_OK && h > 0) {
+                *x = (int)(l + w / 2);
+                *y = (int)(t + h / 2);
+                found = 1;
+            }
+            caret->Release();
+        }
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    if (before) SetThreadDpiAwarenessContext(before);
+    return found;
 }
 
 void fd_host_win_capture_reconfigure_display(

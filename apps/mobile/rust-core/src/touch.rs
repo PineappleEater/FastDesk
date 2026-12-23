@@ -411,10 +411,14 @@ impl TouchInputTranslator {
         let (_, _, fit_w, fit_h) = self.fit_rect();
         let scaled_w = fit_w * self.zoom;
         let scaled_h = fit_h * self.zoom;
-        // Even a letterboxed edge can be brought to the viewport centre.
-        // The centre stays over the desktop, so it can never be lost offscreen.
-        let max_pan_x = scaled_w * 0.5;
-        let max_pan_y = scaled_h * 0.5;
+        // Where fingers touch the picture, even a letterboxed edge can be brought to the
+        // viewport centre. The full-screen trackpad has no need for that, so its picture
+        // stops at the border and never leaves an empty strip beside it.
+        let (max_pan_x, max_pan_y) = if self.mode == TouchMode::FullTrackpad {
+            ((scaled_w - self.view_w).max(0.0) * 0.5, (scaled_h - self.view_h).max(0.0) * 0.5)
+        } else {
+            (scaled_w * 0.5, scaled_h * 0.5)
+        };
         self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
         self.pan_y = self.pan_y.clamp(-max_pan_y, max_pan_y);
     }

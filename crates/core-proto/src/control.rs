@@ -202,6 +202,9 @@ pub struct HostCapabilities {
     pub supports_input_seq: bool,
     #[serde(default)]
     pub supports_clipboard: bool,
+    /// Answers `WatchPointer`. Older hosts end the session on a message they do not know.
+    #[serde(default)]
+    pub supports_pointer: bool,
 }
 
 impl Default for HostCapabilities {
@@ -216,6 +219,7 @@ impl Default for HostCapabilities {
             supports_vfr: true,
             supports_input_seq: false,
             supports_clipboard: false,
+            supports_pointer: false,
         }
     }
 }
@@ -253,6 +257,9 @@ pub struct ClientHello {
     /// device is in control.
     #[serde(default)]
     pub automatic: bool,
+    /// How the previous connection was lost, for the log of the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_drop: Option<String>,
 }
 
 impl std::fmt::Debug for ClientHello {
@@ -357,6 +364,11 @@ pub enum ControlMessage {
     ClipboardSyncHint {
         reason: String,
     },
+    /// Report where the pointer and the text caret are while the client needs to follow
+    /// them. Only for hosts with `supports_pointer`.
+    WatchPointer {
+        enabled: bool,
+    },
 
     // Host -> Client
     UnlockResult {
@@ -391,6 +403,13 @@ pub enum ControlMessage {
         active_display_id: String,
         #[serde(default)]
         displays: Vec<RemoteDisplayInfo>,
+    },
+    /// Positions as fractions of the streamed display, 0 to 65535 in each direction.
+    PointerAt {
+        x: u16,
+        y: u16,
+        #[serde(default)]
+        caret: Option<(u16, u16)>,
     },
     DisplayList {
         #[serde(default)]
@@ -822,6 +841,7 @@ mod tests {
     #[test]
     fn hello_unlock_fields_are_backwards_compatible_and_redacted() {
         let hello = ClientHello {
+            last_drop: None,
             protocol_version: 1,
             client_name: "MacBook".into(),
             client_os: OsKind::MacOS,

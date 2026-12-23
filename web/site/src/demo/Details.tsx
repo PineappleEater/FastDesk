@@ -37,12 +37,12 @@ export function Edge({ lang }: P) {
 /** Two rows of computer keys above the keyboard of the phone. */
 export function PhoneKeys({ lang }: P) {
   const [ref, step] = useMini(STEPS.keys, 3);
-  // Ctrl, then the up arrow. Centres in the 440-point picture of the keys.
+  // The finger presses ^C.
   return (
     <div ref={ref}><Mini className="m-night">
       <div className="m-lines"><div style={{ width: 460, height: 200 }}><Window title={lang === "zh" ? "终端" : "Terminal"} dark max><div className="d-term"><p><i className="v">›</i> npm run dev</p><p className="c">{lang === "zh" ? "本地服务已启动" : "Local server running"}</p>{step === 3 ? <><p>^C</p><p><i className="v">›</i> <span className="d-caret" /></p></> : <p><span className="d-caret" /></p>}</div></Window></div></div>
       <div className="m-rows"><img src={shot(`ui-keys-${lang}`)} alt="" loading="lazy" /></div>
-      <Finger x={step === 0 || step === 3 ? 350 : 322} y={step === 0 || step === 3 ? 250 : 236} on={step === 1 || step === 2} down={step === 2} />
+      <Finger x={step === 0 || step === 3 ? 350 : 322} y={step === 0 || step === 3 ? 250 : 199} on={step === 1 || step === 2} down={step === 2} />
     </Mini></div>
   );
 }
@@ -51,7 +51,7 @@ export function PhoneKeys({ lang }: P) {
 export function Tune({ lang }: P) {
   const [ref, step] = useMini(STEPS.speed, 5);
   const speed = step < 2 ? 1 : step < 4 ? 2 : 3;
-  const x = [330, 105, 168, 168, 231, 290][step];
+  const x = [330, 128, 186, 186, 244, 300][step];
   return (
     <div ref={ref}><Mini className="m-panel">
       {[1, 2, 3].map((n) => <img key={n} className={speed === n ? "on" : ""} src={shot(`ui-speed${n}-${lang}`)} alt="" loading="lazy" />)}

@@ -35,7 +35,7 @@ const zh = {
     ],
   },
   details: [
-    { title: "操作时放大", body: "移动光标或打字时，指针附近自动放大，最多 2 倍。停手两秒就恢复。iPhone 和 iPad 可用。" },
+    { title: "操作时放大", body: "移动光标或打字时，指针附近自动放大，最多 2 倍。松开手就恢复。iPhone 和 iPad 可用。" },
     { title: "拖到边缘，画面跟着走", body: "放大后选文字或拖东西，手指靠近边缘，外面的画面会自己移进来。" },
     { title: "电脑上的键都在", body: "Ctrl、Alt、Win、Esc 和方向键排成两行，贴着手机键盘。按 Fn 换成 F1–F12。" },
     { title: "手感自己调", body: "滚动速度、放大倍数、吸附小按钮，都在同一个面板里。" },
@@ -135,7 +135,7 @@ const en: typeof zh = {
     ],
   },
   details: [
-    { title: "Zoom while working", body: "The picture grows around the pointer while you move or type, up to 2×, and returns two seconds after you stop. On iPhone and iPad." },
+    { title: "Zoom while working", body: "The picture grows around the pointer while you move or type, up to 2×, and goes back when you let go. On iPhone and iPad." },
     { title: "The edge brings in more", body: "Select or drag on an enlarged picture, and it moves along when your finger gets close to the edge." },
     { title: "The keys a phone lacks", body: "Ctrl, Alt, Win, Esc and the arrows sit in two rows above your keyboard. Fn turns them into F1 to F12." },
     { title: "Set it to your hand", body: "Scroll speed, zoom and help with small buttons are all in one panel." },

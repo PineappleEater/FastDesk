@@ -1156,7 +1156,7 @@ mod tests {
         raw_mac.update(&(ts / 60).to_be_bytes());
         assert_eq!(hmac_tag.as_slice(), raw_mac.finalize().into_bytes().as_slice());
 
-        let hello = ClientHello {
+        let hello = ClientHello { last_drop: None,
             protocol_version: CORE_PROTOCOL_VERSION,
             client_name: "iPhone-16-Pro".into(),
             client_os: OsKind::Unknown,
@@ -1193,6 +1193,7 @@ mod tests {
                 supports_dynamic_bitrate: true,
                 supports_vfr: true,
                 supports_clipboard: false,
+                supports_pointer: false,
             },
             negotiated: StreamSpec::default(),
             displays: vec![RemoteDisplayInfo {
@@ -1421,6 +1422,7 @@ mod tests {
                                 supports_dynamic_bitrate: true,
                                 supports_vfr: true,
                                 supports_clipboard: hello.client_name != "Test legacy Core",
+                                supports_pointer: false,
                             },
                             negotiated: hello.requested.clone(),
                             displays: vec![
@@ -1669,7 +1671,7 @@ mod tests {
             });
 
             // 1. Connect cleanly with valid passphrase
-            let req = CoreStreamStartRequest {
+            let req = CoreStreamStartRequest { network: None,
                 passphrase: pass.into(),
                 peer_endpoint_id: host_id.to_string(),
                 direct_addrs: host_addrs.clone(),
@@ -1879,12 +1881,24 @@ mod tests {
                 client_name: "Test legacy Core".into(),
                 ..req
             };
+            let legacy_again = legacy_core_req.clone();
             let legacy_core = connect_core(legacy_core_req).await.unwrap();
             assert_eq!(
                 core_push_clipboard_text(legacy_core.session_gen, CLIPBOARD_TEXT).await,
                 Ok(false)
             );
             assert!(core_push_clipboard_text(session_gen, CLIPBOARD_TEXT).await.is_err());
+
+            // The connection that got through while the old one was silent carries the next
+            // session. It lives on the same endpoint, which must outlive the old session.
+            let spare = core_client::spare_from_active(&host_id.to_string()).await;
+            stop_stream();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let again = CoreStreamStartRequest { client_name: "Test again".into(), automatic: true, ..legacy_again };
+            connect_core(again).await.unwrap();
+            assert_eq!(core_client::active_connection_id(), Some(spare));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(core_client::active_connection_id(), Some(spare));
             stop_stream();
 
             // 5. Verify peer without `fastdesk-core/1` ALPN recommends fallback cleanly
@@ -1913,7 +1927,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let legacy_req = CoreStreamStartRequest {
+            let legacy_req = CoreStreamStartRequest { network: None,
                 passphrase: pass.into(),
                 peer_endpoint_id: legacy_ep.id().to_string(),
                 direct_addrs: legacy_addrs,

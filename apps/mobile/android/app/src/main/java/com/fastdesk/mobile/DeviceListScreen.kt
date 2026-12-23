@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.util.Base64
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -123,6 +124,7 @@ fun DeviceListScreen(
     var showFilesSheet by remember { mutableStateOf(false) }
     var showClipboardSheet by remember { mutableStateOf(false) }
     var unlockTargetPeer by remember { mutableStateOf<PeerDevice?>(null) }
+    var toolsFor by remember { mutableStateOf<String?>(null) }
     var unlocking by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
 
@@ -182,6 +184,37 @@ fun DeviceListScreen(
                         runCatching { NativeCore.disconnectPeer(unclaimed.session_id) }
                     }
                 }
+            }
+        }
+    }
+
+    /** Locks, sleeps or restarts a computer without opening its desktop. */
+    fun systemAction(peer: PeerDevice, action: String, done: String) {
+        if (connectingId != null || unlocking || !peer.online) return
+        connectingId = peer.discoveryId
+        errorMsg = null
+        infoMsg = null
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val request = NativeCore.json.encodeToString(
+                            ConnectPeerEnvelopeDto.serializer(), ConnectPeerEnvelopeDto.from(peer, config))
+                        val tunnel = NativeCore.json.decodeFromString(TunnelConnectResp.serializer(),
+                            NativeCore.connectPeer(config.passphrase, request))
+                        if (!tunnel.ok) return@runCatching GenericOkResp(ok = false, error = tunnel.error)
+                        try {
+                            NativeCore.json.decodeFromString(GenericOkResp.serializer(),
+                                NativeCore.sidecarSystemAction(tunnel.sidecarBaseUrl(), config.trustToken, action, -1))
+                        } finally {
+                            NativeCore.disconnectPeer(tunnel.session_id)
+                        }
+                    }.getOrNull()
+                }
+                if (result?.ok == true) infoMsg = "${peer.hostname}: $done"
+                else errorMsg = result?.error ?: words("没有成功，请重试", "That did not work. Try again.")
+            } finally {
+                connectingId = null
             }
         }
     }
@@ -539,6 +572,7 @@ fun DeviceListScreen(
                         onOpenUnlock = {
                             unlockTargetPeer = peer
                         },
+                        onMore = { toolsFor = peerKey },
                         onWakeWol = {
                             if (peerKey in wakingIds) return@PeerCard
                             wakingIds = wakingIds + peerKey
@@ -660,6 +694,16 @@ fun DeviceListScreen(
                 )
             }
         }
+    }
+
+    toolsFor?.let { id -> peers.firstOrNull { it.discoveryId == id } }?.let { peer ->
+        fun leave(action: () -> Unit): () -> Unit = { toolsFor = null; action() }
+        PeerTools(peer, previews[peer.discoveryId], onDismiss = { toolsFor = null },
+            terminal = leave { openPeer(peer, PeerTarget.TERMINAL) },
+            files = leave { openPeer(peer, PeerTarget.FILES) },
+            clipboard = leave { openPeer(peer, PeerTarget.CLIPBOARD) },
+            unlock = leave { unlockTargetPeer = peer },
+            send = { action, done -> leave { systemAction(peer, action, done) }() })
     }
 
     unlockTargetPeer?.let { target ->
@@ -893,7 +937,7 @@ fun UnlockDesktopDialog(
     val context = LocalContext.current
     val saved = remember(peerKey) { SecurePasswordStore.getPassword(context, peerKey).orEmpty() }
     var password by remember(peerKey) { mutableStateOf(saved) }
-    var rememberPw by remember(peerKey) { mutableStateOf(saved.isNotEmpty()) }
+    var rememberPw by remember(peerKey) { mutableStateOf(true) }
     var reveal by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -985,7 +1029,6 @@ fun UnlockDesktopDialog(
 
 private enum class PeerTarget { DESKTOP, TERMINAL, FILES, CLIPBOARD }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeerCard(
     peer: PeerDevice,
@@ -1000,6 +1043,7 @@ private fun PeerCard(
     onOpenFiles: () -> Unit,
     onOpenClipboard: () -> Unit,
     onOpenUnlock: () -> Unit,
+    onMore: () -> Unit,
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit,
     maxPreviewHeight: Int = 640
@@ -1016,27 +1060,21 @@ private fun PeerCard(
                 Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
                     null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(peer.os, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(
-                                if (peer.online) Color(0xFF19B365) else MaterialTheme.colorScheme.onSurfaceVariant))
-                            Text(stringResource(when {
-                                !peer.online -> R.string.mobile_device_offline
-                                peer.device_id.startsWith("qr-") -> R.string.mobile_device_paired
-                                else -> R.string.mobile_device_online
-                            }), style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (peer.online) {
-                            Spacer(Modifier.weight(1f))
-                            Text(mobileRouteLabel(peer.link_mode, peer.rtt_ms),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OnlineDot(peer.online)
+                        Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
+                    Text(if (peer.device_id.startsWith("qr-")) peer.os + " · " + stringResource(R.string.mobile_device_paired) else peer.os,
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    IconButton(onClick = onMore, modifier = Modifier.size(48.dp, 36.dp)) {
+                        Icon(Icons.Outlined.MoreHoriz, words("${peer.hostname} 的更多工具", "More tools for ${peer.hostname}"))
+                    }
+                    Text(if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else stringResource(R.string.mobile_device_offline),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (!peer.online && peer.macAddrs.isNotEmpty()) {
@@ -1052,9 +1090,15 @@ private fun PeerCard(
                 if (enlarged && previewBitmap != null) {
                     ScreenshotViewer(previewBitmap, peer.hostname, previewing, onRefreshPreview) { enlarged = false }
                 }
+                // The last shape is kept, so the card does not jump when the picture arrives.
+                val prefs = LocalContext.current.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE)
+                val ratioKey = "preview.ratio." + peer.discoveryId
                 val aspect = previewBitmap?.let {
                     (it.width.toFloat() / it.height).coerceIn(0.65f, 2.4f)
-                } ?: (16f / 10f)
+                } ?: remember(ratioKey) { prefs.getFloat(ratioKey, 16f / 10f).coerceIn(0.65f, 2.4f) }
+                LaunchedEffect(previewBitmap) {
+                    if (previewBitmap != null) prefs.edit().putFloat(ratioKey, aspect).apply()
+                }
                 val fit = Modifier.widthIn(max = maxPreviewHeight.dp * aspect)
                 Box(
                     modifier = fit.align(Alignment.CenterHorizontally).fillMaxWidth().aspectRatio(aspect)
@@ -1159,18 +1203,16 @@ private fun PreviewTarget(
                 .blur(2.dp * amount),
             contentAlignment = Alignment.Center
         ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(), contentDescription = null,
-                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Outlined.Computer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(if (previewing) R.string.loading_preview else R.string.no_preview),
-                        textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Crossfade(bitmap, animationSpec = tween(300), label = "Preview") { image ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Column(Modifier.padding(horizontal = 52.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.Computer, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(if (previewing) R.string.loading_preview else R.string.no_preview),
+                            textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

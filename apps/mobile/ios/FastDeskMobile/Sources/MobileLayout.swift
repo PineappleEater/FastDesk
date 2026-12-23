@@ -101,11 +101,29 @@ struct TypingViewport {
         // Keep at least the pre-keyboard reading size, including an existing
         // manual zoom. The native translator supports up to 5×.
         let scale = min(5, max(1.5, picture.width / width * max(zoom, 1.5)))
+        return (scale, Self.centered(on: anchor, picture: CGSize(width: width * scale, height: height * scale), in: area))
+    }
+
+    /// The pan that brings a point to the middle, as far as the picture reaches the border.
+    private static func centered(on point: CGPoint, picture: CGSize, in area: CGSize) -> CGPoint {
         func offset(_ point: CGFloat, _ length: CGFloat, _ span: CGFloat) -> CGFloat {
-            let overflow = max(0, (length * scale - span) / 2)
-            return max(-overflow, min(overflow, (0.5 - point) * length * scale))
+            let overflow = max(0, (length - span) / 2)
+            return max(-overflow, min(overflow, (0.5 - point) * length))
         }
-        return (scale, CGPoint(x: offset(anchor.x, width, area.width),
-                               y: offset(anchor.y, height, area.height)))
+        return CGPoint(x: offset(point.x, picture.width, area.width), y: offset(point.y, picture.height, area.height))
+    }
+
+    /// Where to move the picture after the pointer or the caret moved. Nil while it is well in view,
+    /// so the picture rests while someone types or moves the pointer a little.
+    static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize) -> CGPoint? {
+        // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
+        func moved(_ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> CGFloat {
+            let at = (point - 0.5) * length + pan
+            let near = min(span * 0.3, max(-span * 0.3, at))
+            let overflow = max(0, (length - span) / 2)
+            return abs(at - near) < 0.5 ? pan : max(-overflow, min(overflow, pan + near - at))
+        }
+        let next = CGPoint(x: moved(point.x, picture.width, pan.x, area.width), y: moved(point.y, picture.height, pan.y, area.height))
+        return abs(next.x - pan.x) < 1 && abs(next.y - pan.y) < 1 ? nil : next
     }
 }

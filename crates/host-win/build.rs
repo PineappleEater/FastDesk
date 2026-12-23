@@ -62,6 +62,8 @@ fn main() {
         "wtsapi32",
         "userenv",
         "setupapi",
+        "oleacc",
+        "oleaut32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

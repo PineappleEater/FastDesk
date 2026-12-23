@@ -5,6 +5,7 @@ struct DeviceListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("home.computer") private var chosen = ""
     @State private var inspecting: PeerDevice?
 
     let config: WorkspaceConfig
@@ -156,6 +157,7 @@ struct DeviceListView: View {
             .padding(.vertical, layout.short ? 2 : 12)
             .frame(maxWidth: layout.contentWidth)
             .frame(maxWidth: .infinity)
+            .animation(reduceConnectionMotion ? nil : .easeOut(duration: 0.25), value: peers.map { $0.id + ($0.online ? "+" : "-") })
         }
         .refreshable { await refreshPeers() }
     }
@@ -304,30 +306,10 @@ struct DeviceListView: View {
 
     private func onlineDeviceCard(for peer: PeerDevice, previewHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: peer.osSymbolName).font(.title2).foregroundStyle(Color.accentColor)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(peer.hostname).font(.title3.weight(.semibold)).lineLimit(2)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            deviceStatus(for: peer).fixedSize()
-                            Spacer(minLength: 4)
-                            Text(peer.linkBadgeText).monospacedDigit().fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            deviceStatus(for: peer)
-                            Text(peer.linkBadgeText).monospacedDigit()
-                        }
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityElement(children: .combine)
+            deviceHeader(for: peer)
 
             DesktopPreview(
-                image: previews[peer.id], icon: peer.osSymbolName, hostname: peer.hostname,
+                id: peer.id, image: previews[peer.id], icon: peer.osSymbolName, hostname: peer.hostname,
                 maxHeight: previewHeight, expand: { inspecting = peer },
                 connecting: connectingId == peer.id, busy: connectingId != nil,
                 refreshing: previewRequests[peer.id] != nil,
@@ -360,14 +342,36 @@ struct DeviceListView: View {
         }
     }
 
-    @ViewBuilder
-    private func deviceStatus(for peer: PeerDevice) -> some View {
-        HStack(spacing: 6) {
-            Text(peer.os)
-            Circle().fill(.green).frame(width: 7, height: 7).accessibilityHidden(true)
-            Text(peer.device_id.hasPrefix("qr-")
-                ? mobileActionLabel("已配对", "Paired")
-                : mobileActionLabel("在线", "Online"))
+    /// The dot says online. At the right, More stands above how the computer is reached.
+    private func deviceHeader(for peer: PeerDevice) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: peer.osSymbolName).font(.title2)
+                .foregroundStyle(peer.online ? Color.accentColor : Color.secondary)
+                .frame(width: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    OnlineDot(online: peer.online)
+                    Text(peer.hostname).font(.title3.weight(.semibold)).lineLimit(2)
+                }
+                Text(peer.device_id.hasPrefix("qr-") ? peer.os + " · " + mobileActionLabel("已配对", "Paired") : peer.os)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 0) {
+                Button {
+                    chosen = peer.id
+                    page = .tools
+                } label: {
+                    Image(systemName: "ellipsis").font(.body.weight(.semibold))
+                        .frame(width: 44, height: 32, alignment: .trailing)
+                        .contentShape(Rectangle().inset(by: -6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mobileActionLabel("\(peer.hostname) 的更多工具", "More tools for \(peer.hostname)"))
+                .accessibilityIdentifier("device.more")
+                Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+            }
         }
     }
 
@@ -392,7 +396,7 @@ struct DeviceListView: View {
         Button {
             Task { await openUtility(peer: peer, target: .clipboard) }
         } label: {
-            deviceUtilityLabel(mobileActionLabel("剪贴板", "Clipboard"), icon: "doc.on.clipboard", expanded: expanded)
+            deviceUtilityLabel(mobileActionLabel("剪贴板", "Clipboard"), icon: "clipboard", expanded: expanded)
         }
         .buttonStyle(.plain)
         .disabled(connectingId != nil)
@@ -464,9 +468,7 @@ struct DeviceListView: View {
         let macs = peer.effectiveMacAddrs
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Label(peer.hostname, systemImage: peer.osSymbolName)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
+                deviceHeader(for: peer)
                 if let firstMac = macs.first {
                     Text(macs.count > 1
                          ? mobileActionLabel("\(firstMac) 等 \(macs.count) 个网卡", "\(firstMac) +\(macs.count - 1) more")
@@ -475,8 +477,8 @@ struct DeviceListView: View {
                         .foregroundColor(.secondary)
                 } else {
                     Text(mobileActionLabel(
-                        "\(peer.os) · 设备上线后可记录唤醒地址",
-                        "\(peer.os) · Wake address available after discovery"
+                        "设备上线后可记录唤醒地址",
+                        "Wake address available after discovery"
                     ))
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -513,7 +515,7 @@ struct DeviceListView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(.horizontal, 4).padding(.vertical, 6)
     }
 
     // MARK: - Unlock Password Prompt Sheet
@@ -849,10 +851,8 @@ struct DeviceListView: View {
                 trustToken: config.trustToken,
                 password: password
             )
-            if saveToKeychain {
-                KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
-            }
-            errorBanner = nil
+            let kept = !saveToKeychain || KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
+            errorBanner = kept ? nil : mobileActionLabel("密码没有保存", "The password was not saved")
             infoBanner = "\(peer.hostname)：\(res.message ?? mobileActionLabel("电脑已解锁", "Unlocked"))"
         } catch {
             guard isVisible, activeWorkspaceScope == workspaceScope else { return }
@@ -1086,6 +1086,7 @@ struct DeviceListView: View {
 
 /// Separate controls keep refresh taps and scroll gestures out of the connect action.
 private struct DesktopPreview: View {
+    let id: String
     let image: UIImage?
     let icon: String
     let hostname: String
@@ -1098,9 +1099,16 @@ private struct DesktopPreview: View {
     let refresh: () -> Void
     @State private var hovering = false
 
+    /// The shape of the last picture, so that the page does not move when the next one arrives.
     private var ratio: CGFloat {
-        guard let image, image.size.height > 0 else { return 16.0 / 10 }
-        return min(2.4, max(0.65, image.size.width / image.size.height))
+        let key = "preview.ratio." + id
+        guard let image, image.size.height > 0 else {
+            let last = UserDefaults.standard.double(forKey: key)
+            return last > 0 ? CGFloat(last) : 16.0 / 10
+        }
+        let now = min(2.4, max(0.65, image.size.width / image.size.height))
+        if UserDefaults.standard.double(forKey: key) != Double(now) { UserDefaults.standard.set(Double(now), forKey: key) }
+        return now
     }
 
     var body: some View {
@@ -1109,17 +1117,16 @@ private struct DesktopPreview: View {
                 Color(uiColor: .tertiarySystemFill)
                     .aspectRatio(ratio, contentMode: .fit)
                     .overlay {
-                        if let image {
-                            Image(uiImage: image).resizable().scaledToFill()
-                        } else {
+                        if image == nil {
                             VStack(spacing: 12) {
                                 Image(systemName: icon).font(.largeTitle)
                                 Text(refreshing
                                      ? mobileActionLabel("正在加载截图…", "Loading preview…")
                                      : mobileActionLabel("暂无截图，轻点连接", "Tap to connect without a preview"))
                                     .font(.caption)
-                            }.foregroundStyle(.secondary)
+                            }.foregroundStyle(.secondary).transition(.opacity)
                         }
+                        FadingImage(image: image)
                     }
                     .clipped()
                     .contentShape(Rectangle())
@@ -1140,6 +1147,7 @@ private struct DesktopPreview: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(mobileActionLabel("查看截图", "View screenshot"))
                 .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
             }
 
             Button(action: refresh) {
@@ -1161,7 +1169,7 @@ private struct DesktopPreview: View {
         }
         .frame(maxWidth: maxHeight * ratio)
         .frame(maxWidth: .infinity)
-
+        .animation(.easeInOut(duration: 0.35), value: image == nil)
     }
 }
 
@@ -1185,5 +1193,32 @@ private struct PreviewButtonStyle: ButtonStyle {
             }
             .clipShape(RoundedRectangle(cornerRadius: Corner.small, style: .continuous))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
+    }
+}
+
+/// A new picture fades in over the one before it, or over the empty frame.
+struct FadingImage: View {
+    let image: UIImage?
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .id(ObjectIdentifier(image))
+                    .transition(.asymmetric(insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.1).delay(0.35))))
+            }
+        }
+        .animation(.easeInOut(duration: 0.35), value: image.map(ObjectIdentifier.init))
+    }
+}
+
+struct OnlineDot: View {
+    let online: Bool
+
+    var body: some View {
+        Circle().fill(online ? Color.green : Color.secondary.opacity(0.5)).frame(width: 8, height: 8)
+            .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 3 }
+            .accessibilityElement()
+            .accessibilityLabel(online ? mobileActionLabel("在线", "Online") : mobileActionLabel("离线", "Offline"))
     }
 }

@@ -1177,7 +1177,7 @@ struct StreamView: View {
 
     @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
-    @AppStorage("remote.fitWindow") private var fitWindow = false
+    @AppStorage("remote.fitWindow") private var fitWindow = true
     @State private var desktopWindow = CGSize.zero
     @State private var desktopCanvas = CGSize.zero
     @State private var requestedFit: DesktopSize?
@@ -1203,6 +1203,12 @@ struct StreamView: View {
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
     @State private var askingPassword = false
+    /// Asked once per visit. After that the button on the lock screen does it.
+    @State private var askedPassword = false
+    @State private var savedPasswordFailed = false
+    @State private var sawDesktop = false
+    /// Someone locked the computer during this session, so a reconnect must not unlock it.
+    @State private var lockedMeanwhile = false
     @State private var pendingPower: PowerAction?
     /// Where to offer Copy after a selection, in the coordinates of the picture.
     @State private var copyAt: CGPoint?
@@ -1210,6 +1216,7 @@ struct StreamView: View {
     /// The pasteboard as this device last exchanged it with the computer.
     @State private var sharedPasteboard = -1
     @State private var showingOverview = false
+    @StateObject private var overview = OverviewStage()
     @State private var displayChoices: CoreDisplaysSnapshotModel?
     @State private var switchingDisplay = false
     @State private var toastMessage: String?
@@ -1399,7 +1406,7 @@ struct StreamView: View {
         .overlay {
             if showingOverview, let snapshot = displayChoices, let canvas = inputSession.canvas {
                 DisplayOverview(snapshot: snapshot, generation: streamGeneration, canvas: canvas,
-                                edges: edges, dismiss: { showingOverview = false }, select: selectDisplay)
+                                edges: edges, stage: overview, dismiss: closeOverview, select: selectDisplay)
             }
         }
     }
@@ -1428,13 +1435,12 @@ struct StreamView: View {
             if let panel {
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
-                    .transition(accessibilityReduceMotion ? .opacity
-                        : .move(edge: landscape ? .leading : .bottom).combined(with: .opacity))
+                    .transition(.opacity)
                     .id(panel)
                     .modifier(Placed(dock.panel))
             }
         }
-        .animation(accessibilityReduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.3, dampingFraction: 0.9), value: panel)
+        .animation(.easeInOut(duration: 0.18), value: panel)
     }
 
     private var foldButton: some View {
@@ -1598,7 +1604,7 @@ struct StreamView: View {
                 streamStartError = streamStartError ?? mobileActionLabel("画面已停止", "The picture stopped")
             }
         }
-        .onChange(of: streamStatus?.active_display_id) { _ in showingOverview = false }
+        .onChange(of: streamStatus?.active_display_id) { _ in if !overview.leaving { showingOverview = false } }
         .onChange(of: streamGeneration) { _ in showingOverview = false; copyAt = nil }
         .onChange(of: streamHasVideo) { ready in
             if !ready {
@@ -1615,6 +1621,12 @@ struct StreamView: View {
                 focusTriggerToken &+= 1
             }
         }
+        .onChange(of: streamStatus?.desktop_state) { state in
+            guard let state else { return }
+            let locked = state == "lock_screen"
+            if locked { lockedMeanwhile = sawDesktop } else { sawDesktop = true; lockedMeanwhile = false }
+        }
+        .task(id: streamHasVideo && streamStatus?.desktop_state == "lock_screen") { await askForPassword() }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
             if phase != .active { trace.backdrop = nil; showingOverview = false }
@@ -1635,7 +1647,7 @@ struct StreamView: View {
         }
         .sheet(item: $tool, content: sheet)
         .sheet(isPresented: $askingPassword) {
-            UnlockSheet { password, save in unlock(with: password, save: save) }
+            UnlockSheet(refused: savedPasswordFailed) { password, save in unlock(with: password, save: save) }
         }
         .alert(pendingPower?.title ?? "", isPresented: Binding(get: { pendingPower != nil }, set: { if !$0 { pendingPower = nil } }),
                presenting: pendingPower) { action in
@@ -1698,11 +1710,30 @@ struct StreamView: View {
         }
     }
 
-    private func selectDisplay(_ display: RemoteDisplayInfo) {
-        showingOverview = false
-        guard display.id != displayChoices?.active_display_id else { return }
+    private func closeOverview() {
         Task {
-            if !(await switchDisplay(display)) {
+            await overview.close()
+            showingOverview = false
+        }
+    }
+
+    private func selectDisplay(_ display: RemoteDisplayInfo) {
+        guard display.id != displayChoices?.active_display_id else { return closeOverview() }
+        Task {
+            // The chosen picture grows to full size and stays there until the computer sends
+            // that display as the main picture.
+            let before = inputSession.canvas?.decoder.keyframes ?? 0
+            async let grown: Void = showingOverview ? overview.close(on: display.id) : ()
+            let switched = await switchDisplay(display)
+            await grown
+            if showingOverview {
+                for _ in 0..<30 where switched && inputSession.canvas?.decoder.keyframes == before {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                await overview.finish()
+                showingOverview = false
+            }
+            if !switched {
                 flash(mobileActionLabel("显示器没有切换，请重试", "The display did not change. Try again."))
             }
         }
@@ -2200,7 +2231,8 @@ struct StreamView: View {
         }()
 
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedUnlockPw = !automatic && tunnel.link_mode != "guest" && peer.isWindows ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
+        // A wrong password must not go out with every retry: too many lock the account.
+        let savedUnlockPw = canUnlock && !lockedMeanwhile && (!automatic || sawDesktop) ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
         let fitting = adaptiveSize
         requestedFit = fitting
@@ -2231,6 +2263,7 @@ struct StreamView: View {
             unlock_password: savedUnlockPw,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC),
             automatic: automatic,
+            network: link.kind,
             fallback_moonlight: fallbackMoonlight
         )
 
@@ -2268,7 +2301,23 @@ struct StreamView: View {
         }
     }
 
+    private var canUnlock: Bool { peer.isWindows && tunnel.link_mode != "guest" }
+
+    /// The computer is still locked after connecting: ask for the password instead of leaving
+    /// the user to find out how. A saved one was already sent and needs a moment to work.
+    private func askForPassword() async {
+        guard canUnlock, streamHasVideo, streamStatus?.desktop_state == "lock_screen",
+              !askedPassword, !lockedMeanwhile else { return }
+        let saved = KeychainPasswordStore.hasSavedPassword(for: peer.endpoint_id)
+        do { try await Task.sleep(nanoseconds: saved ? 10_000_000_000 : 800_000_000) } catch { return }
+        guard !askedPassword, !lockedMeanwhile, !anyModalSheetPresented, !systemKeyboardActive, !isLeaving else { return }
+        askedPassword = true
+        savedPasswordFailed = saved
+        askingPassword = true
+    }
+
     private func unlock(askAgain: Bool) {
+        savedPasswordFailed = false
         guard !askAgain, let saved = KeychainPasswordStore.load(for: peer.endpoint_id), !saved.isEmpty else {
             askingPassword = true
             return
@@ -2277,18 +2326,24 @@ struct StreamView: View {
     }
 
     private func unlock(with password: String, save: Bool) {
+        askedPassword = true
         let core = streamStatus?.isCoreEngine == true
+        flash(mobileActionLabel("正在解锁", "Unlocking"))
         Task {
             do {
-                var sent = false
-                if core { sent = (try? await RustCoreBridge.coreUnlockDesktop(password: password)) != nil }
-                // Without the core connection, unlock through the authenticated helper service.
-                if !sent {
+                // A second try with the same wrong password could lock the account, so there is
+                // only one. The helper service is for sessions without the core connection.
+                if core {
+                    try await RustCoreBridge.coreUnlockDesktop(password: password)
+                } else {
                     _ = try await RustCoreBridge.sidecarUnlockDesktop(
                         baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, password: password)
                 }
-                if save { KeychainPasswordStore.save(password: password, for: peer.endpoint_id) }
-                flash(mobileActionLabel("正在解锁", "Unlocking"))
+                if save, !KeychainPasswordStore.save(password: password, for: peer.endpoint_id) {
+                    flash(mobileActionLabel("已解锁，但密码没有保存", "Unlocked, but the password was not saved"))
+                } else {
+                    flash(save ? mobileActionLabel("已解锁，密码已保存", "Unlocked. Password saved.") : mobileActionLabel("已解锁", "Unlocked"))
+                }
             } catch {
                 flash(mobileActionLabel("没有解锁：\(error.localizedDescription)", "Could not unlock: \(error.localizedDescription)"))
             }

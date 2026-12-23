@@ -459,6 +459,10 @@ char *fastdesk_mobile_core_force_idr(void);
  * JSON: {"ok":true,"active":bool,"session_id":...,"displays":[...],"active_display_id":"...",
  *        "display_mode":"...","codec":"...","width":...,"height":...,"fps":...,...} */
 char *fastdesk_mobile_core_get_displays(void);
+/* While enabled, the host reports where the pointer and the caret are. False when it cannot. */
+bool fastdesk_mobile_core_watch_pointer(bool enabled);
+/* Four floats: mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
+bool fastdesk_mobile_core_pointer(float *out);
 
 /* End-to-end encrypted desktop unlock over QUIC Stream 0 (ControlMessage::UnlockDesktop). */
 char *fastdesk_mobile_core_unlock_desktop(const char *password);

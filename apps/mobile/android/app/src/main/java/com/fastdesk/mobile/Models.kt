@@ -567,6 +567,8 @@ data class CoreStreamStartRequestDto(
     val unlock_password: String? = null,
     val wire_format: Int = 1,
     val automatic: Boolean = false,
+    /** Only for the note about a lost connection in the computer's log. */
+    val network: String? = null,
     val fallback_moonlight: StreamStartRequestDto? = null
 ) {
     // Preserve the chosen display and privacy settings. A decode retry must

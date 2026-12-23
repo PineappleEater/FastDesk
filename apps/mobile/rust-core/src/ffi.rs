@@ -1370,6 +1370,27 @@ pub extern "C" fn fastdesk_mobile_core_get_displays() -> *mut c_char {
     json_ok(json!(snap))
 }
 
+/// While enabled, the host reports where the pointer and the caret are. False when it cannot.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_watch_pointer(enabled: bool) -> bool {
+    crate::core_client::core_watch_pointer(enabled)
+}
+
+/// Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown.
+///
+/// # Safety
+/// `out` must have room for four floats.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_core_pointer(out: *mut f32) -> bool {
+    let Some(at) = crate::core_client::core_pointer() else { return false };
+    if out.is_null() {
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(at.floats().as_ptr(), out, 4);
+    true
+}
+
+/// Waits for the answer of the host.
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_core_unlock_desktop(password: *const c_char) -> *mut c_char {
     let Ok(pw) = c_str_to_string(password) else {

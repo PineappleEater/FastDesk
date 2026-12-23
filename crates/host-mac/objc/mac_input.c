@@ -436,6 +436,45 @@ void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
     }
 }
 
+// Where the pointer is, and the middle of the text caret when the focused app tells.
+// Both are global points, like the rectangle of the display, which 0 means the main one.
+// Returns 0 without a pointer, 1 with it, 2 with both.
+int fd_host_mac_pointer(uint32_t display, double *left, double *top, double *width, double *height,
+                        double *x, double *y, double *cx, double *cy) {
+    const CGRect area = CGDisplayBounds(display ? display : CGMainDisplayID());
+    *left = area.origin.x;
+    *top = area.origin.y;
+    *width = area.size.width;
+    *height = area.size.height;
+    CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) return 0;
+    const CGPoint pt = CGEventGetLocation(ev);
+    CFRelease(ev);
+    *x = pt.x;
+    *y = pt.y;
+    int found = 1;
+    AXUIElementRef system = AXUIElementCreateSystemWide();
+    if (!system) return found;
+    AXUIElementSetMessagingTimeout(system, 0.15f);
+    CFTypeRef focused = NULL, range = NULL, bounds = NULL;
+    if (AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, &focused) == kAXErrorSuccess && focused) {
+        AXUIElementSetMessagingTimeout((AXUIElementRef)focused, 0.15f);
+        CGRect rect;
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)focused, kAXSelectedTextRangeAttribute, &range) == kAXErrorSuccess && range &&
+            AXUIElementCopyParameterizedAttributeValue((AXUIElementRef)focused, kAXBoundsForRangeParameterizedAttribute, range, &bounds) == kAXErrorSuccess &&
+            bounds && AXValueGetValue((AXValueRef)bounds, kAXValueTypeCGRect, &rect) && rect.size.height > 0) {
+            *cx = CGRectGetMidX(rect);
+            *cy = CGRectGetMidY(rect);
+            found = 2;
+        }
+    }
+    if (bounds) CFRelease(bounds);
+    if (range) CFRelease(range);
+    if (focused) CFRelease(focused);
+    CFRelease(system);
+    return found;
+}
+
 void fd_host_mac_reset_input(void) {
     os_unfair_lock_lock(&g_input_lock);
     uint32_t btns = g_btn_mask;

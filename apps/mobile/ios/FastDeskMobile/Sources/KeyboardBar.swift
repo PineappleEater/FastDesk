@@ -1,8 +1,9 @@
 import UIKit
 
-/// The keys a phone keyboard lacks. They fill the width evenly and never scroll: two rows of
-/// eight on a phone in portrait, one row of sixteen where there is room.
-final class RemoteAccessoryToolbarView: UIInputView {
+/// The keys a phone keyboard lacks. They fill the width evenly and never scroll: two rows on a
+/// phone in portrait, one row of sixteen where there is room. The blue key at the right end
+/// hides the keyboard, and so does a swipe down anywhere on the bar.
+final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate {
     var onKey: ((_ vk: Int16, _ extended: Bool, _ modifiers: UInt8) -> Void)?
     var onCopy: (() -> Void)?
     var onPaste: (() -> Void)?
@@ -42,7 +43,25 @@ final class RemoteAccessoryToolbarView: UIInputView {
         composingLabel.isHidden = true
         addSubview(composingLabel)
         height.isActive = true
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(swipeDown(_:)))
+        swipe.delegate = self
+        addGestureRecognizer(swipe)
         rebuild()
+    }
+
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = recognizer as? UIPanGestureRecognizer, pan.view === self else {
+            return super.gestureRecognizerShouldBegin(recognizer)
+        }
+        let speed = pan.velocity(in: self)
+        return speed.y > abs(speed.x)
+    }
+
+    @objc private func swipeDown(_ pan: UIPanGestureRecognizer) {
+        guard pan.state == .changed, pan.translation(in: self).y > 24 else { return }
+        pan.state = .cancelled
+        lightHaptic.impactOccurred()
+        onDismissKeyboard?()
     }
 
     @available(*, unavailable)
@@ -85,13 +104,12 @@ final class RemoteAccessoryToolbarView: UIInputView {
         if functionKeys {
             let f = (1...12).map { Key.press("F\($0)", Int16(0x6F + $0)) }
             let ends = [key("Home", 0x24), key("End", 0x23)]
-            return wide ? f + ends + [.function, .dismiss] : f + ends + [key("Ins", 0x2D), .function]
+            return f + ends + (wide ? [] : [key("Ins", 0x2D), key("Del", 0x2E)]) + [.function, .dismiss]
         }
-        let top: [Key] = [.press("Esc", 0x1B), .press("Tab", 0x09), .sticky(.ctrl), .sticky(.alt), .sticky(.meta),
-                          .sticky(.shift), key("Del", 0x2E)]
-        let bottom: [Key] = [.copy, .paste, key("←", 0x25), key("↑", 0x26), key("↓", 0x28), key("→", 0x27),
-                             .press("^C", 0x43, modifiers: control), .function]
-        return wide ? top + bottom + [.dismiss] : top + [.dismiss] + bottom
+        let top: [Key] = [.press("Esc", 0x1B), .press("Tab", 0x09), .sticky(.ctrl), .sticky(.alt), .sticky(.meta), .sticky(.shift)]
+        let stop = Key.press("^C", 0x43, modifiers: control)
+        let bottom: [Key] = [.copy, .paste, key("←", 0x25), key("↑", 0x26), key("↓", 0x28), key("→", 0x27)]
+        return wide ? top + [key("Del", 0x2E)] + bottom + [stop, .function, .dismiss] : top + [stop] + bottom + [.function, .dismiss]
     }
 
     private func rebuild() {
@@ -109,7 +127,8 @@ final class RemoteAccessoryToolbarView: UIInputView {
             case .function: button.show("Fn")
             case .dismiss:
                 button.show(nil, spoken: mobileActionLabel("收起键盘", "Hide keyboard"),
-                            image: UIImage(systemName: "keyboard.chevron.compact.down"))
+                            image: UIImage(systemName: "keyboard.chevron.compact.down"), size: 20)
+                button.prominent = true
             }
             button.addAction(UIAction { [weak self] _ in self?.tap(key) }, for: .touchUpInside)
             button.isHidden = !composingLabel.isHidden
@@ -130,12 +149,19 @@ final class RemoteAccessoryToolbarView: UIInputView {
             invalidateIntrinsicContentSize()
             rebuild()
         }
-        let columns = wide ? 16 : 8
+        let columns = wide ? 16 : functionKeys ? 10 : 8
         let width = (area.width - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns)
+        // The last column of two rows belongs to the key that hides the keyboard.
+        let perRow = wide ? columns : columns - 1
         for (index, item) in keys.enumerated() {
-            item.button.frame = CGRect(x: area.minX + CGFloat(index % columns) * (width + Self.spacing),
-                                       y: 6 + CGFloat(index / columns) * (Self.rowHeight + Self.spacing),
-                                       width: width, height: Self.rowHeight)
+            let last = !wide && item.key == .dismiss
+            let column = last ? perRow : index % perRow
+            // Fn takes what is left of its row, so it stays where it was on the first page.
+            let span = !wide && item.key == .function ? perRow - column : 1
+            item.button.frame = CGRect(x: area.minX + CGFloat(column) * (width + Self.spacing),
+                                       y: 6 + (last ? 0 : CGFloat(index / perRow) * (Self.rowHeight + Self.spacing)),
+                                       width: CGFloat(span) * (width + Self.spacing) - Self.spacing,
+                                       height: last ? 2 * Self.rowHeight + Self.spacing : Self.rowHeight)
         }
         composingLabel.frame = area.insetBy(dx: 10, dy: 0)
     }
@@ -185,6 +211,7 @@ final class RemoteAccessoryToolbarView: UIInputView {
 private final class KeyCap: UIButton {
     private let lockBar = UIView()
     private var on = false
+    var prominent = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -206,9 +233,9 @@ private final class KeyCap: UIButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func show(_ title: String?, spoken: String? = nil, image: UIImage? = nil) {
+    func show(_ title: String?, spoken: String? = nil, image: UIImage? = nil, size: CGFloat = 15) {
         setTitle(title, for: .normal)
-        setImage(image?.withConfiguration(UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)), for: .normal)
+        setImage(image?.withConfiguration(UIImage.SymbolConfiguration(pointSize: size, weight: .regular)), for: .normal)
         accessibilityLabel = spoken ?? title
     }
 
@@ -223,7 +250,7 @@ private final class KeyCap: UIButton {
     override var isHighlighted: Bool { didSet { paint() } }
 
     private func paint() {
-        backgroundColor = on ? .systemBlue : UIColor.white.withAlphaComponent(isHighlighted ? 0.36 : 0.18)
+        backgroundColor = on || prominent ? UIColor.systemBlue.withAlphaComponent(prominent && isHighlighted ? 0.6 : 1) : UIColor.white.withAlphaComponent(isHighlighted ? 0.36 : 0.18)
     }
 
     override func layoutSubviews() {

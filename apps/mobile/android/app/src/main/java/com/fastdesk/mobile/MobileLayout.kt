@@ -1,6 +1,7 @@
 package com.fastdesk.mobile
 
 import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
 
 /** Dimensions in dp of the available device list, after navigation and system bars. */
 internal data class MobileLayout(
@@ -95,11 +96,31 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         if (w <= 1 || h <= 1 || videoW <= 0 || videoH <= 0) return this
         val fit = minOf(w / videoW, h / videoH)
         val scale = (originalFit / fit * maxOf(1.5f, zoom)).coerceIn(1.5f, 5f)
-        fun pan(point: Float, span: Float, image: Float): Float {
+        return TypingViewport(scale, centered(pointerX, w, videoW * fit * scale),
+            centered(pointerY, h, videoH * fit * scale))
+    }
+
+    companion object {
+        /** The pan that brings a point to the middle, as far as the picture reaches the border. */
+        private fun centered(point: Float, span: Float, image: Float): Float {
             val bound = ((image - span) / 2f).coerceAtLeast(0f)
             return ((0.5f - point) * image).coerceIn(-bound, bound)
         }
-        return TypingViewport(scale, pan(pointerX, w, videoW * fit * scale),
-            pan(pointerY, h, videoH * fit * scale))
+
+        /** Where to move the picture after the pointer or the caret moved. Null while it is well in
+         * view, so the picture rests while someone types or moves the pointer a little. */
+        fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
+                      panX: Float, panY: Float): Pair<Float, Float>? {
+            // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
+            fun moved(point: Float, image: Float, pan: Float, span: Float): Float {
+                val at = (point - 0.5f) * image + pan
+                val near = at.coerceIn(-span * 0.3f, span * 0.3f)
+                val bound = ((image - span) / 2f).coerceAtLeast(0f)
+                return if (abs(at - near) < 0.5f) pan else (pan + near - at).coerceIn(-bound, bound)
+            }
+            val x = moved(pointX, imageW, panX, w)
+            val y = moved(pointY, imageH, panY, h)
+            return if (abs(x - panX) < 1f && abs(y - panY) < 1f) null else x to y
+        }
     }
 }

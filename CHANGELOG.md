@@ -6,6 +6,19 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- Phones and tablets now fit the computer's picture to their own shape by default, on one virtual display. Choosing one of the computer's own displays switches to it instead of adding it, and Fit phone switches back. Both together remain a choice under Display to use.
+- Each touch layout remembers its own scroll speed, from 0.25× to 3×. The full trackpad starts at 0.5×, and the page settles sooner after you let go.
+- The key that hides the keyboard on phones and tablets is blue, twice as tall and always at the right end. A swipe down on the keys hides the keyboard too. Del moved to the Fn page in portrait.
+- While you type, the enlarged picture follows the text cursor, or the mouse pointer where the computer cannot tell where the text cursor is. Both sides need this version for the exact position.
+- When a computer is still locked after you connect, phones and tablets ask for its password right away and offer to save it. They also unlock it after a reconnect, unless someone locked it while you were connected. A wrong password is tried only once.
+- All displays opens and closes with a transition: the picture shrinks into its place among the displays, and the one you choose grows to full size.
+- With the full trackpad, an enlarged picture stops at the edge of the screen instead of leaving an empty strip beside it.
+- When a connection goes silent for about two seconds, phones and tablets open a second one beside it and move over if that gets through first. The computer notes in its log how the previous connection was lost.
+- On phones and tablets, the picture glides to its new place when the keyboard opens, the zoom changes or it follows the mouse, instead of jumping. While it follows, it moves only as far as needed.
+- Following the mouse while enlarged can be turned off, under Input or in Settings. With zooming while you work on, the picture returns to full view about 0.7 seconds after you let go, instead of two.
+- The Tools page on iPhone and iPad shows the computer's current picture, larger tiles for Terminal, Files, Clipboard and Task Manager, and a row to unlock, lock, sleep or restart. It keeps its layout while the connection opens.
+- Every device has a ⋯ button above its connection that opens its tools. On Android they open as a panel with the same parts. A green dot before the name replaces the word Online.
+- Desktop previews fade in, and the cards keep their size while a preview loads. The panels of a running desktop fade in and out instead of sliding through the bar.
 - New website and README, with live demonstrations inside the real app interfaces: the phone answers an AI and the computer follows, an iPad turns on its side, each phone gesture plays out, and direct touch, the trackpad and the full trackpad each have their own demonstration. Measured delay, frame rate and poor-network results are shown with the conditions they were measured under. The website follows the system's light or dark appearance, honors reduced motion and loads smaller fonts.
 
 ## [0.3.21] - 2026-12-24

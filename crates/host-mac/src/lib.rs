@@ -1,5 +1,5 @@
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
-use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
+use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend, PointerSpot};
 use fastdesk_core_proto::wire::{
     VideoCodec, VideoFrameMeta, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444,
     VIDEO_FLAG_FULL_RANGE, VIDEO_FLAG_KEYFRAME,
@@ -157,6 +157,11 @@ extern "C" {
     fn fd_host_mac_scroll(vertical: i16, horizontal: i16);
     fn fd_host_mac_key(vk: u16, down: bool, ml_mods: u8);
     fn fd_host_mac_reset_input();
+    #[allow(clippy::too_many_arguments)]
+    fn fd_host_mac_pointer(
+        display: u32, left: *mut f64, top: *mut f64, width: *mut f64, height: *mut f64,
+        x: *mut f64, y: *mut f64, cx: *mut f64, cy: *mut f64,
+    ) -> i32;
 }
 
 #[cfg(target_os = "macos")]
@@ -620,6 +625,23 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         }
     }
 
+    fn pointer(&self) -> Option<PointerSpot> {
+        let id = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
+        let (mut l, mut t, mut w, mut h) = (0.0, 0.0, 0.0, 0.0);
+        let (mut x, mut y, mut cx, mut cy) = (0.0, 0.0, 0.0, 0.0);
+        let found = unsafe {
+            fd_host_mac_pointer(id, &mut l, &mut t, &mut w, &mut h, &mut x, &mut y, &mut cx, &mut cy)
+        };
+        if found == 0 {
+            return None;
+        }
+        let area = (l, t, w, h);
+        Some(PointerSpot {
+            at: PointerSpot::fraction((x, y), area)?,
+            caret: if found > 1 { PointerSpot::fraction((cx, cy), area) } else { None },
+        })
+    }
+
     fn active_display_id(&self) -> String {
         let id = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
         if id != 0 {
@@ -863,6 +885,7 @@ impl CoreMediaBackend for MacCoreBackend {
             supports_vfr: true,
             supports_input_seq: true,
             supports_clipboard: true,
+            supports_pointer: true,
         }
     }
 

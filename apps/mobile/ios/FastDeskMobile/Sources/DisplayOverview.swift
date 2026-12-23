@@ -8,11 +8,36 @@ extension CoreDisplaysSnapshotModel {
     }
 }
 
+/// Moves between one display and the board of all displays. The picture on screen shrinks into
+/// its place on the board, and the chosen one grows back out of it.
+@MainActor
+final class OverviewStage: ObservableObject {
+    /// The background and the title. The pictures are moved by the board itself.
+    @Published fileprivate(set) var open = false
+    @Published fileprivate(set) var leaving = false
+    fileprivate weak var board: BoardView?
+
+    /// `display` grows to full size, or the one on screen when nil.
+    func close(on display: String? = nil) async {
+        guard !leaving else { return }
+        leaving = true
+        withAnimation(.easeOut(duration: BoardView.duration)) { open = false }
+        await board?.leave(on: display)
+    }
+
+    /// Hands the picture back and takes the board away.
+    func finish() async {
+        board?.release()
+        await board?.fade()
+    }
+}
+
 struct DisplayOverview: View {
     let snapshot: CoreDisplaysSnapshotModel
     let generation: UInt64
     let canvas: VideoCanvasUIView
     let edges: EdgeInsets
+    @ObservedObject var stage: OverviewStage
     let dismiss: () -> Void
     let select: (RemoteDisplayInfo) -> Void
     @State private var reset = 0
@@ -34,11 +59,21 @@ struct DisplayOverview: View {
             .padding(.leading, max(18, edges.leading))
             .padding(.trailing, max(8, edges.trailing))
             .buttonStyle(.plain)
-            DisplayBoard(snapshot: snapshot, generation: generation, canvas: canvas, reset: reset, select: select)
+            .opacity(stage.open ? 1 : 0)
+            DisplayBoard(snapshot: snapshot, generation: generation, canvas: canvas, stage: stage, reset: reset, select: select)
                 .padding(.horizontal, max(8, edges.leading))
                 .padding(.bottom, max(8, edges.bottom))
         }
-        .background(Color(uiColor: .systemBackground))
+        .background(Color(uiColor: .systemBackground).opacity(stage.open ? 1 : 0))
+        .allowsHitTesting(!stage.leaving)
+        .onAppear {
+            stage.leaving = false
+            withAnimation(.easeOut(duration: BoardView.duration)) { stage.open = true }
+        }
+        .onDisappear {
+            stage.open = false
+            stage.leaving = false
+        }
     }
 }
 
@@ -46,21 +81,104 @@ private struct DisplayBoard: UIViewRepresentable {
     let snapshot: CoreDisplaysSnapshotModel
     let generation: UInt64
     let canvas: VideoCanvasUIView
+    let stage: OverviewStage
     let reset: Int
     let select: (RemoteDisplayInfo) -> Void
 
-    func makeUIView(context: Context) -> BoardScrollView {
-        BoardScrollView(snapshot: snapshot, generation: generation, canvas: canvas, select: select)
+    func makeUIView(context: Context) -> BoardView {
+        let view = BoardView(snapshot: snapshot, generation: generation, canvas: canvas, select: select)
+        stage.board = view
+        return view
     }
 
-    func updateUIView(_ view: BoardScrollView, context: Context) {
+    func updateUIView(_ view: BoardView, context: Context) {
         if view.reset != reset {
             view.reset = reset
             view.fit()
         }
     }
 
-    static func dismantleUIView(_ view: BoardScrollView, coordinator: ()) { view.stop() }
+    static func dismantleUIView(_ view: BoardView, coordinator: ()) { view.stop() }
+}
+
+/// SwiftUI owns the frame of this view, so the animated transform is on the scroll view inside.
+private final class BoardView: UIView {
+    static let duration: TimeInterval = 0.36
+    private let scroll: BoardScrollView
+    private weak var canvas: VideoCanvasUIView?
+    private var entered = false
+    private var still: Bool { UIAccessibility.isReduceMotionEnabled }
+    var reset = 0
+
+    init(snapshot: CoreDisplaysSnapshotModel, generation: UInt64,
+         canvas: VideoCanvasUIView, select: @escaping (RemoteDisplayInfo) -> Void) {
+        self.canvas = canvas
+        scroll = BoardScrollView(snapshot: snapshot, generation: generation, canvas: canvas, select: select)
+        super.init(frame: .zero)
+        addSubview(scroll)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scroll.bounds.size = bounds.size
+        scroll.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        guard !entered, window != nil, !bounds.isEmpty else { return }
+        entered = true
+        scroll.layoutIfNeeded()
+        enter()
+    }
+
+    private func enter() {
+        scroll.dim(true)
+        if still { scroll.alpha = 0 } else if let canvas { scroll.transform = transform(for: nil, to: canvas.pictureFrame) }
+        scroll.clipsToBounds = false
+        animate { [scroll] in
+            scroll.transform = .identity
+            scroll.alpha = 1
+            scroll.dim(false)
+        } done: { [scroll] in scroll.clipsToBounds = true }
+    }
+
+    func leave(on display: String?) async {
+        let target = display.flatMap(scroll.size(of:)).map { canvas?.pictureFrame(for: $0) } ?? canvas?.pictureFrame
+        scroll.clipsToBounds = false
+        scroll.isScrollEnabled = false
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            animate { [self] in
+                scroll.dim(true, except: display)
+                if still { scroll.alpha = display == nil ? 0 : 1 } else if let target { scroll.transform = transform(for: display, to: target) }
+            } done: { done.resume() }
+        }
+    }
+
+    func fade() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            UIView.animate(withDuration: 0.16) { self.alpha = 0 } completion: { _ in done.resume() }
+        }
+    }
+
+    private func animate(_ change: @escaping () -> Void, done: @escaping () -> Void) {
+        UIView.animate(withDuration: still ? 0.2 : Self.duration, delay: 0, usingSpringWithDamping: still ? 1 : 0.92,
+                       initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: change) { _ in done() }
+    }
+
+    /// Puts a tile exactly over a rectangle of the canvas.
+    private func transform(for display: String?, to target: CGRect) -> CGAffineTransform {
+        guard let canvas, let tile = scroll.frame(of: display, in: self), tile.width > 0 else { return .identity }
+        let goal = convert(target, from: canvas)
+        let scale = goal.width / tile.width
+        let center = scroll.center
+        return CGAffineTransform(translationX: goal.midX - center.x - scale * (tile.midX - center.x),
+                                 y: goal.midY - center.y - scale * (tile.midY - center.y)).scaledBy(x: scale, y: scale)
+    }
+
+    func fit() { scroll.fit() }
+    func release() { scroll.release() }
+    func stop() { scroll.stop() }
 }
 
 private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
@@ -68,7 +186,10 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
     private weak var original: VideoCanvasUIView?
     private var feeds: [MonitorVideo] = []
     private var lastSize: CGSize = .zero
-    var reset = 0
+    private var active = ""
+    private var tiles: [String: UIButton] = [:]
+    /// Names and outlines, which only belong to the board.
+    private var labels: [String: [UIView]] = [:]
 
     init(snapshot: CoreDisplaysSnapshotModel, generation: UInt64,
          canvas: VideoCanvasUIView, select: @escaping (RemoteDisplayInfo) -> Void) {
@@ -98,8 +219,6 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
             tile.isUserInteractionEnabled = false
             tile.backgroundColor = .secondarySystemBackground
             tile.clipsToBounds = true
-            tile.layer.borderWidth = max(2, rect.width / (active ? 180 : 600))
-            tile.layer.borderColor = (active ? UIColor.systemBlue : UIColor.separator).cgColor
             let name = display.name.isEmpty ? display.id : display.name
             tile.isAccessibilityElement = true
             tile.accessibilityTraits = active ? [.button, .selected] : .button
@@ -121,7 +240,14 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
             caption.sizeToFit()
             caption.frame.size.width = min(caption.bounds.width, rect.width)
             caption.frame.origin.y = rect.height - caption.bounds.height
+            let outline = UIView(frame: tile.bounds)
+            outline.layer.borderWidth = max(2, rect.width / (active ? 180 : 600))
+            outline.layer.borderColor = (active ? UIColor.systemBlue : UIColor.separator).cgColor
             tile.addSubview(caption)
+            tile.addSubview(outline)
+            tiles[display.id] = tile
+            labels[display.id] = [caption, outline]
+            if active { self.active = display.id }
         }
     }
 
@@ -150,6 +276,25 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         contentOffset = CGPoint(x: -contentInset.left, y: -contentInset.top)
     }
 
+    /// Everything but one picture fades while the board opens and closes.
+    func dim(_ away: Bool, except display: String? = nil) {
+        let kept = display ?? active
+        for (id, tile) in tiles where id != kept { tile.alpha = away ? 0 : 1 }
+        labels.values.joined().forEach { $0.alpha = away ? 0 : 1 }
+        if let tile = tiles[kept] { board.bringSubviewToFront(tile) }
+    }
+
+    func size(of display: String) -> CGSize? { tiles[display]?.bounds.size }
+
+    /// Where a tile lies without the running animation.
+    func frame(of display: String?, in view: UIView) -> CGRect? {
+        guard let tile = tiles[display ?? active] else { return nil }
+        let inside = board.convert(tile.frame, to: self)
+        return CGRect(x: inside.minX - bounds.minX + center.x - bounds.width / 2,
+                      y: inside.minY - bounds.minY + center.y - bounds.height / 2,
+                      width: inside.width, height: inside.height)
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { board }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -158,11 +303,15 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         contentInset = UIEdgeInsets(top: dy, left: dx, bottom: dy, right: dx)
     }
 
+    func release() {
+        original?.moveVideo(to: nil)
+        original = nil
+    }
+
     func stop() {
         feeds.forEach { $0.stop() }
         feeds.removeAll()
-        original?.moveVideo(to: nil)
-        original = nil
+        release()
     }
 }
 
