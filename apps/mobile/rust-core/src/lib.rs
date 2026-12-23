@@ -1863,6 +1863,15 @@ mod tests {
                 .bind()
                 .await
                 .unwrap();
+            // A running host answers and turns the unknown protocol down.
+            let legacy_accept = tokio::spawn({
+                let ep = legacy_ep.clone();
+                async move {
+                    while let Some(incoming) = ep.accept().await {
+                        let _ = incoming.await;
+                    }
+                }
+            });
             let legacy_addrs: Vec<String> = legacy_ep
                 .bound_sockets()
                 .into_iter()
@@ -1909,6 +1918,7 @@ mod tests {
             assert!(err.fallback_recommended, "expected fallback_recommended=true, got err={}", err.message);
 
             host_task.abort();
+            legacy_accept.abort();
             host_ep.close().await;
             legacy_ep.close().await;
         });
