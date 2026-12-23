@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.22] - 2026-12-24
+
 ### Changed
 
 - Phones and tablets now fit the computer's picture to their own shape by default, on one virtual display. Choosing one of the computer's own displays switches to it instead of adding it, and Fit phone switches back. Both together remain a choice under Display to use.

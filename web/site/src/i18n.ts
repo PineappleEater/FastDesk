@@ -219,7 +219,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.21",
+      left: "FastDesk 0.3.22",
       docsLink: "文档",
       privacyLink: "隐私",
       right: "GPL-3.0 开源",
@@ -356,7 +356,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.21",
+      left: "FastDesk 0.3.22",
       docsLink: "Docs",
       privacyLink: "Privacy",
       right: "Open source, GPL-3.0",
