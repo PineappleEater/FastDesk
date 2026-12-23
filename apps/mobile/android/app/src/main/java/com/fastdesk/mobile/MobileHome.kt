@@ -5,17 +5,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
@@ -66,7 +63,7 @@ internal fun HomeScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp).widthIn(max = 320.dp).fillMaxWidth()
                 .glass(CircleShape, elevation = 6.dp).padding(4.dp).selectableGroup()) {
                 HomeTab(Icons.Outlined.DesktopWindows, R.string.home_devices, !settings) { settings = false }
-                HomeTab(Icons.Outlined.Tune, R.string.home_settings, settings) { settings = true }
+                HomeTab(Icons.Outlined.Settings, R.string.home_settings, settings) { settings = true }
             }
         }
     }
@@ -80,7 +77,7 @@ private fun RowScope.HomeTab(icon: ImageVector, label: Int, selected: Boolean, c
         .selectable(selected, role = Role.Tab, onClick = choose),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, Modifier.size(22.dp), tint = color)
-        Text(stringResource(label), style = MaterialTheme.typography.labelSmall, color = color)
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
 
@@ -91,7 +88,8 @@ private fun HomeSettings(
 ) {
     val browser = LocalUriHandler.current
     var gestures by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding(),
+    var history by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(Modifier.heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically,
@@ -102,6 +100,9 @@ private fun HomeSettings(
             }
             SettingsHeader(R.string.home_when_connecting)
             HomePreferences()
+            SettingsHeader(R.string.home_hardware_keyboard)
+            KeyMappingRow(KeyMapping.CAPS_LOCK, false, words("Caps Lock 当作 Esc", "Caps Lock as Esc"))
+            KeyMappingRow(KeyMapping.META, true, words("控制 Windows 时 ⌘ 或 Meta 当作 Ctrl", "⌘ or Meta as Ctrl on Windows"))
             SettingsHeader(R.string.home_general)
             SettingsRow(Icons.Outlined.Devices, R.string.home_my_devices) { personal.visible = true }
             if (config.groupId.isBlank()) SettingsRow(Icons.Outlined.Key, R.string.home_workspace, onClick = onEditWorkspace)
@@ -111,9 +112,12 @@ private fun HomeSettings(
                 ThemePreference.DARK -> R.string.home_theme_dark
             }), onThemeCycle)
             LanguageRow()
-            SettingsRow(Icons.Outlined.TouchApp, R.string.mobile_shortcuts_gesture_guide) { gestures = !gestures }
-            if (gestures) Text(stringResource(R.string.mobile_pad_help), Modifier.padding(start = 40.dp, bottom = 12.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SettingsRow(Icons.Outlined.Gesture, R.string.mobile_shortcuts_gesture_guide) { gestures = true }
+            if (gestures) GestureGuide { gestures = false }
+            ConnectionTrace.last?.let { trace ->
+                SettingsRow(Icons.Outlined.History, R.string.trace_log) { history = true }
+                if (history) ConnectionHistory(trace) { history = false }
+            }
             UpdateAction { check -> SettingsRow(Icons.Outlined.ArrowCircleUp, R.string.check_update, onClick = check) }
             SettingsRow(Icons.Outlined.Public, R.string.open_website) {
                 runCatching { browser.openUri("https://fastdesk.pages.dev") }
@@ -149,45 +153,23 @@ internal fun HomePreferences() {
     var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", false)) }
     var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
     val modes = TouchControlMode.entries
-    val modeLabels = modes.map { when (it) {
-        TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
-        TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
-        TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
-    } }
+    val modeLabels = modes.map { it.name(landscape = false) }
     val choose: (Int) -> Unit = { index ->
         touch = modes[index].code
         prefs.edit().putInt("remote.touch.layout", touch).apply()
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (LocalDensity.current.fontScale > 1.25f) {
-            SelectionRow(Icons.Outlined.TouchApp, R.string.input_layout, modeLabels,
-                modes.indexOfFirst { it.code == touch }.coerceAtLeast(0), select = choose)
-        } else {
-            Text(stringResource(R.string.input_layout), style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.fillMaxWidth().selectableGroup().clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant).padding(3.dp)) {
-                modes.forEachIndexed { index, mode ->
-                    val selected = mode.code == touch
-                    Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent)
-                        .selectable(selected, role = Role.RadioButton, onClick = { choose(index) })
-                        .padding(horizontal = 3.dp), contentAlignment = Alignment.Center) {
-                        Text(stringResource(modeLabels[index]), style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
+        Text(stringResource(R.string.input_layout), style = MaterialTheme.typography.bodyMedium)
+        Segments(modeLabels, modes.indexOfFirst { it.code == touch }.coerceAtLeast(0), select = choose)
         val current = StreamPreset.entries.firstOrNull { it.name == quality } ?: StreamPreset.BALANCED
         val settings = StreamSessionOptions().withPreset(current)
-        SelectionRow(Icons.Outlined.Tune, R.string.stream_quality, StreamPreset.entries.map { it.label },
+        SelectionRow(Icons.Outlined.HighQuality, R.string.stream_quality, StreamPreset.entries.map { it.title },
             current.ordinal, if (fit) stringResource(R.string.mobile_adaptive) else "${settings.width} × ${settings.height} · ${settings.fps} Hz") {
             quality = StreamPreset.entries[it].name
             prefs.edit().putString("remote.quality", quality).apply()
         }
-        FitWindowRow(fit) {
+        val phone = deviceWord()
+        SwitchRow(words("画面适应$phone", "Fit the picture to the $phone"), fit) {
             fit = it
             prefs.edit().putBoolean("remote.fitWindow", it).apply()
         }
@@ -195,51 +177,41 @@ internal fun HomePreferences() {
     }
 }
 
-/** The same setting on the home screen and in the control center. */
 @Composable
-internal fun ScrollSpeedRow(modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) {
+private fun SwitchRow(title: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = on, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun KeyMappingRow(key: String, usual: Boolean, title: String) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
-    var speed by remember { mutableFloatStateOf(prefs.getFloat(ScrollMomentum.PREFERENCE, 1f)) }
-    val label = stringResource(R.string.mobile_scroll_speed)
-    Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth()) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Text(java.text.DecimalFormat("0.##").format(speed) + "×", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var on by remember { mutableStateOf(prefs.getBoolean(key, usual)) }
+    Box(Modifier.padding(horizontal = 4.dp)) {
+        SwitchRow(title, on) {
+            on = it
+            prefs.edit().putBoolean(key, it).apply()
         }
-        Slider(value = speed, valueRange = 0.5f..3f, steps = 9,
-            onValueChange = {
-                speed = it
-                onChange(it)
-            },
-            onValueChangeFinished = { prefs.edit().putFloat(ScrollMomentum.PREFERENCE, speed).apply() },
-            modifier = Modifier.semantics { contentDescription = label })
     }
 }
 
 @Composable
-internal fun FitWindowRow(fit: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.mobile_fit_window), Modifier.weight(1f),
-            style = MaterialTheme.typography.titleSmall)
-        Switch(checked = fit, onCheckedChange = onChange)
-    }
-}
-
-@Composable
-private fun SelectionRow(icon: ImageVector, title: Int, labels: List<Int>, current: Int,
+private fun SelectionRow(icon: ImageVector, title: Int, labels: List<String>, current: Int,
     subtitle: String? = null, select: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { open = true },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1.3f)) {
-                Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(title), style = MaterialTheme.typography.bodyMedium)
                 if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text(stringResource(labels[current]), Modifier.weight(1f),
+            Text(labels[current], Modifier.weight(1f),
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
             Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -259,7 +231,7 @@ private fun SelectionRow(icon: ImageVector, title: Int, labels: List<Int>, curre
                                 .selectable(selected = index == current, role = Role.RadioButton,
                                     onClick = { select(index); open = false })
                                 .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                 if (index == current) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary)
                             }
                         }

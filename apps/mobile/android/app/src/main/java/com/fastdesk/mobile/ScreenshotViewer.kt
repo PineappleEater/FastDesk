@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,12 +67,12 @@ internal fun ScreenshotViewer(
                 }, contentScale = ContentScale.Fit)
             Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).systemBarsPadding().padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(onClick = close, Modifier.glass(CircleShape, overVideo = true)) {
-                    Icon(Icons.Outlined.Close, stringResource(android.R.string.cancel), tint = Color.White)
+                IconButton(onClick = close, Modifier.remoteSurface(CircleShape)) {
+                    Icon(Icons.Outlined.Close, stringResource(android.R.string.cancel), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                IconButton(onClick = refresh, Modifier.glass(CircleShape, overVideo = true), enabled = !refreshing) {
-                    if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), Color.White, strokeWidth = 2.dp)
-                    else Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh_image), tint = Color.White)
+                IconButton(onClick = refresh, Modifier.remoteSurface(CircleShape), enabled = !refreshing) {
+                    if (refreshing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh_image), tint = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }

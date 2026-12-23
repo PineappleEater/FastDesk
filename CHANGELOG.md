@@ -6,19 +6,19 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
-- While connected, iPhone and iPad have one fixed bar with five buttons: Display, Rotate, the control center, Input and Keyboard. It sits under the picture in portrait and at the left in landscape, where it folds away. It replaces the floating shortcut, its More menu, the display button at the top right and the optional top bar, and never covers the picture.
+- While connected, phones and tablets have one fixed bar with five buttons: Display, Rotate, the control center, Input and Keyboard. It sits under the picture in portrait and at the left in landscape, where it folds away. It replaces the floating shortcut, its More menu, the display button at the top right and the optional top bar, and never covers the picture.
 - The control center is a single panel with every action in view. Disconnect is in the middle of its bottom row and works at once. Only Sleep and Restart ask first.
 - Display opens a row of the computer's displays with quality, picture shape and zoom right below. Input has the touch layout, the scroll speed and zooming while you work.
-- The keys above the iPhone and iPad keyboard fill two rows of eight and no longer scroll, with Paste, ^C, Home and End added. Paste sends what you copied on the phone and pastes it on the computer.
-- After you drag over text or double-tap a word on iPhone and iPad, a Copy button appears beside your finger.
-- The iPhone and iPad app uses the same words, corner sizes and way to close a page everywhere, without technical names. The mapping of hardware keys is now remembered, and moved to Settings together with the steps of the last connection.
+- The keys above the keyboard on phones and tablets fill two rows of eight and no longer scroll, with Paste, ^C, Home and End added. Paste sends what you copied on the phone and pastes it on the computer.
+- After you drag over text or double-tap a word on a phone or tablet, a Copy button appears beside your finger.
+- The phone and tablet apps use the same words, corner sizes and way to close a page everywhere, without technical names. The mapping of hardware keys is now remembered, and moved to Settings together with the steps of the last connection.
 - The home screen on iPhone and iPad has a floating bar with Devices, Files, Tools and Settings. Browse files, open a terminal, sync the clipboard, or lock, sleep and restart a computer without opening its desktop. On Android the bar has Devices and Settings. Input mode, quality and other defaults no longer slide down as the device list grows.
 - Choose the language of the interface in Settings on every client: System, 简体中文 or English. The phone apps are now fully available in both.
 - On phones and tablets, the picture works like a tablet: tap to click there, slide one finger to scroll. The pad works like a laptop's: slide to move the pointer, tap to click, tap with two fingers to right-click. On both, tap and then hold to drag. All three touch layouts follow the same rules.
 - Left and right mouse keys below the pad in portrait, and a left key at the left edge in landscape, replace Hold left. Hold one with your thumb while another finger moves.
 - The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× in Settings or under Input. It applies to the strip, two fingers and slides on the picture.
 - The portrait pad is more compact and leaves more room around the picture to pinch with both hands.
-- On Android, the floating shortcut and the control panel rest at the nearest edge after you drag them. The shortcut goes around the other buttons instead of pushing them away.
+- On Android, Back opens the control center instead of leaving the computer. The status bar is hidden while connected. On a small phone in landscape, the extra keys stand beside the picture while you type. Your macros are now under Clipboard as saved text.
 - A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.
 - Allow AI once per computer. Turn it on under Settings → AI on Mac, and Codex, Claude Code or another AI app can use that computer until you turn it off. Access no longer ends after a disconnect, a display switch or three idle minutes.
 - AI apps can list the allowed computers and open one by themselves. They start FastDesk in the background if it is closed, and close the desktop they opened when the task is done.
@@ -30,10 +30,9 @@ All notable changes to FastDesk are documented in this file.
 - When another device takes over a computer, the first one says which device it was instead of showing a frozen picture. It stays disconnected until you choose Take back. Automatic reconnects no longer take a computer from the device that is using it. The computer and both devices need this version.
 - A computer that just started, woke up or was updated lets your devices in as soon as it has checked the list in My devices, instead of turning them away. Mac and Windows look it up again and retry for 20 seconds, and phones try three times. FastDesk no longer switches to the old compatible engine unless the computer needs it.
 - Text you copy on the computer is ready to paste on your phone or tablet right away, and so are images on iPhone and iPad. You no longer fetch it from the Clipboard page. A Copy key above the keyboard copies the selection. On Windows and Linux hosts it does not stop a running program the way Ctrl+C can in a terminal.
-- On iPhone and iPad, the letters of an unfinished Chinese or Japanese word show above the keyboard, and FastDesk tells you when typed text did not reach the computer.
+- The letters of an unfinished Chinese or Japanese word show above the phone keyboard, and FastDesk tells you when typed text did not reach the computer.
 - On iPhone and iPad, a tap that lands on an empty spot right beside a small button or link goes to it. In a simulation on six web pages at phone size, taps with a typical finger error reached small icons 54% of the time instead of 43%, and landed on a wrong one 14% of the time instead of 10%. Turn it off under Input or in Settings, for drawing for example. It needs iOS 17.4.
 - While you drag or select on an enlarged picture, moving to the edge of the screen brings in the rest.
-- On Android, Copy is also in the floating shortcut bar, without opening the keyboard.
 - Phones and tablets lower the picture quality on a slow or unstable network by themselves, up to the quality you chose. Before, they kept asking for the full rate, which filled the network with old pictures.
 - On a network that loses packets, the picture no longer stays black or frozen while the connection is still open. The computer skips old pictures instead of sending a piece of each, and sends again what got lost even over long distances. Both sides need this version for the full effect.
 - While a phone or tablet reconnects, the last picture stays on screen under a small bar at the top.
@@ -45,11 +44,8 @@ All notable changes to FastDesk are documented in this file.
 
 ### Removed
 
+- The connection details at the top of the remote desktop on Android. The control center shows the route and delay.
 - Voice control on iPhone and iPad, along with its microphone and speech permissions. To dictate text, use the microphone on the system keyboard. Voice control on Mac stays.
-
-### Fixed
-
-- The connection details at the top of the remote desktop on Android show the resolution and frame rate again.
 
 ## [0.3.20] - 2026-12-22
 

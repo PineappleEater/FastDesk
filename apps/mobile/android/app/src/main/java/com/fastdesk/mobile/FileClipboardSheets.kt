@@ -172,7 +172,7 @@ fun FileTransferSheet(
 
             if (transferring && transferLabel != null) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = Corner.medium,
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -211,7 +211,7 @@ fun FileTransferSheet(
                 Text(
                     it,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
@@ -264,7 +264,7 @@ fun FileTransferSheet(
                                                 withContext(Dispatchers.IO) { dest.writeBytes(bytes) }
                                                 statusMsg = words("已保存至下载目录: ${dest.name} (${entry.formattedSize()})", "Saved to Downloads: ${dest.name} (${entry.formattedSize()})")
                                             } else {
-                                                statusMsg = words("下载失败，请检查远端文件权限或网络连接", "Download failed. Check the file permissions and the network.")
+                                                statusMsg = words("没有下载成功，请检查文件权限和网络", "Download failed. Check the file permissions and the network.")
                                             }
                                         } finally {
                                             transferring = false
@@ -315,7 +315,8 @@ fun ClipboardSyncSheet(
     trustToken: String,
     coreGeneration: Long? = null,
     sessionReady: Boolean = true,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    more: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -345,9 +346,9 @@ fun ClipboardSyncSheet(
                 }
                 if (response?.ok == true) {
                     if (fromEditor && composeText == text) composeText = ""
-                    statusMsg = words("文本已复制到桌面剪贴板", "Text sent to the remote clipboard")
+                    statusMsg = words("已送到电脑的剪贴板", "Sent to the computer’s clipboard")
                 } else {
-                    statusMsg = response?.error ?: words("未收到桌面确认，请检查远端剪贴板", "No confirmation. Check the remote clipboard.")
+                    statusMsg = response?.error ?: words("电脑没有确认，请重试", "The computer did not confirm. Try again.")
                 }
             } finally {
                 busy = false
@@ -364,7 +365,7 @@ fun ClipboardSyncSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(words("剪贴板 · $hostName", "Clipboard · $hostName"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            if (!sessionReady) Text(words("等待串流连接…", "Waiting for the connection…"), style = MaterialTheme.typography.bodySmall)
+            if (!sessionReady) Text(words("等待连接…", "Waiting for the connection…"), style = MaterialTheme.typography.bodySmall)
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -375,13 +376,13 @@ fun ClipboardSyncSheet(
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = runCatching { cm.primaryClip }.getOrNull()
                         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-                        if (text.isNullOrEmpty()) statusMsg = words("本机剪贴板中没有可发送的文本", "There is no text on this clipboard")
+                        if (text.isNullOrEmpty()) statusMsg = words("这台设备的剪贴板里没有文字", "There is no text on this device’s clipboard")
                         else sendText(text, fromEditor = false)
                     },
                     enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(words("发送本机剪贴板", "Send this clipboard"), fontSize = 12.sp)
+                    Text(words("发到电脑", "Send to the computer"), style = MaterialTheme.typography.labelLarge)
                 }
 
                 OutlinedButton(
@@ -402,15 +403,15 @@ fun ClipboardSyncSheet(
                                 val text = res?.payload?.text
                                 remotePreview = null
                                 statusMsg = when {
-                                    res?.ok != true -> res?.error ?: words("无法读取桌面剪贴板", "Could not read the remote clipboard")
-                                    !res.changed || res.payload == null -> words("桌面剪贴板没有可读取的内容", "The remote clipboard is empty")
-                                    text == null -> words("桌面剪贴板内容不是文本", "The remote clipboard holds no text")
+                                    res?.ok != true -> res?.error ?: words("没有读到电脑的剪贴板", "Could not read the computer’s clipboard")
+                                    !res.changed || res.payload == null -> words("电脑的剪贴板是空的", "The computer’s clipboard is empty")
+                                    text == null -> words("电脑的剪贴板里不是文字", "The computer’s clipboard holds no text")
                                     else -> runCatching {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cm.setPrimaryClip(ClipData.newPlainText("FastDesk", text))
                                         remotePreview = text
-                                        words("文本已复制到本机剪贴板", "Text copied to this device")
-                                    }.getOrDefault(words("本机剪贴板写入失败", "Could not copy to this device"))
+                                        words("已复制到这台设备", "Copied to this device")
+                                    }.getOrDefault(words("没有复制到这台设备", "Could not copy to this device"))
                                 }
                             } finally {
                                 busy = false
@@ -420,14 +421,14 @@ fun ClipboardSyncSheet(
                     enabled = ready,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(words("拉取桌面剪贴板", "Get the remote clipboard"), fontSize = 12.sp)
+                    Text(words("从电脑取回", "Get from the computer"), style = MaterialTheme.typography.labelLarge)
                 }
             }
 
             OutlinedTextField(
                 value = composeText,
                 onValueChange = { composeText = it },
-                label = { Text(words("输入文本直接推送至远端", "Type text to send")) },
+                label = { Text(words("输入文字，发到电脑的剪贴板", "Text for the computer’s clipboard")) },
                 trailingIcon = {
                     TextButton(
                         onClick = { sendText(composeText, fromEditor = true) },
@@ -449,6 +450,8 @@ fun ClipboardSyncSheet(
                     )
                 }
             }
+
+            more()
 
             if (statusMsg != null) {
                 Text(

@@ -14,35 +14,33 @@ import javax.crypto.spec.GCMParameterSpec
 
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
 
-enum class TouchControlMode(val code: Int, private val zh: String, private val en: String) {
-    DIRECT_TOUCH(1, "触摸控制", "Direct touch"),
-    TRACKPAD_RELATIVE(0, "独立触控板", "Trackpad"),
-    FULL_TRACKPAD(2, "全屏触控板", "Full-screen trackpad");
+enum class TouchControlMode(val code: Int) {
+    DIRECT_TOUCH(1), TRACKPAD_RELATIVE(0), FULL_TRACKPAD(2);
+
+    /** The pad is below the picture in portrait and beside it in landscape. */
+    fun name(landscape: Boolean): String = when (this) {
+        DIRECT_TOUCH -> words("直接触控", "Direct touch")
+        TRACKPAD_RELATIVE -> if (landscape) words("右侧触控板", "Trackpad") else words("下方触控板", "Trackpad")
+        FULL_TRACKPAD -> words("全屏触控板", "Full trackpad")
+    }
+}
+
+enum class StreamPreset(private val zh: String, private val en: String, val fps: Int, val chroma444: Boolean) {
+    SMOOTH_LOW_BANDWIDTH("流畅", "Smooth", 60, false),
+    BALANCED("均衡", "Balanced", 60, false),
+    TRUE_COLOR_OFFICE("清晰", "Sharp", 60, true),
+    LOW_LATENCY_GAMING("120 帧", "120 fps", 120, false);
 
     val title: String get() = words(zh, en)
 }
 
-enum class StreamPreset(val label: Int, val fps: Int, val chroma444: Boolean) {
-    BALANCED(R.string.profile_standard, 60, false),
-    TRUE_COLOR_OFFICE(R.string.profile_text, 60, true),
-    SMOOTH_LOW_BANDWIDTH(R.string.profile_low, 60, false),
-    LOW_LATENCY_GAMING(R.string.profile_fast, 120, false)
-}
-
-enum class DisplayModeOption(
-    val wireValue: String, private val zh: String, private val en: String,
-    private val aboutZh: String, private val aboutEn: String
-) {
-    SUPER_SCREEN("super_screen", "虚拟屏", "Virtual display",
-        "在远端新增一块屏幕，实体屏熄灭", "Adds a display on the remote computer and turns its own off"),
-    PHYSICAL("physical", "实体屏", "Physical display", "使用远端现有屏幕", "Uses the remote computer’s own display"),
-    PHYSICAL_PRIVACY("physical_privacy", "实体屏防窥", "Physical display, private",
-        "使用远端现有屏幕，远端显示器熄灭", "Uses the remote computer’s own display and keeps it dark"),
-    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "Extended virtual display",
-        "实体屏保持点亮，另加一块虚拟屏", "Keeps the computer’s display on and adds a virtual one");
+enum class DisplayModeOption(val wireValue: String, private val zh: String, private val en: String) {
+    SUPER_SCREEN("super_screen", "虚拟显示器", "Virtual"),
+    PHYSICAL("physical", "电脑自己的", "Computer’s own"),
+    PHYSICAL_PRIVACY("physical_privacy", "电脑自己的，防窥", "Computer’s own, private"),
+    VIRTUAL_EXTENDED("virtual_extended", "两种都用", "Both");
 
     val title: String get() = words(zh, en)
-    val subtitle: String get() = words(aboutZh, aboutEn)
 
     companion object {
         fun fromWire(raw: String?): DisplayModeOption =
@@ -499,10 +497,7 @@ data class StreamSessionOptions(
     val localAudioMuted: Boolean = false,
     val hostAudioMuted: Boolean = false,
     val dpiPercent: Int = 150,
-    val touchMode: TouchControlMode = TouchControlMode.DIRECT_TOUCH,
-    val capsLockAsEsc: Boolean = false,
-    val swapMetaCtrlOnWindows: Boolean = true,
-    val showTopHud: Boolean = false
+    val touchMode: TouchControlMode = TouchControlMode.DIRECT_TOUCH
 ) {
     fun videoCodec(): String = if (chroma444 || preset == StreamPreset.LOW_LATENCY_GAMING) "hevc" else "h264"
 
@@ -722,3 +717,13 @@ internal fun isWindowsDesktop(os: String): Boolean =
 
 internal fun DisplayModeOption.isVirtualMode() =
     this == DisplayModeOption.SUPER_SCREEN || this == DisplayModeOption.VIRTUAL_EXTENDED
+
+/** The displays of the computer go dark in these modes. */
+internal fun DisplayModeOption.hidesPhysicalDisplays() =
+    this == DisplayModeOption.SUPER_SCREEN || this == DisplayModeOption.PHYSICAL_PRIVACY
+
+/** For keyboards connected to this device. Set in Settings. */
+internal object KeyMapping {
+    const val CAPS_LOCK = "remote.keys.capsLockAsEsc"
+    const val META = "remote.keys.commandAsControl"
+}

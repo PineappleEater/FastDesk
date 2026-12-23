@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -262,7 +261,7 @@ fun TerminalScreen(
                 }
             }
         } else if (sessions.isEmpty()) {
-            loadError = parsed?.error ?: words("连接远端终端失败", "Could not reach the terminal")
+            loadError = parsed?.error ?: words("没有连上终端", "Could not reach the terminal")
         }
     }
 
@@ -718,6 +717,7 @@ fun TerminalScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .imePadding()
         ) {
             // Single-row minimal top bar: Back | Session tabs | + shell menu
@@ -754,7 +754,7 @@ fun TerminalScreen(
                         val tabLabel = shortTabLabel(sess, idx)
                         Surface(
                             color = if (selected) TermTabActive else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = Corner.small,
                             border = if (selected) BorderStroke(0.5.dp, TermBorder) else null,
                             modifier = Modifier
                                 .height(30.dp)
@@ -1218,7 +1218,7 @@ fun TerminalScreen(
                         if (composingPreview.isNotEmpty()) {
                             Surface(
                                 color = TermTabActive.copy(alpha = 0.94f),
-                                shape = RoundedCornerShape(6.dp),
+                                shape = Corner.small,
                                 border = BorderStroke(0.5.dp, TermBorder),
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -1313,7 +1313,7 @@ fun TerminalScreen(
             textContentColor = TermMuted,
             title = { Text(words("终止终端会话？", "End this terminal?")) },
             text = {
-                Text(words("将结束宿主机上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。", "This ends “${sess.title.ifBlank { sess.shell }}” on the computer. Go back to keep it running."))
+                Text(words("将结束电脑上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。", "This ends “${sess.title.ifBlank { sess.shell }}” on the computer. Go back to keep it running."))
             },
             confirmButton = {
                 TextButton(
@@ -1358,7 +1358,7 @@ private fun TerminalKeyButton(
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(6.dp),
+        shape = Corner.small,
         border = BorderStroke(0.5.dp, if (active) TermAccent else TermBorder),
         modifier = Modifier
             .height(32.dp)

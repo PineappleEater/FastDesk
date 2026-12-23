@@ -15,45 +15,37 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.ui.input.pointer.pointerInteropFilter
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -62,28 +54,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -104,30 +93,22 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 
 
-private const val BUTTON_ACTION_PRESS = 0x07
-private const val BUTTON_ACTION_RELEASE = 0x08
+internal const val BUTTON_ACTION_PRESS = 0x07
+internal const val BUTTON_ACTION_RELEASE = 0x08
 internal const val BUTTON_LEFT = 0x01
 private const val BUTTON_MIDDLE = 0x02
 internal const val BUTTON_RIGHT = 0x03
 
-private const val MOD_SHIFT = 0x01
-private const val MOD_CTRL = 0x02
-private const val MOD_ALT = 0x04
-private const val MOD_META = 0x08
-private const val MOD_EXTENDED = 0x10
+internal const val MOD_SHIFT = 0x01
+internal const val MOD_CTRL = 0x02
+internal const val MOD_ALT = 0x04
+internal const val MOD_META = 0x08
+internal const val MOD_EXTENDED = 0x10
 
-private const val VK_LSHIFT = 0xA0
-private const val VK_LCONTROL = 0xA2
-private const val VK_LMENU = 0xA4
-private const val VK_LWIN = 0x5B
-
-private const val PREF_STREAM_CUSTOM_MACROS = "stream_custom_macros_json"
-
-private enum class StickyModState {
-    OFF,
-    ONE_SHOT,
-    LOCKED
-}
+internal const val VK_LSHIFT = 0xA0
+internal const val VK_LCONTROL = 0xA2
+internal const val VK_LMENU = 0xA4
+internal const val VK_LWIN = 0x5B
 
 /**
  * Serializes translated input events into Rust's live FastDesk Core / Moonlight input channel
@@ -330,7 +311,6 @@ class MoonlightInputDispatcher {
 private val nativeStreamSessions =
     NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
 
-@OptIn(ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun StreamScreen(
     config: WorkspaceConfig,
@@ -349,49 +329,51 @@ fun StreamScreen(
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
             ?: StreamPreset.BALANCED
-        mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.values()
+        mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.entries
             .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH)
             .withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
     }
+    val capsAsEsc = remember { prefs.getBoolean(KeyMapping.CAPS_LOCK, false) }
+    val swapMeta = remember { prefs.getBoolean(KeyMapping.META, true) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     var systemKeyboardActive by remember { mutableStateOf(false) }
     var imeWasVisibleDuringSession by remember { mutableStateOf(false) }
-    var showFnRow by remember { mutableStateOf(false) }
-    var showMacroRow by remember { mutableStateOf(false) }
     var kbdFieldValue by remember { mutableStateOf(TextFieldValue(" ", TextRange(1))) }
     val kbdFocusRequester = remember { FocusRequester() }
     val canvasFocusRequester = remember { FocusRequester() }
     val softwareKeyboard = LocalSoftwareKeyboardController.current
 
-    var stickyCtrl by remember { mutableStateOf(StickyModState.OFF) }
-    var stickyAlt by remember { mutableStateOf(StickyModState.OFF) }
-    var stickyMeta by remember { mutableStateOf(StickyModState.OFF) }
-    var stickyShift by remember { mutableStateOf(StickyModState.OFF) }
-    val stickyLastTapMs = remember { HashMap<Int, Long>() }
+    val sticky = remember { mutableStateMapOf<StickyKey, StickyState>() }
+    val stickyLastTapMs = remember { HashMap<StickyKey, Long>() }
 
-    var showQuickMenu by remember { mutableStateOf(false) }
+    var panel by remember { mutableStateOf<StreamPanel?>(null) }
+    var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
     var showGestureHelp by remember { mutableStateOf(false) }
-    var confirmDisconnect by remember { mutableStateOf(false) }
+    var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
     var reconnecting by remember { mutableStateOf(false) }
     var reconnectCancelled by remember { mutableStateOf(false) }
-    var showControlCenter by remember { mutableStateOf(false) }
     var overview by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var primaryTexture by remember { mutableStateOf<TextureView?>(null) }
-    var openDisplays by remember { mutableStateOf(false) }
     var switchingDisplay by remember { mutableStateOf(false) }
-    val panelPosition = remember { mutableStateOf(Offset(.5f, .5f)) }
     var showFiles by remember { mutableStateOf(false) }
     var showClipboard by remember { mutableStateOf(false) }
     var showTerminal by remember { mutableStateOf(false) }
-    var showQuickUnlock by remember { mutableStateOf(false) }
-    var quickUnlocking by remember { mutableStateOf(false) }
-    var showAddMacroDialog by remember { mutableStateOf(false) }
-    val showInputModal = overview != null || showTerminal || showControlCenter || showFiles || showClipboard ||
-        showQuickUnlock || showAddMacroDialog || showGestureHelp || confirmDisconnect
+    var showUnlock by remember { mutableStateOf(false) }
+    var unlocking by remember { mutableStateOf(false) }
+    var unlockError by remember { mutableStateOf<String?>(null) }
+    val showInputModal = overview != null || showTerminal || showFiles || showClipboard ||
+        showUnlock || showGestureHelp || pendingPower != null
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    /** Where to offer Copy after a selection, from the top left of the picture in pixels. */
+    var copyAt by remember { mutableStateOf<Offset?>(null) }
+    val selection = remember { SelectionGuess() }
+    val lastFinger = remember { floatArrayOf(0f, 0f) }
+    val clipboard = remember { context.getSystemService(android.content.ClipboardManager::class.java) }
+    /** The clipboard as this device last exchanged it with the computer. */
+    var sharedClip by remember { mutableLongStateOf(-1L) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var usingCompatibleVideo by remember { mutableStateOf(false) }
@@ -400,41 +382,11 @@ fun StreamScreen(
     var streamGeneration by remember { mutableLongStateOf(0L) }
     var retryToken by remember { mutableIntStateOf(0) }
 
-    // The shortcut stays where the user leaves it, including after rotation.
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
-    var ballXFraction by remember { mutableFloatStateOf(1f) }
-    var movedShortcut by remember { mutableStateOf(false) }
-    var ballYFraction by remember { mutableFloatStateOf(0.56f) }
-    var isDraggingBall by remember { mutableStateOf(false) }
-    var dragBallX by remember { mutableFloatStateOf(0f) }
-    var dragBallY by remember { mutableFloatStateOf(0f) }
-    var lastDragEndMs by remember { mutableLongStateOf(0L) }
-    var ballInteractionNonce by remember { mutableIntStateOf(0) }
-    var ballDimmed by remember { mutableStateOf(false) }
 
     var touchOverlayView by remember { mutableStateOf<android.view.View?>(null) }
     var resetTouchOverlayState by remember { mutableStateOf<(() -> Unit)?>(null) }
     val interceptedHardwareKeys = remember { HashMap<Int, Pair<Int, Int>>() }
-
-    var customMacros by remember {
-        val raw = prefs.getString(PREF_STREAM_CUSTOM_MACROS, null)
-        val decoded = if (raw.isNullOrBlank()) {
-            emptyList()
-        } else {
-            runCatching {
-                NativeCore.json.decodeFromString(ListSerializer(CustomMacro.serializer()), raw)
-            }.getOrDefault(emptyList())
-        }
-        mutableStateOf(decoded)
-    }
-
-    fun persistCustomMacros(next: List<CustomMacro>) {
-        customMacros = next
-        runCatching {
-            val encoded = NativeCore.json.encodeToString(ListSerializer(CustomMacro.serializer()), next)
-            prefs.edit().putString(PREF_STREAM_CUSTOM_MACROS, encoded).apply()
-        }
-    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val inputDispatcher = remember { MoonlightInputDispatcher() }
@@ -476,46 +428,19 @@ fun StreamScreen(
         )
     }
 
-    fun activeStickyMask(): Int =
-        (if (stickyCtrl != StickyModState.OFF) MOD_CTRL else 0) or
-            (if (stickyAlt != StickyModState.OFF) MOD_ALT else 0) or
-            (if (stickyMeta != StickyModState.OFF) MOD_META else 0) or
-            (if (stickyShift != StickyModState.OFF) MOD_SHIFT else 0)
+    fun activeStickyMask(): Int = StickyKey.entries.sumOf { if (sticky[it] ?: StickyState.OFF != StickyState.OFF) it.flag else 0 }
 
-    fun lockedStickyMask(): Int =
-        (if (stickyCtrl == StickyModState.LOCKED) MOD_CTRL else 0) or
-            (if (stickyAlt == StickyModState.LOCKED) MOD_ALT else 0) or
-            (if (stickyMeta == StickyModState.LOCKED) MOD_META else 0) or
-            (if (stickyShift == StickyModState.LOCKED) MOD_SHIFT else 0)
+    fun lockedStickyMask(): Int = StickyKey.entries.sumOf { if (sticky[it] == StickyState.LOCKED) it.flag else 0 }
 
     fun consumeOneShotStickyModifiers() {
-        if (stickyCtrl == StickyModState.ONE_SHOT) stickyCtrl = StickyModState.OFF
-        if (stickyAlt == StickyModState.ONE_SHOT) stickyAlt = StickyModState.OFF
-        if (stickyMeta == StickyModState.ONE_SHOT) stickyMeta = StickyModState.OFF
-        if (stickyShift == StickyModState.ONE_SHOT) stickyShift = StickyModState.OFF
+        StickyKey.entries.forEach { if (sticky[it] == StickyState.ONE_SHOT) sticky.remove(it) }
     }
 
     fun releaseAllStickyModifiers() {
-        val toRelease = mutableListOf<MoonlightInputEventDto>()
-        if (stickyShift == StickyModState.LOCKED) {
-            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LSHIFT.toShort(), down = false, modifiers = 0))
-        }
-        if (stickyMeta == StickyModState.LOCKED) {
-            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LWIN.toShort(), down = false, modifiers = 0))
-        }
-        if (stickyAlt == StickyModState.LOCKED) {
-            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LMENU.toShort(), down = false, modifiers = 0))
-        }
-        if (stickyCtrl == StickyModState.LOCKED) {
-            toRelease.add(MoonlightInputEventDto(kind = "keyboard", vk = VK_LCONTROL.toShort(), down = false, modifiers = 0))
-        }
-        if (toRelease.isNotEmpty()) {
-            inputDispatcher.sendReleaseEvents(toRelease)
-        }
-        stickyCtrl = StickyModState.OFF
-        stickyAlt = StickyModState.OFF
-        stickyMeta = StickyModState.OFF
-        stickyShift = StickyModState.OFF
+        inputDispatcher.sendReleaseEvents(StickyKey.entries.reversed().filter { sticky[it] == StickyState.LOCKED }.map {
+            MoonlightInputEventDto(kind = "keyboard", vk = it.vk.toShort(), down = false, modifiers = 0)
+        })
+        sticky.clear()
     }
 
     fun releaseHardwareKeys(stoppingStream: Boolean = false) {
@@ -541,11 +466,22 @@ fun StreamScreen(
         releaseHardwareKeys(stoppingStream)
     }
 
+    var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
+
     // The mouse keys beside the pad stay down for as long as the finger does.
     var keysDown by remember { mutableStateOf(emptySet<Int>()) }
 
+    fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
+        if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
+        val (width, height) = surfaceSize
+        // A pad does not show where the pointer is, so the button stays near the picture's lower edge.
+        val onPicture = options.touchMode != TouchControlMode.FULL_TRACKPAD && lastFinger[0] < width && lastFinger[1] < height
+        copyAt = if (onPicture) Offset(lastFinger[0], lastFinger[1]) else Offset(width / 2, height)
+    }
+
     fun mouseKey(button: Int, held: Boolean) {
         momentum.stop()
+        copyAt = null
         if (held == (button in keysDown) || (held && !inputDispatcher.enabled)) return
         keysDown = if (held) keysDown + button else keysDown - button
         if (button != BUTTON_LEFT) {
@@ -559,6 +495,7 @@ fun StreamScreen(
             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
         }.getOrDefault(emptyList())
         if (held) inputDispatcher.sendEvents(events) else inputDispatcher.sendReleaseEvents(events)
+        offerCopyAfter(events)
     }
 
     fun applyTouch(events: List<MoonlightInputEventDto>) {
@@ -568,6 +505,7 @@ fun StreamScreen(
             panY = it.pan_y
         }
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
+        offerCopyAfter(events)
     }
     SideEffect {
         momentum.slide = { dx, dy ->
@@ -588,6 +526,8 @@ fun StreamScreen(
             }.getOrDefault(emptyList())
             inputDispatcher.sendReleaseEvents(events)
         }
+        selection.reset()
+        copyAt = null
     }
 
     DisposableEffect(lifecycleOwner, audioPlayer) {
@@ -615,68 +555,22 @@ fun StreamScreen(
         }
     }
 
-    fun setStickyModifierState(
-        modFlag: Int,
-        modVk: Int,
-        current: StickyModState,
-        next: StickyModState,
-        setter: (StickyModState) -> Unit
-    ) {
-        if (current == next) return
-        setter(next)
-        if (current != StickyModState.LOCKED && next == StickyModState.LOCKED) {
-            val mods = lockedStickyMask() or modFlag
-            inputDispatcher.sendEvents(
-                listOf(
-                    MoonlightInputEventDto(
-                        kind = "keyboard",
-                        vk = modVk.toShort(),
-                        down = true,
-                        modifiers = mods
-                    )
-                )
-            )
-        } else if (current == StickyModState.LOCKED && next != StickyModState.LOCKED) {
-            val mods = lockedStickyMask() and modFlag.inv()
-            inputDispatcher.sendEvents(
-                listOf(
-                    MoonlightInputEventDto(
-                        kind = "keyboard",
-                        vk = modVk.toShort(),
-                        down = false,
-                        modifiers = mods
-                    )
-                )
-            )
-        }
+    fun setSticky(key: StickyKey, next: StickyState) {
+        val locked = sticky[key] == StickyState.LOCKED
+        if (next == StickyState.OFF) sticky.remove(key) else sticky[key] = next
+        if (locked == (next == StickyState.LOCKED)) return
+        inputDispatcher.sendEvents(listOf(MoonlightInputEventDto(kind = "keyboard", vk = key.vk.toShort(),
+            down = !locked, modifiers = lockedStickyMask())))
     }
 
-    fun handleStickyTap(
-        modFlag: Int,
-        modVk: Int,
-        current: StickyModState,
-        setter: (StickyModState) -> Unit
-    ) {
-        val now = System.currentTimeMillis()
-        val prevTap = stickyLastTapMs[modFlag] ?: 0L
-        stickyLastTapMs[modFlag] = now
-        val next = when (current) {
-            StickyModState.OFF -> StickyModState.ONE_SHOT
-            StickyModState.ONE_SHOT -> if (now - prevTap <= 450L) StickyModState.LOCKED else StickyModState.OFF
-            StickyModState.LOCKED -> StickyModState.OFF
-        }
-        setStickyModifierState(modFlag, modVk, current, next, setter)
-    }
-
-    fun handleStickyLongPress(
-        modFlag: Int,
-        modVk: Int,
-        current: StickyModState,
-        setter: (StickyModState) -> Unit
-    ) {
-        val next = if (current == StickyModState.LOCKED) StickyModState.OFF else StickyModState.LOCKED
-        touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        setStickyModifierState(modFlag, modVk, current, next, setter)
+    fun tapSticky(key: StickyKey) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val quick = now - (stickyLastTapMs.put(key, now) ?: -1_000L) <= 450L
+        setSticky(key, when (sticky[key] ?: StickyState.OFF) {
+            StickyState.OFF -> StickyState.ONE_SHOT
+            StickyState.ONE_SHOT -> if (quick) StickyState.LOCKED else StickyState.OFF
+            StickyState.LOCKED -> StickyState.OFF
+        })
     }
 
     DisposableEffect(touchHandle) {
@@ -706,10 +600,36 @@ fun StreamScreen(
         }
     }
 
-    var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
+    // Keep the video, native touch overlay and external pointer in one coordinate space.
+    // Let the picture extend below the gesture indicator. Keep three-button
+    // navigation, portrait camera and status bar outside the touch coordinates.
+    val nav = WindowInsets.navigationBars
+    val navBottom = nav.getBottom(density)
+    val navSpace = if (navBottom > with(density) { 32.dp.roundToPx() }) navBottom else 0
+    val activity = remember(context) {
+        generateSequence<Context>(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()
+    }
+    // Before Android 11 a hidden status bar still reports its height. In a split window it stays.
+    val statusBar = if (android.os.Build.VERSION.SDK_INT >= 30 || activity?.isInMultiWindowMode == true) WindowInsets.statusBars
+        else WindowInsets(0)
+    val safeInsets = statusBar.only(WindowInsetsSides.Top)
+        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
+        .union(nav.only(WindowInsetsSides.Horizontal))
+        .union(WindowInsets(bottom = navSpace))
+    val landscape = rootSizePx.width > rootSizePx.height
+    val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
+    val housing = with(density) { WindowInsets.displayCutout.exclude(safeInsets).getLeft(density, LayoutDirection.Ltr).toDp().value }
+    val indicator = with(density) { (navBottom - navSpace).toDp().value }
+    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(rootSizePx.width / density.density,
+        rootSizePx.height / density.density, landscape, housing, indicator, options.touchMode != TouchControlMode.DIRECT_TOUCH,
+        folded, typing)
 
-    val fittedSize = DesktopSize.matching(rootSizePx.width / density.density, rootSizePx.height / density.density,
-        options.touchMode == TouchControlMode.TRACKPAD_RELATIVE, maxOf(options.width, options.height))
+    // The size to ask for uses the unfolded bar, so that folding it never changes the resolution of the computer.
+    val fittedSize = dockFor(folded = false).canvas.let {
+        if (rootSizePx == IntSize.Zero) null
+        else DesktopSize.matching(it.width, it.height, landscape, separate, maxOf(options.width, options.height))
+    }
     val autoFit = fitWindow && options.displayMode.isVirtualMode()
     val launchFit by rememberUpdatedState(if (autoFit) fittedSize else null)
     var requestedFit by remember { mutableStateOf<DesktopSize?>(null) }
@@ -865,7 +785,7 @@ fun StreamScreen(
                 trace.failed()
                 streamStatus = StreamStatusResp(
                     stage = "error",
-                    status_text = launchResult?.error ?: words("无法启动视频流，请检查连接配置后重试", "Could not start the picture. Check the connection and try again.")
+                    status_text = launchResult?.error ?: words("画面没有启动，请检查连接后重试", "Could not start the picture. Check the connection and try again.")
                 )
                 break
             }
@@ -900,19 +820,17 @@ fun StreamScreen(
                                 }.getOrNull()
                             }
                             if (copied != null && runCatching {
-                                context.getSystemService(android.content.ClipboardManager::class.java)
-                                    .setPrimaryClip(android.content.ClipData.newPlainText("FastDesk", copied))
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("FastDesk", copied))
+                                sharedClip = clipboard.primaryClipDescription?.timestamp ?: -1L
                             }.isSuccess) toastMsg = words("已复制到这台设备", "Copied to this device")
                         }
                         // Keep the complete sample for readiness and reconnect decisions.
-                        // Publish counts only as a first-frame flag and stats only to visible UI.
-                        val hud = options.showTopHud && !showControlCenter
-                        val route = hud || showQuickMenu || showTerminal || st.frames_received == 0L
+                        // Publish counts only as a first-frame flag and the delay only while it shows.
+                        val route = panel == StreamPanel.CONTROLS || showTerminal || st.frames_received == 0L
                         streamStatus = st.copy(
                             connection_events = emptyList(), clipboardWaiting = false,
                             frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
-                            live_fps = if (hud) st.live_fps else 0f,
-                            bitrate_mbps = if (hud) st.bitrate_mbps else 0f,
+                            live_fps = 0f, bitrate_mbps = 0f,
                             rtt_ms = if (route) st.rtt_ms else 0,
                             status_text = if (st.connected && st.stage !in listOf("error", "stopped")) "" else st.status_text
                         )
@@ -1012,7 +930,6 @@ fun StreamScreen(
     val latestZoom by rememberUpdatedState(zoom)
     val latestPanX by rememberUpdatedState(panX)
     val latestPanY by rememberUpdatedState(panY)
-    val latestShowQuickMenu by rememberUpdatedState(showQuickMenu)
 
     LaunchedEffect(effectiveStreamW, effectiveStreamH, surfaceSize) {
         NativeCore.touchSetViewport(
@@ -1072,13 +989,11 @@ fun StreamScreen(
             releaseKeyboard()
             systemKeyboardActive = false
             kbdFieldValue = TextFieldValue(" ", TextRange(1))
-            showFnRow = false
-            showMacroRow = false
             softwareKeyboard?.hide()
             return@LaunchedEffect
         }
         if (systemKeyboardActive) {
-            showQuickMenu = false
+            panel = null
             runCatching { kbdFocusRequester.requestFocus() }
             softwareKeyboard?.show()
             delay(60)
@@ -1088,31 +1003,27 @@ fun StreamScreen(
             }
         } else {
             kbdFieldValue = TextFieldValue(" ", TextRange(1))
-            showFnRow = false
-            showMacroRow = false
             releaseAllStickyModifiers()
             softwareKeyboard?.hide()
             runCatching { canvasFocusRequester.requestFocus() }
         }
     }
 
-    // Auto-dim the floating ball after 3s idle so the remote canvas stays unobstructed
-    LaunchedEffect(ballInteractionNonce, showQuickMenu, isDraggingBall, systemKeyboardActive) {
-        if (showQuickMenu || isDraggingBall || systemKeyboardActive) {
-            ballDimmed = false
-        } else {
-            ballDimmed = false
-            delay(3_000L)
-            ballDimmed = true
-        }
+    LaunchedEffect(copyAt) {
+        if (copyAt == null) return@LaunchedEffect
+        delay(4_000)
+        copyAt = null
     }
 
-    // Back dismisses native keyboard strip or quick-action bar before leaving stream
-    BackHandler(enabled = !showTerminal && (systemKeyboardActive || showQuickMenu)) {
-        if (systemKeyboardActive) {
-            systemKeyboardActive = false
-        } else if (showQuickMenu) {
-            showQuickMenu = false
+    // An edge swipe is easy to do by accident. It opens the control center, where Disconnect is.
+    BackHandler(enabled = !showTerminal && overview == null) {
+        when {
+            systemKeyboardActive -> systemKeyboardActive = false
+            panel != null -> panel = null
+            else -> {
+                releaseTouches()
+                panel = StreamPanel.CONTROLS
+            }
         }
     }
 
@@ -1177,58 +1088,35 @@ fun StreamScreen(
 
     /** Ctrl+C would stop the running program in a terminal without a selection. Ctrl+Insert only copies. */
     fun copySelection() {
+        if (!inputDispatcher.enabled) return
+        // Paste now means this copy, also when it is a file that never reaches this device.
+        sharedClip = clipboard.primaryClipDescription?.timestamp ?: -1L
         if (peer.isMacOs()) sendKeyTap(0x43, MOD_META) else sendKeyTap(0x2D, MOD_CTRL or MOD_EXTENDED)
     }
 
-    fun sendShortcut(name: String, label: String) {
-        val raw = NativeCore.shortcutEventsJson(name)
-        val sticky = activeStickyMask()
-        val evs = runCatching {
-            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-        }.getOrDefault(emptyList()).map { ev ->
-            if (sticky != 0 && ev.kind == "keyboard") {
-                ev.copy(modifiers = ev.modifiers or sticky)
-            } else {
-                ev
-            }
-        }
-        inputDispatcher.sendEvents(evs)
-        consumeOneShotStickyModifiers()
-        toastMsg = words("已发送 $label", "Sent $label")
-    }
+    fun pressPaste() = sendKeyTap(0x56, if (peer.isMacOs()) MOD_META else MOD_CTRL)
 
-    fun sendKeyChord(
-        vks: List<Pair<Int, Int>>,
-        label: String? = null
-    ) {
-        val events = mutableListOf<MoonlightInputEventDto>()
-        var heldMods = activeStickyMask()
-        for ((vk, modFlag) in vks) {
-            heldMods = heldMods or modFlag
-            events.add(
-                MoonlightInputEventDto(
-                    kind = "keyboard",
-                    vk = vk.toShort(),
-                    down = true,
-                    modifiers = heldMods
-                )
-            )
-        }
-        for ((vk, modFlag) in vks.reversed()) {
-            events.add(
-                MoonlightInputEventDto(
-                    kind = "keyboard",
-                    vk = vk.toShort(),
-                    down = false,
-                    modifiers = heldMods and modFlag.inv()
-                )
-            )
-            heldMods = heldMods and modFlag.inv()
-        }
-        inputDispatcher.sendEvents(events)
-        consumeOneShotStickyModifiers()
-        if (!label.isNullOrBlank()) {
-            toastMsg = words("已发送 $label", "Sent $label")
+    /** Bring over what was copied on this device, then paste it on the computer. Nothing is read
+     * again while both already hold the same content, so Android reports a paste less often. */
+    fun paste() {
+        if (!inputDispatcher.enabled) return
+        val stamp = clipboard.primaryClipDescription?.timestamp ?: return pressPaste()
+        if (stamp == sharedClip) return pressPaste()
+        val text = runCatching { clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (text.isNullOrEmpty() || '\u0000' in text) return pressPaste()
+        val generation = streamGeneration
+        val core = streamStatus?.isCoreEngine() ?: true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val raw = if (core) NativeCore.streamPushClipboardText(generation, tunnel.sidecarBaseUrl(), config.trustToken, text)
+                    else NativeCore.sidecarPushClipboardText(tunnel.sidecarBaseUrl(), config.trustToken, text)
+                runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw) }.getOrNull()
+            }
+            if (generation != streamGeneration) return@launch
+            if (result?.ok == true) {
+                sharedClip = stamp
+                pressPaste()
+            } else toastMsg = result?.error ?: words("没有粘贴，请重试", "Could not paste. Try again.")
         }
     }
 
@@ -1240,7 +1128,7 @@ fun StreamScreen(
                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
             }.getOrNull()
             if (res?.ok == false && !res.error.isNullOrBlank()) {
-                scope.launch { toastMsg = words("文本输入失败: ${res.error}", "Could not send the text: ${res.error}") }
+                scope.launch { toastMsg = words("文字没有送达：${res.error}", "The text did not arrive: ${res.error}") }
             }
         }
     }
@@ -1300,12 +1188,6 @@ fun StreamScreen(
     val liveLinkMode = streamStatus?.linkMode?.takeIf { it.isNotBlank() } ?: peer.link_mode
     val liveRtt = streamStatus?.rtt_ms?.takeIf { it > 0 } ?: tunnel.rtt_ms.takeIf { it > 0 }
     val liveLinkBadge = mobileRouteLabel(liveLinkMode, liveRtt)
-    val linkDotColor = when (liveLinkMode) {
-        "lan", "campus" -> Color(0xFF22C55E)
-        "relay" -> Color(0xFFF59E0B)
-        else -> Color(0xFF3B82F6)
-    }
-
     fun togglePrivacyScreen() {
         val prev = options.privacyScreen
         val next = !prev
@@ -1334,12 +1216,99 @@ fun StreamScreen(
                 }
             }
             if (res?.ok == true) {
-                toastMsg = if (next) words("防窥已开启", "Privacy screen on") else words("防窥已关闭", "Privacy screen off")
+                toastMsg = if (next) words("防窥已开启", "Privacy on") else words("防窥已关闭", "Privacy off")
             } else {
                 options = options.copy(privacyScreen = prev)
-                toastMsg = res?.error ?: words("防窥切换失败", "Could not change the privacy screen")
+                toastMsg = res?.error ?: words("防窥没有切换", "Could not change privacy")
             }
         }
+    }
+
+    fun systemAction(action: String, value: Int = -1, failed: () -> Unit = {}, done: String) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    NativeCore.json.decodeFromString(GenericOkResp.serializer(),
+                        NativeCore.sidecarSystemAction(tunnel.sidecarBaseUrl(), config.trustToken, action, value))
+                }.getOrNull()
+            }
+            if (result?.ok == true) toastMsg = done else {
+                failed()
+                toastMsg = result?.error ?: words("没有成功，请重试", "That did not work. Try again.")
+            }
+        }
+    }
+
+    fun toggleComputerSound() {
+        val muted = !options.hostAudioMuted
+        options = options.copy(hostAudioMuted = muted)
+        systemAction("mute_host", if (muted) 1 else 0, failed = { options = options.copy(hostAudioMuted = !muted) },
+            done = if (muted) words("电脑已静音", "Computer muted") else words("电脑已恢复声音", "Computer sound on"))
+    }
+
+    val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
+
+    fun sendUnlock(password: String, save: Boolean) {
+        if (unlocking) return
+        unlocking = true
+        unlockError = null
+        scope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    fun answer(request: () -> String) = runCatching {
+                        NativeCore.json.decodeFromString(UnlockDesktopResp.serializer(), request())
+                    }.getOrNull()
+                    (if (isCoreEngine) answer { NativeCore.coreUnlockDesktop(password) }?.takeIf { it.ok } else null)
+                        ?: answer { NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password) }
+                }
+                if (res?.ok == true) {
+                    if (save) SecurePasswordStore.savePassword(context, peerKey, password)
+                    showUnlock = false
+                    toastMsg = res.message?.ifBlank { null } ?: words("正在解锁", "Unlocking")
+                } else {
+                    unlockError = res?.error ?: res?.message ?: context.getString(R.string.unlock_failed)
+                    showUnlock = true
+                }
+            } finally {
+                unlocking = false
+            }
+        }
+    }
+
+    fun unlock(askAgain: Boolean) {
+        panel = null
+        val saved = if (askAgain || tunnel.link_mode == "guest") null else SecurePasswordStore.getPassword(context, peerKey)
+        unlockError = null
+        if (saved.isNullOrEmpty()) showUnlock = true else sendUnlock(saved, save = false)
+    }
+
+    /** Keeps the recovery stream alive when a change does not concern the picture. */
+    fun changeOptions(change: (StreamSessionOptions) -> StreamSessionOptions) {
+        if (!usingCompatibleVideo) {
+            options = change(options)
+            return
+        }
+        val shown = options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = compatibleFps)
+        val next = change(shown)
+        if (next.preset == shown.preset && next.fps == shown.fps && next.width == shown.width && next.height == shown.height &&
+            next.chroma444 == shown.chroma444) {
+            options = next.copy(preset = options.preset, width = options.width, height = options.height,
+                fps = options.fps, chroma444 = options.chroma444)
+        } else {
+            retryToken++
+            options = next
+        }
+    }
+
+    fun applyViewport(scale: Float, dx: Float, dy: Float) {
+        momentum.stop()
+        val change = runCatching {
+            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
+                NativeCore.touchApplyPinchPanJson(touchHandle, scale, dx, dy))
+        }.getOrNull() ?: return
+        zoom = change.zoom
+        panX = change.pan_x
+        panY = change.pan_y
     }
 
     fun resetViewportZoom() {
@@ -1352,6 +1321,13 @@ fun StreamScreen(
             panX = ev.pan_x
             panY = ev.pan_y
         }
+    }
+
+    /** Keeps the middle of the picture in place. */
+    fun setZoom(next: Float) {
+        if (next <= 1.01f) return resetViewportZoom()
+        val ratio = next / zoom
+        applyViewport(ratio, panX * (ratio - 1), panY * (ratio - 1))
     }
 
     suspend fun switchDisplay(display: RemoteDisplayInfo): Boolean {
@@ -1373,38 +1349,36 @@ fun StreamScreen(
         }
     }
 
+    fun selectDisplay(display: RemoteDisplayInfo) {
+        overview = null
+        scope.launch {
+            if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+        }
+    }
+
     val latestToggleSystemKeyboard by rememberUpdatedState(newValue = {
-        showQuickMenu = false
+        panel = null
+        copyAt = null
         systemKeyboardActive = !systemKeyboardActive
-        ballInteractionNonce++
     })
 
-    // Keep the video, native touch overlay and external pointer in one coordinate space.
-    // Let the picture extend below the gesture indicator. Keep three-button
-    // navigation, portrait camera and status bar outside the touch coordinates.
-    val nav = WindowInsets.navigationBars
-    val bottom = nav.getBottom(density)
-    val navSpace = if (bottom > with(density) { 32.dp.roundToPx() }) bottom else 0
-    val safeInsets = WindowInsets.statusBars.only(WindowInsetsSides.Top)
-        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
-        .union(nav.only(WindowInsetsSides.Horizontal))
-        .union(WindowInsets(bottom = navSpace))
     val safeIme = WindowInsets.ime.exclude(safeInsets).getBottom(density)
     val keyboardVisible = systemKeyboardActive && !showTerminal
-    // Landscape IMEs can leave less than 100 dp above the keys. Use the
-    // letterbox space beside the video instead of stacking more rows under it.
-    val availableHeight = (rootSizePx.height - safeIme).coerceAtLeast(0)
-    val sideDock = keyboardVisible && safeIme > 0 && rootSizePx.width > 3 * availableHeight
-    val dockWidth = with(density) { (rootSizePx.width * 0.4f).toDp().coerceAtMost(320.dp) }
-    val landscape = rootSizePx.width > rootSizePx.height
-    val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
-    val railWidth = if (landscape && separate) 64.dp else 0.dp
-    val inputWidth = rootSizePx.width - with(density) { railWidth.roundToPx() } -
-        if (sideDock) with(density) { dockWidth.roundToPx() } else 0
-    val inputHeight = availableHeight - if (keyboardVisible && !sideDock) accessoryHeightPx else 0
     val typing = keyboardVisible && safeIme > 0
+    val dock = dockFor(dockFolded, keyboardVisible)
+    // A landscape keyboard can leave a small phone little more than the height of the keys.
+    // They then stand beside the picture instead of under it.
+    val aboveIme = (rootSizePx.height - safeIme).coerceAtLeast(1)
+    val keysBeside = typing && landscape && aboveIme / density.density in 100f..190f
+    val keysWidth = with(density) { if (keysBeside) minOf(rootSizePx.width * 0.5f, 360.dp.toPx()).roundToInt() else rootSizePx.width }
+    val canvas = if (keyboardVisible) {
+        if (keysBeside) android.graphics.Rect(0, 0, rootSizePx.width - keysWidth, aboveIme)
+        else android.graphics.Rect(0, 0, rootSizePx.width, (aboveIme - accessoryHeightPx).coerceAtLeast(1))
+    } else dock.canvas.toPixels(density.density)
+    val inputWidth = canvas.width()
+    val inputHeight = canvas.height()
     val pad = TrackpadLayout(inputWidth / density.density, inputHeight / density.density,
-        effectiveStreamW, effectiveStreamH, zoom, separate, landscape, typing)
+        effectiveStreamW, effectiveStreamH, zoom, separate && !keysBeside, landscape, typing)
 
     var savedView by remember(streamGeneration) { mutableStateOf<TypingViewport?>(null) }
     LaunchedEffect(typing, inputWidth, inputHeight, effectiveStreamW, effectiveStreamH, streamGeneration) {
@@ -1413,12 +1387,12 @@ fun StreamScreen(
         val before = saved ?: TypingViewport(zoom, panX, panY)
         val target = if (typing) {
             savedView = before
-            val oldWidth = rootSizePx.width / density.density - railWidth.value
-            val oldHeight = rootSizePx.height / density.density
-            val oldPad = TrackpadLayout(oldWidth, oldHeight, effectiveStreamW, effectiveStreamH,
+            // The picture had this much room before the keyboard came up.
+            val area = dockFor(dockFolded).canvas
+            val oldPad = TrackpadLayout(area.width, area.height, effectiveStreamW, effectiveStreamH,
                 before.zoom, separate, landscape)
-            val originalFit = minOf((oldWidth - oldPad.right) / effectiveStreamW,
-                (oldHeight - oldPad.bottom) / effectiveStreamH)
+            val originalFit = minOf((area.width - oldPad.right) / effectiveStreamW,
+                (area.height - oldPad.bottom) / effectiveStreamH)
             before.focused(pad.maxVideoWidth, pad.maxVideoHeight, effectiveStreamW, effectiveStreamH,
                 originalFit, inputDispatcher.pointerX, inputDispatcher.pointerY)
                 .let { it.copy(x = it.x * density.density, y = it.y * density.density) }
@@ -1467,28 +1441,12 @@ fun StreamScreen(
     }
     val padInsetPx by rememberUpdatedState(with(density) { pad.bottom.dp.roundToPx() })
     val rightInsetPx by rememberUpdatedState(with(density) { pad.right.dp.roundToPx() })
-    val rail = if (landscape) leftRailInset(with(density) { rootSizePx.height.toDp() }) else 0.dp
-    val controls = StreamControls((inputWidth / density.density) + railWidth.value, inputHeight / density.density, landscape,
-        keyboardVisible, options.touchMode, pad, options.showTopHud, rail.value)
-    // The mouse keys and buttons below the pad end its surface early.
-    val padEndPx by rememberUpdatedState(if (pad.bottom <= 0f) 0 else with(density) {
-        (StreamControls.LIFT + StreamControls.BUTTON + StreamControls.GAP + controls.keyHeight).dp.roundToPx()
-    })
-    val lens = rememberVideoLens(showQuickMenu || options.showTopHud)
-    val viewport = Modifier.fillMaxSize()
-        .then(if (keyboardVisible) {
-            Modifier.imePadding().padding(
-                end = if (sideDock) dockWidth else 0.dp,
-                bottom = if (sideDock) 0.dp else with(density) { accessoryHeightPx.toDp() }
-            )
-        } else Modifier)
-        .clipToBounds()
+    // The mouse keys below the pad end its surface early.
+    val padEndPx by rememberUpdatedState(with(density) { if (pad.bottom > 0f) pad.keys.dp.roundToPx() else 0 })
+    val mouseKeys = if (landscape) dock.leftKey?.toPixels(density.density) to null
+        else pad.mouseKeys(inputWidth / density.density, inputHeight / density.density)
+            .let { it?.first?.toPixels(density.density) to it?.second?.toPixels(density.density) }
 
-    val inputViewport = viewport.absolutePadding(left = railWidth)
-    val activity = remember(context) {
-        generateSequence<Context>(context) { (it as? ContextWrapper)?.baseContext }
-            .filterIsInstance<Activity>().firstOrNull()
-    }
     var pendingOrientation by remember { mutableStateOf<Int?>(null) }
     val originalOrientation = remember(activity) { activity?.requestedOrientation }
     DisposableEffect(activity) {
@@ -1499,10 +1457,18 @@ fun StreamScreen(
             }
         }
     }
+    // The picture gets the room of the status bar. A swipe from the top shows it for a moment.
+    DisposableEffect(activity) {
+        val bars = activity?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
+        val status = androidx.core.view.WindowInsetsCompat.Type.statusBars()
+        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(status)
+        onDispose { bars?.show(status) }
+    }
     val rotate: () -> Unit = {
         releaseTouches()
         systemKeyboardActive = false
-        showQuickMenu = false
+        panel = null
         val target = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         if (activity == null || activity.isInMultiWindowMode) {
@@ -1516,34 +1482,33 @@ fun StreamScreen(
     }
     LaunchedEffect(landscape) { releaseTouches() }
 
-    if (confirmDisconnect) {
+    val controlsReady = pictureReady && streamGeneration != 0L
+    LaunchedEffect(controlsReady) {
+        if (!controlsReady) {
+            copyAt = null
+            if (panel != StreamPanel.CONTROLS) panel = null
+        }
+    }
+
+    pendingPower?.let { action ->
         AlertDialog(
-            onDismissRequest = { confirmDisconnect = false },
-            title = { Text(stringResource(R.string.mobile_shortcuts_disconnect_title, peer.hostname)) },
+            onDismissRequest = { pendingPower = null }, shape = Corner.large,
+            title = { Text(action.question) },
+            text = { Text(action.message) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmDisconnect = false
-                    onDisconnect()
-                }) {
-                    Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error)
-                }
+                    pendingPower = null
+                    systemAction(action.wire, done = if (action == PowerAction.SLEEP) words("电脑即将睡眠", "The computer is going to sleep")
+                        else words("电脑正在重启", "The computer is restarting"))
+                }) { Text(action.button, color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDisconnect = false }) {
-                    Text(stringResource(R.string.mobile_action_cancel))
-                }
+                TextButton(onClick = { pendingPower = null }) { Text(stringResource(R.string.mobile_action_cancel)) }
             }
         )
     }
 
-    if (showGestureHelp) {
-        AlertDialog(
-            onDismissRequest = { showGestureHelp = false },
-            title = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
-            text = { Text(stringResource(R.string.mobile_pad_help), Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { showGestureHelp = false }) { Text(words("知道了", "OK")) } }
-        )
-    }
+    if (showGestureHelp) GestureGuide { showGestureHelp = false }
 
     Box(
         modifier = Modifier
@@ -1576,7 +1541,7 @@ fun StreamScreen(
                 }
 
                 val isDown = action == AndroidKeyEvent.ACTION_DOWN
-                val swapMetaToCtrl = !peer.isMacOs() && options.swapMetaCtrlOnWindows
+                val swapMetaToCtrl = !peer.isMacOs() && swapMeta
                 val isVirtualImeKey = native.deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD ||
                     (InputDevice.getDevice(native.deviceId)?.isVirtual == true)
 
@@ -1618,13 +1583,13 @@ fun StreamScreen(
 
                 val mapped = mapAndroidKeyCodeToVk(
                     keyCode = keyCode,
-                    capsLockAsEsc = options.capsLockAsEsc,
+                    capsLockAsEsc = capsAsEsc,
                     swapMetaToCtrl = swapMetaToCtrl
                 ) ?: return@onPreviewKeyEvent false
 
                 val (vk, extBit) = mapped
                 val isModKey = isModifierVk(vk)
-                val isSpecialPcKey = isSpecialPcKeyCode(keyCode, options.capsLockAsEsc)
+                val isSpecialPcKey = isSpecialPcKeyCode(keyCode, capsAsEsc)
                 val nonShiftSticky = activeStickyMask() and MOD_SHIFT.inv()
                 val hasChordModifier = native.isCtrlPressed ||
                     native.isAltPressed ||
@@ -1809,7 +1774,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = inputViewport.videoSource(lens).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
+            modifier = placed(canvas).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
                 .graphicsLayer {
                     val fit = minOf(size.width / effectiveStreamW, size.height / effectiveStreamH)
                     scaleX = zoom * effectiveStreamW * fit / size.width.coerceAtLeast(1f)
@@ -1825,7 +1790,7 @@ fun StreamScreen(
                 TouchSurface(ctx, android.view.View(ctx).apply {
                     touchOverlayView = this
                     var heldMouseButtons = 0
-                    var swallowingQuickMenuDismiss = false
+                    var swallowingPanelDismiss = false
 
                     var gestureStartMs = 0L
                     var maxPointersInGesture = 0
@@ -1870,7 +1835,7 @@ fun StreamScreen(
                             }
                         }
                         heldMouseButtons = 0
-                        swallowingQuickMenuDismiss = false
+                        swallowingPanelDismiss = false
                         gestureStartMs = 0L
                         maxPointersInGesture = 0
                         threeFingerCandidate = false
@@ -1906,9 +1871,8 @@ fun StreamScreen(
                     setOnGenericMotionListener { v, event ->
                         if (!inputDispatcher.enabled) {
                             resetLocalTouchState(sendMouseReleases = false)
-                            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && latestShowQuickMenu) {
-                                showQuickMenu = false
-                                ballInteractionNonce++
+                            if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && panel != null) {
+                                panel = null
                                 return@setOnGenericMotionListener true
                             }
                             return@setOnGenericMotionListener false
@@ -1947,9 +1911,8 @@ fun StreamScreen(
                                 true
                             }
                             MotionEvent.ACTION_BUTTON_PRESS -> {
-                                if (latestShowQuickMenu) {
-                                    showQuickMenu = false
-                                    ballInteractionNonce++
+                                if (panel != null) {
+                                    panel = null
                                     return@setOnGenericMotionListener true
                                 }
                                 val actBtn = event.actionButton
@@ -2000,26 +1963,25 @@ fun StreamScreen(
                     setOnTouchListener { v, event ->
                         if (!inputDispatcher.enabled) {
                             resetLocalTouchState(sendMouseReleases = false)
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN && latestShowQuickMenu) {
-                                showQuickMenu = false
-                                ballInteractionNonce++
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN && panel != null) {
+                                panel = null
                             }
                             return@setOnTouchListener false
                         }
                         val touchAction = event.actionMasked
                         if (touchAction == MotionEvent.ACTION_DOWN) momentum.beginTouch()
                         if (touchAction == MotionEvent.ACTION_DOWN) {
-                            if (latestShowQuickMenu) {
-                                swallowingQuickMenuDismiss = true
-                                showQuickMenu = false
-                                ballInteractionNonce++
+                            copyAt = null
+                            if (panel != null) {
+                                swallowingPanelDismiss = true
+                                panel = null
                                 return@setOnTouchListener true
                             }
-                            swallowingQuickMenuDismiss = false
+                            swallowingPanelDismiss = false
                         }
-                        if (swallowingQuickMenuDismiss) {
+                        if (swallowingPanelDismiss) {
                             if (touchAction == MotionEvent.ACTION_UP || touchAction == MotionEvent.ACTION_CANCEL) {
-                                swallowingQuickMenuDismiss = false
+                                swallowingPanelDismiss = false
                             }
                             return@setOnTouchListener true
                         }
@@ -2192,6 +2154,8 @@ fun StreamScreen(
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
                         momentum.observe(event, decoded, BUTTON_LEFT in keysDown)
+                        lastFinger[0] = event.getX(0)
+                        lastFinger[1] = event.getY(0)
                         applyTouch(decoded)
                         true
                     }
@@ -2199,46 +2163,18 @@ fun StreamScreen(
             },
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
-                surface.place(with(density) { railWidth.roundToPx() }, listOf(controls.leftKey, controls.rightKey).map { area ->
-                    if (!ready) android.graphics.Rect() else with(density) {
-                        android.graphics.Rect(area.left.dp.roundToPx(), area.top.dp.roundToPx(),
-                            area.right.dp.roundToPx(), area.bottom.dp.roundToPx())
-                    }
-                })
+                surface.place(canvas, listOf(mouseKeys.first, mouseKeys.second)
+                    .map { it?.takeIf { controlsReady } ?: android.graphics.Rect() })
             },
-            modifier = viewport
+            modifier = Modifier.fillMaxSize()
         )
 
-        if (pictureReady && streamGeneration != 0L && (streamStatus?.frames_received ?: 0L) > 0L) {
-            StreamTouchControls(
-                viewport = viewport, pad = pad, controls = controls, rail = rail, keysDown = keysDown,
-                wide = landscape, topBar = options.showTopHud, zoomed = zoom > 1.02f,
-                rotate = rotate, keyboard = { latestToggleSystemKeyboard() },
-                strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) },
-                fit = {
-                    momentum.stop()
-                    if (zoom > 1.02f) {
-                        resetViewportZoom()
-                    } else {
-                        val x = pad.maxVideoWidth / effectiveStreamW
-                        val y = pad.maxVideoHeight / effectiveStreamH
-                        val fill = maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE)
-                        val raw = NativeCore.touchApplyPinchPanJson(touchHandle, fill / zoom, -panX, -panY)
-                        val change = runCatching {
-                            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), raw)
-                        }.getOrNull()
-                        if (change != null) {
-                            zoom = change.zoom
-                            panX = change.pan_x
-                            panY = change.pan_y
-                        }
-                    }
-                }
-            )
+        if (controlsReady) {
+            TrackpadControls(pad, landscape, keysDown,
+                strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) }, modifier = placed(canvas))
+            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, placed(it).glass(Corner.medium)) }
         }
-        if (switchingDisplay && !showControlCenter) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center).size(32.dp))
-        }
+
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
         LaunchedEffect(pictureReady, trace) {
             if (pictureReady && trace.backdrop != null) {
@@ -2246,672 +2182,100 @@ fun StreamScreen(
                 trace.backdrop = null
             }
         }
-        androidx.compose.animation.AnimatedVisibility(
+        AnimatedVisibility(
             visible = !failed && !reconnecting && !pictureReady,
             enter = androidx.compose.animation.EnterTransition.None,
             exit = if (pictureReady) fadeOut(tween(240)) else androidx.compose.animation.ExitTransition.None
         ) {
             ConnectionTimeline(trace, if (liveLinkMode == "guest") "" else liveLinkBadge)
         }
-        if (failed || reconnecting) {
-            Surface(
-                color = Color.Transparent,
-                contentColor = Color.White,
-                modifier = Modifier
-                    // Leave the last picture readable while the connection returns.
-                    .align(if (reconnecting) Alignment.TopCenter else Alignment.Center)
-                    .padding(horizontal = 32.dp, vertical = 12.dp)
-                    .glass(overVideo = true)
-            ) {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (reconnecting) {
-                        Text(
-                            if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting")
-                            else words("没有网络，恢复后自动重连", "No network. Reconnects when it returns"),
-                            color = Color.White
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Button(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
-                                Text(words("立即重试", "Try now"))
-                            }
-                            OutlinedButton(onClick = { reconnectCancelled = true }) {
-                                Text(words("取消重连", "Stop reconnecting"), color = Color.White)
-                            }
-                        }
-                    } else if (failed) {
-                        val takenOver = streamStatus?.takenOverBy?.let { name ->
-                            if (name.isEmpty()) words("已被另一台设备接手", "Taken over by another device")
-                            else words("已被 $name 接手", "Taken over by $name")
-                        }
-                        Icon(
-                            Icons.Outlined.WarningAmber,
-                            contentDescription = null,
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Text(
-                            takenOver ?: streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Row {
-                            Button(onClick = { reconnectCancelled = false; retryToken++ }) {
-                                Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
-                            }
-                            TextButton(onClick = onDisconnect) { Text(words("返回", "Back"), color = Color.White) }
-                        }
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
-                            TextButton(onClick = { showTerminal = true }) { Text(words("终端", "Terminal"), color = Color.White) }
-                            TextButton(onClick = { showFiles = true }) { Text(words("文件", "Files"), color = Color.White) }
-                            TextButton(onClick = { showClipboard = true }) { Text(words("剪贴板", "Clipboard"), color = Color.White) }
-                        }
+        if (reconnecting) ReconnectingBar(cancel = { reconnectCancelled = true })
+        else if (failed) StreamEnded(streamStatus, retry = { reconnectCancelled = false; retryToken++ },
+            terminal = { showTerminal = true }, back = onDisconnect)
 
-                    }
-                }
-            }
+        StreamMessages(toastMsg, clear = { toastMsg = null }, switching = switchingDisplay,
+            unlock = if (controlsReady && peer.isWindows() && streamStatus?.desktopState == "lock_screen") ({ unlock(askAgain = false) }) else null,
+            modifier = Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }))
+        copyAt?.takeIf { controlsReady && panel == null }?.let { finger ->
+            CopyButton(finger, canvas, Modifier.align(AbsoluteAlignment.TopLeft)) { copyAt = null; copySelection() }
         }
 
-        if (options.showTopHud) {
-            val st = streamStatus
-            val codec = st?.codec?.takeIf { it.isNotBlank() }
-                ?: if (options.videoCodec() == "h264") "H.264" else "HEVC"
-            val telemetry = if (st != null && st.live_fps > 0.5f) {
-                String.format(
-                    "%d×%d · %.0f fps · %.1f Mbps · %s",
-                    effectiveStreamW, effectiveStreamH, st.live_fps, st.bitrate_mbps, codec
-                )
-            } else {
-                "${effectiveStreamW}×${effectiveStreamH} · ${st?.target_fps ?: options.fps} Hz · $codec"
-            }
-            StreamTopBar(
-                lens = lens,
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding()
-                    .padding(top = 8.dp, start = 10.dp, end = 10.dp),
-                hostname = peer.hostname,
-                route = liveLinkBadge,
-                telemetry = telemetry,
-                locked = st?.desktopState == "lock_screen",
-                zoomed = zoom > 1.02f,
-                onUnlock = { showQuickUnlock = true },
-                onReset = { resetViewportZoom() },
-                onTerminal = { showTerminal = true },
-                onFiles = { showFiles = true },
-                onClipboard = { showClipboard = true },
-                onControls = { showControlCenter = true },
-                onDisconnect = { confirmDisconnect = true },
-                onHide = { options = options.copy(showTopHud = false) }
-            )
-        } else if (zoom > 1.02f || streamStatus?.desktopState == "lock_screen") {
-            Row(
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (streamStatus?.desktopState == "lock_screen") {
-                    FilledIconButton(
-                        onClick = { showQuickUnlock = true },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Outlined.LockOpen, stringResource(R.string.mobile_device_unlock))
-                    }
-                }
-                if (zoom > 1.02f) {
-                    Button(
-                        onClick = { resetViewportZoom() },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = StreamChrome, contentColor = Color.White)
-                    ) {
-                        Icon(Icons.Outlined.ZoomOutMap, stringResource(R.string.mobile_reset_zoom), Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(String.format("%.1f×", zoom))
-                    }
-                }
-            }
-        }
-
-        if (toastMsg != null) {
-            Surface(
-                color = Color(0xD9111318),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = if (options.showTopHud) 68.dp else 14.dp)
-            ) {
-                Text(
-                    toastMsg ?: "",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            }
-            LaunchedEffect(toastMsg) {
-                delay(1800)
-                toastMsg = null
-            }
-        }
-
-        // Single slim PC-key accessory strip docked directly on top of the native Android IME
         AnimatedVisibility(
             visible = keyboardVisible,
             enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 2 },
             exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
-            modifier = Modifier
-                .align(if (sideDock) Alignment.BottomEnd else Alignment.BottomCenter)
-                .then(if (sideDock) Modifier.width(dockWidth) else Modifier.fillMaxWidth())
-                .navigationBarsPadding()
-                .imePadding()
+            modifier = Modifier.align(AbsoluteAlignment.BottomRight).width(with(density) { keysWidth.toDp() }).navigationBarsPadding().imePadding()
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().onSizeChanged { accessoryHeightPx = it.height },
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val composingText = kbdFieldValue.text.removePrefix(" ")
-                if (composingText.isNotEmpty() && kbdFieldValue.composition != null &&
-                    !(sideDock && (showFnRow || showMacroRow))) {
-                    Surface(
-                        color = Color(0xDC161922),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(0.75.dp, Color(0xFF3B82F6).copy(alpha = 0.65f)),
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    ) {
-                        Text(
-                            text = composingText,
-                            maxLines = 1,
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                // Expandable F1–F12 row (keeps Ctrl/Alt/Win/Shift simultaneously accessible below)
-                AnimatedVisibility(visible = showFnRow) {
-                    Surface(
-                        color = Color(0xE614171F),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                for (fn in 1..12) {
-                                    AccessoryKeyButton(label = "F$fn") {
-                                        sendKeyTap(0x70 + (fn - 1))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Optional clean user-macro sub-row (only visible when toggled)
-                AnimatedVisibility(visible = showMacroRow) {
-                    Surface(
-                        color = Color(0xE614171F),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.10f), thickness = 0.5.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                customMacros.forEach { macro ->
-                                    Surface(
-                                        color = Color(0xFF2563EB).copy(alpha = 0.28f),
-                                        shape = RoundedCornerShape(7.dp),
-                                        border = BorderStroke(0.5.dp, Color(0xFF60A5FA).copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .height(30.dp)
-                                            .clickable {
-                                                if (macro.command.isNotEmpty()) {
-                                                    sendUnicodeTextViaSidecar(macro.command)
-                                                    toastMsg = words("已输入 ${macro.label}", "Typed ${macro.label}")
-                                                }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 9.dp, end = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = macro.label,
-                                                color = Color.White,
-                                                fontSize = 11.5.sp,
-                                                maxLines = 1
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = words("删除宏", "Delete macro"),
-                                                tint = Color.White.copy(alpha = 0.65f),
-                                                modifier = Modifier
-                                                    .size(13.dp)
-                                                    .clickable {
-                                                        persistCustomMacros(customMacros.filterNot { it.id == macro.id })
-                                                    }
-                                            )
-                                        }
-                                    }
-                                }
-                                AccessoryKeyButton(label = words("+ 添加宏", "+ Add macro")) {
-                                    showAddMacroDialog = true
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Single slim docked PC-key accessory strip
-                Surface(
-                    color = Color(0xEC12151C),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f), thickness = 0.5.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .padding(start = 6.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AccessoryKeyButton("Esc") { sendKeyTap(0x1B) }
-                                AccessoryKeyButton("Tab") { sendKeyTap(0x09) }
-                                AccessoryKeyButton(words("复制", "Copy")) { copySelection() }
-                                StickyModifierKeyButton(
-                                    label = "Ctrl",
-                                    state = stickyCtrl,
-                                    onTap = {
-                                        handleStickyTap(MOD_CTRL, VK_LCONTROL, stickyCtrl) { stickyCtrl = it }
-                                    },
-                                    onLongPress = {
-                                        handleStickyLongPress(MOD_CTRL, VK_LCONTROL, stickyCtrl) { stickyCtrl = it }
-                                    }
-                                )
-                                StickyModifierKeyButton(
-                                    label = "Alt",
-                                    state = stickyAlt,
-                                    onTap = {
-                                        handleStickyTap(MOD_ALT, VK_LMENU, stickyAlt) { stickyAlt = it }
-                                    },
-                                    onLongPress = {
-                                        handleStickyLongPress(MOD_ALT, VK_LMENU, stickyAlt) { stickyAlt = it }
-                                    }
-                                )
-                                StickyModifierKeyButton(
-                                    label = if (peer.isMacOs()) "⌘" else "Win",
-                                    state = stickyMeta,
-                                    onTap = {
-                                        handleStickyTap(MOD_META, VK_LWIN, stickyMeta) { stickyMeta = it }
-                                    },
-                                    onLongPress = {
-                                        handleStickyLongPress(MOD_META, VK_LWIN, stickyMeta) { stickyMeta = it }
-                                    }
-                                )
-                                StickyModifierKeyButton(
-                                    label = "Shift",
-                                    state = stickyShift,
-                                    onTap = {
-                                        handleStickyTap(MOD_SHIFT, VK_LSHIFT, stickyShift) { stickyShift = it }
-                                    },
-                                    onLongPress = {
-                                        handleStickyLongPress(MOD_SHIFT, VK_LSHIFT, stickyShift) { stickyShift = it }
-                                    }
-                                )
-                                AccessoryKeyButton("←") { sendKeyTap(0x25, MOD_EXTENDED) }
-                                AccessoryKeyButton("↑") { sendKeyTap(0x26, MOD_EXTENDED) }
-                                AccessoryKeyButton("↓") { sendKeyTap(0x28, MOD_EXTENDED) }
-                                AccessoryKeyButton("→") { sendKeyTap(0x27, MOD_EXTENDED) }
-                                AccessoryKeyButton("Del") { sendKeyTap(0x2E, MOD_EXTENDED) }
-                                AccessoryKeyButton("Fn", active = showFnRow) {
-                                    showFnRow = !showFnRow
-                                    if (showFnRow) showMacroRow = false
-                                }
-                                AccessoryKeyButton(words("宏", "Macros"), active = showMacroRow) {
-                                    showMacroRow = !showMacroRow
-                                    if (showMacroRow) showFnRow = false
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 4.dp)
-                                    .width(0.75.dp)
-                                    .height(22.dp)
-                                    .background(Color.White.copy(alpha = 0.16f))
-                            )
-
-                            IconButton(
-                                onClick = { systemKeyboardActive = false },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardHide,
-                                    contentDescription = stringResource(R.string.mobile_shortcuts_hide_keyboard),
-                                    tint = Color.White.copy(alpha = 0.90f),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            KeyboardBar(
+                mac = peer.isMacOs(), sticky = sticky,
+                composing = kbdFieldValue.takeIf { it.composition != null }?.text?.removePrefix(" ")?.ifEmpty { null },
+                press = { vk, modifiers -> sendKeyTap(vk, modifiers) }, copy = { copySelection() }, paste = { paste() },
+                hide = { systemKeyboardActive = false }, tapSticky = { tapSticky(it) },
+                holdSticky = { setSticky(it, if (sticky[it] == StickyState.LOCKED) StickyState.OFF else StickyState.LOCKED) },
+                modifier = Modifier.onSizeChanged { accessoryHeightPx = it.height }
+            )
         }
 
-        // Draggable edge shortcuts
-        if (!systemKeyboardActive && !showTerminal && rootSizePx.width > 0 && rootSizePx.height > 0) {
-            // Insets have already been consumed by the stream root.
-            val ballSizeDp = StreamControls.BUTTON.dp
-            val ballSizePx = with(density) { ballSizeDp.toPx() }
-            // Centers in dp to the top left corner in pixels.
-            fun corner(center: Offset) = (center - Offset(StreamControls.BUTTON / 2, StreamControls.BUTTON / 2)) * density.density
-            val travel = controls.travel
-            val wanted = if (movedShortcut) Offset(travel.left + travel.width * ballXFraction, travel.top + travel.height * ballYFraction)
-                else controls.slot ?: Offset(travel.right, if (landscape) travel.bottom else travel.top + travel.height * 0.56f)
-            val home = corner(controls.rest(wanted))
-            val snappedX = home.x
-            val snappedY = home.y
-            // It springs to its edge after a drag. A new layout places it at once.
-            val settled = remember(rootSizePx) { Animatable(home, Offset.VectorConverter) }
-            val latestSettled by rememberUpdatedState(settled)
-
-            if (pictureReady && overview == null) {
-                val display = corner(controls.display)
-                Box(Modifier.absoluteOffset { IntOffset(display.x.roundToInt(), display.y.roundToInt()) }) {
-                    DisplayShortcut(stringResource(R.string.mobile_screen), isCoreEngine, switchingDisplay,
-                        canPreview = liveLinkMode != "guest",
-                        onOverview = { releaseTouches(); overview = it },
-                        onSelect = { display ->
-                            scope.launch {
-                                if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+        if (!showTerminal && rootSizePx != IntSize.Zero) {
+            StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
+                releaseTouches()
+                panel = next
+            }, close = { panel = null }, rotate = rotate, keyboard = { latestToggleSystemKeyboard() }, fold = {
+                panel = null
+                releaseTouches()
+                dockFolded = !dockFolded
+                prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
+            }) { kind ->
+                when (kind) {
+                    StreamPanel.DISPLAY -> DisplayPanel(
+                        peer = peer, core = isCoreEngine, guest = liveLinkMode == "guest",
+                        activeDisplay = streamStatus?.activeDisplayId, zoom = zoom, switching = switchingDisplay,
+                        baseUrl = tunnel.sidecarBaseUrl(), trustToken = config.trustToken,
+                        options = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = compatibleFps) else options,
+                        onOptions = { changeOptions(it) },
+                        fitWindow = fitWindow, onFitWindow = {
+                            fitWindow = it
+                            prefs.edit().putBoolean("remote.fitWindow", it).apply()
+                        }, fittedSize = fittedSize,
+                        setZoom = { setZoom(it) },
+                        fill = {
+                            val x = pad.maxVideoWidth / effectiveStreamW
+                            val y = pad.maxVideoHeight / effectiveStreamH
+                            applyViewport(maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE) / zoom, -panX, -panY)
+                        },
+                        showAll = { releaseTouches(); panel = null; overview = it },
+                        select = { selectDisplay(it) }, notice = { toastMsg = it })
+                    StreamPanel.CONTROLS -> ControlPanel(
+                        peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge, options = options,
+                        locked = streamStatus?.desktopState == "lock_screen",
+                        togglePrivacy = { togglePrivacyScreen() },
+                        togglePhoneSound = { options = options.copy(localAudioMuted = !options.localAudioMuted) },
+                        toggleComputerSound = { toggleComputerSound() },
+                        lock = { systemAction("lock", done = words("已锁屏", "Locked")) },
+                        unlock = { unlock(it) },
+                        tasks = {
+                            systemAction("taskmgr", done = if (peer.isMacOs()) words("已在电脑上打开活动监视器", "Activity Monitor opened")
+                                else words("已在电脑上打开任务管理器", "Task Manager opened"))
+                        },
+                        open = { tool ->
+                            panel = null
+                            when (tool) {
+                                StreamTool.TERMINAL -> showTerminal = true
+                                StreamTool.FILES -> showFiles = true
+                                StreamTool.CLIPBOARD -> showClipboard = true
+                                StreamTool.GESTURES -> showGestureHelp = true
                             }
                         },
-                        onSettings = { openDisplays = true; showControlCenter = true })
+                        power = { panel = null; pendingPower = it },
+                        disconnect = onDisconnect)
+                    StreamPanel.INPUT -> InputPanel(landscape, options.touchMode, choose = {
+                        releaseTouches()
+                        options = options.copy(touchMode = it)
+                    }, onScrollSpeed = {
+                        momentum.speed = it
+                        NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
+                    }, showGestures = { panel = null; showGestureHelp = true })
                 }
-            }
-            val latestMin by rememberUpdatedState(corner(travel.topLeft))
-            val latestMax by rememberUpdatedState(corner(travel.bottomRight))
-
-            val animateMotion = android.animation.ValueAnimator.areAnimatorsEnabled()
-            LaunchedEffect(settled, home, isDraggingBall) {
-                if (isDraggingBall) return@LaunchedEffect
-                if (animateMotion) settled.animateTo(home, spring(0.78f, 380f)) else settled.snapTo(home)
-            }
-            val ballAlpha by animateFloatAsState(
-                targetValue = if (ballDimmed && !showQuickMenu && !isDraggingBall) 0.76f else 0.96f,
-                animationSpec = if (animateMotion) tween(durationMillis = 320) else snap(),
-                label = "floatingBallAlpha"
-            )
-
-            val shortcutLabel = stringResource(
-                if (showQuickMenu) R.string.mobile_shortcuts_close else R.string.mobile_shortcuts_open
-            )
-            // Full-screen gesture-swallowing scrim: tap, press+drag, or long-press outside
-            // collapses the quick-action bar with zero input leaking to the remote canvas.
-            if (showQuickMenu) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    ev.changes.forEach { it.consume() }
-                                    if (ev.changes.none { it.pressed }) break
-                                }
-                                showQuickMenu = false
-                                ballInteractionNonce++
-                            }
-                        }
-                )
-
-                val isPointerMode = options.touchMode != TouchControlMode.DIRECT_TOUCH
-                val keyboardLabel = stringResource(R.string.mobile_shortcuts_keyboard)
-                val copyLabel = words("复制", "Copy")
-                val modeLabel = stringResource(when (options.touchMode) {
-                    TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch
-                    TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom
-                    TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full
-                })
-                val moreLabel = stringResource(R.string.mobile_shortcuts_more)
-                StreamQuickBar(
-                    lens = lens,
-                    labelWidths = quickBarLabelWidths(keyboardLabel, copyLabel, modeLabel, moreLabel),
-                    ballTop = snappedY.roundToInt(),
-                    ballSize = ballSizePx.roundToInt(),
-                    ballLeft = snappedX.roundToInt(),
-                    route = liveLinkBadge
-                ) {
-                    QuickBarActionItem(
-                        icon = Icons.Outlined.Keyboard,
-                        label = keyboardLabel,
-                        onClick = { latestToggleSystemKeyboard() }
-                    )
-                    QuickBarActionItem(
-                        icon = Icons.Outlined.ContentCopy,
-                        label = copyLabel,
-                        onClick = {
-                            showQuickMenu = false
-                            copySelection()
-                        }
-                    )
-                    var modeOpen by remember { mutableStateOf(false) }
-                    Box {
-                        QuickBarActionItem(
-                            icon = if (isPointerMode) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
-                            label = modeLabel,
-                            active = isPointerMode,
-                            spokenState = modeLabel,
-                            onClick = { modeOpen = true }
-                        )
-                        DropdownMenu(expanded = modeOpen, onDismissRequest = { modeOpen = false }) {
-                            for (mode in TouchControlMode.values()) {
-                                val label = stringResource(when (mode) {
-                                    TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch_mode
-                                    TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom_title
-                                    TouchControlMode.FULL_TRACKPAD -> R.string.mobile_pad_full_title
-                                })
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    leadingIcon = { RadioButton(selected = options.touchMode == mode, onClick = null) },
-                                    onClick = {
-                                        modeOpen = false
-                                        showQuickMenu = false
-                                        releaseTouches()
-                                        options = options.copy(touchMode = mode)
-                                        toastMsg = label
-                                        ballInteractionNonce++
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    var moreOpen by remember { mutableStateOf(false) }
-                    Box {
-                        QuickBarActionItem(
-                            icon = Icons.Outlined.MoreHoriz,
-                            label = moreLabel,
-                            onClick = { moreOpen = true }
-                        )
-                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            fun dismiss() {
-                                moreOpen = false
-                                showQuickMenu = false
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_terminal)) },
-                                onClick = {
-                                    dismiss()
-                                    showTerminal = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_files)) },
-                                onClick = {
-                                    dismiss()
-                                    showFiles = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_action_clipboard)) },
-                                onClick = {
-                                    dismiss()
-                                    showClipboard = true
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(
-                                        if (options.privacyScreen) R.string.mobile_shortcuts_privacy_disable
-                                        else R.string.mobile_shortcuts_privacy_enable
-                                    ))
-                                },
-                                onClick = { dismiss(); togglePrivacyScreen() }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(if (options.showTopHud) R.string.mobile_shortcuts_hud_hide else R.string.mobile_shortcuts_hud_show))
-                                },
-                                onClick = { dismiss(); options = options.copy(showTopHud = !options.showTopHud) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_control_center)) },
-                                onClick = {
-                                    dismiss()
-                                    showControlCenter = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_gesture_guide)) },
-                                onClick = {
-                                    dismiss()
-                                    showGestureHelp = true
-                                }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_shortcuts_disconnect), color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = { dismiss(); confirmDisconnect = true }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Floating shortcuts with a live link status dot.
-            Box(
-                modifier = Modifier
-                    // Read pointer coordinates in the placement phase. No spring,
-                    // tween or screen recomposition between the hand and the button.
-                    .absoluteOffset {
-                        val p = if (isDraggingBall) Offset(dragBallX, dragBallY) else settled.value
-                        IntOffset(p.x.roundToInt(), p.y.roundToInt())
-                    }
-                    .size(ballSizeDp)
-                    .alpha(ballAlpha)
-                    .pointerInput(Unit) {
-                        val speed = VelocityTracker()
-                        fun drop() {
-                            // A flick goes to the edge it was thrown at.
-                            val v = speed.calculateVelocity()
-                            val span = latestMax - latestMin
-                            movedShortcut = true
-                            ballXFraction = ((dragBallX + v.x * 0.12f - latestMin.x) / span.x.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            ballYFraction = ((dragBallY + v.y * 0.12f - latestMin.y) / span.y.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            lastDragEndMs = System.currentTimeMillis()
-                            ballInteractionNonce++
-                            scope.launch {
-                                latestSettled.snapTo(Offset(dragBallX, dragBallY))
-                                isDraggingBall = false
-                            }
-                        }
-                        detectDragGestures(
-                            onDragStart = {
-                                showQuickMenu = false
-                                // Catch it where it is while it still moves to its edge.
-                                dragBallX = latestSettled.value.x
-                                dragBallY = latestSettled.value.y
-                                isDraggingBall = true
-                                speed.resetTracking()
-                                ballInteractionNonce++
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                dragBallX = (dragBallX + dragAmount.x).coerceIn(latestMin.x, latestMax.x)
-                                dragBallY = (dragBallY + dragAmount.y).coerceIn(latestMin.y, latestMax.y)
-                                speed.addPosition(change.uptimeMillis, Offset(dragBallX, dragBallY))
-                            },
-                            onDragEnd = { drop() },
-                            onDragCancel = { drop() }
-                        )
-                    }
-            ) {
-                Surface(
-                    color = Color.Transparent,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .glass(CircleShape, overVideo = true)
-                        .semantics {
-                            contentDescription = shortcutLabel
-                            stateDescription = liveLinkBadge
-                        }
-                        .clickable(role = Role.Button) {
-                            if (!isDraggingBall && System.currentTimeMillis() - lastDragEndMs > 180L) {
-                                showQuickMenu = !showQuickMenu
-                                ballInteractionNonce++
-                            }
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (showQuickMenu) Icons.Outlined.Close else Icons.Outlined.Tune,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                }
-                // Live connection status dot (Green LAN / Blue P2P / Amber Relay)
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(3.dp)
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF12151C))
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(linkDotColor)
-                )
             }
         }
 
@@ -2921,10 +2285,7 @@ fun StreamScreen(
         overview?.let { snapshot ->
             BackHandler { overview = null }
             DisplayOverview(snapshot, streamGeneration, primaryTexture, dismiss = { overview = null }) { display ->
-                overview = null
-                if (display.id != snapshot.active_display_id) scope.launch {
-                    if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
-                }
+                if (display.id == snapshot.active_display_id) overview = null else selectDisplay(display)
             }
         }
 
@@ -2938,64 +2299,6 @@ fun StreamScreen(
                 onBack = { showTerminal = false }
             )
         }
-    }
-
-    if (showControlCenter) {
-        val shown = if (usingCompatibleVideo) options.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = compatibleFps) else options
-        ControlCenterSheet(
-            trace = trace,
-            hostName = peer.hostname,
-            hostOs = peer.os,
-            peerEndpointId = peer.endpoint_id.ifBlank { peer.device_id },
-            linkBadge = mobileRouteLabel(liveLinkMode, null),
-            panelPosition = panelPosition,
-            isCoreEngine = isCoreEngine,
-            openDisplays = openDisplays,
-            fitWindow = fitWindow,
-            fittedSize = fittedSize,
-            onFitWindow = {
-                fitWindow = it
-                prefs.edit().putBoolean("remote.fitWindow", it).apply()
-            },
-            onScrollSpeed = {
-                momentum.speed = it
-                NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
-            },
-            switchDisplay = { switchDisplay(it) },
-            sidecarBaseUrl = tunnel.sidecarBaseUrl(),
-            trustToken = config.trustToken,
-            options = shown,
-            onOptionsChange = { updated ->
-                if (updated.touchMode != options.touchMode) releaseTouches()
-                if (usingCompatibleVideo && updated.preset == shown.preset && updated.fps == shown.fps) {
-                    // Keep the current recovery stream alive when changing unrelated controls.
-                    options = updated.copy(preset = options.preset, width = options.width, height = options.height,
-                        fps = options.fps, chroma444 = options.chroma444)
-                } else {
-                    if (usingCompatibleVideo) retryToken++
-                    options = updated
-                }
-            },
-            onSendShortcut = { name ->
-                when (name) {
-                    "alt_tab" -> if (peer.isMacOs()) {
-                        sendKeyChord(listOf(VK_LWIN to MOD_META, 0x09 to 0), "⌘+Tab")
-                    } else {
-                        sendKeyChord(listOf(VK_LMENU to MOD_ALT, 0x09 to 0), "Alt+Tab")
-                    }
-                    "cmd_palette" -> if (peer.isMacOs()) {
-                        sendKeyChord(listOf(VK_LWIN to MOD_META, VK_LSHIFT to MOD_SHIFT, 0x50 to 0), "⌘+Shift+P")
-                    } else {
-                        sendKeyChord(listOf(VK_LCONTROL to MOD_CTRL, VK_LSHIFT to MOD_SHIFT, 0x50 to 0), "Ctrl+Shift+P")
-                    }
-                    "win_d" -> sendShortcut("win_d", "Win+D")
-                    "ctrl_alt_del" -> sendShortcut("ctrl_alt_del", "Ctrl+Alt+Del")
-                    else -> sendShortcut(name, name.uppercase())
-                }
-            },
-            onDisconnect = { confirmDisconnect = true },
-            onDismiss = { showControlCenter = false; openDisplays = false }
-        )
     }
 
     if (showFiles) {
@@ -3015,118 +2318,176 @@ fun StreamScreen(
             coreGeneration = if (isCoreEngine) streamGeneration else null,
             sessionReady = streamGeneration > 0L && streamStatus?.connected == true,
             onDismiss = { showClipboard = false }
-        )
+        ) {
+            SavedText { text ->
+                showClipboard = false
+                sendUnicodeTextViaSidecar(text)
+            }
+        }
     }
 
-    if (showQuickUnlock) {
-        val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
-        var quickUnlockError by remember { mutableStateOf<String?>(null) }
+    if (showUnlock) {
         UnlockDesktopDialog(
-            error = quickUnlockError,
-            hostName = peer.hostname,
-            peerKey = peerKey,
-            unlocking = quickUnlocking,
-            onDismiss = { if (!quickUnlocking) showQuickUnlock = false },
-            onUnlock = { password, rememberLocally ->
-                if (quickUnlocking) return@UnlockDesktopDialog
-                quickUnlocking = true
-                quickUnlockError = null
-                scope.launch {
-                    try {
-                        val res = withContext(Dispatchers.IO) {
-                            val coreAttempt = if (isCoreEngine) {
-                                runCatching {
-                                    NativeCore.json.decodeFromString(
-                                        UnlockDesktopResp.serializer(),
-                                        NativeCore.coreUnlockDesktop(password)
-                                    )
-                                }.getOrNull()
-                            } else {
-                                null
-                            }
-                            if (coreAttempt?.ok == true) {
-                                coreAttempt
-                            } else {
-                                runCatching {
-                                    NativeCore.json.decodeFromString(
-                                        UnlockDesktopResp.serializer(),
-                                        NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password)
-                                    )
-                                }.getOrElse { UnlockDesktopResp(ok = false, error = words("解锁请求失败", "The unlock request failed")) }
-                            }
-                        }
-                        if (res.ok) {
-                            if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
-                            showQuickUnlock = false
-                            toastMsg = res.message?.ifBlank { words("已发送解锁指令", "Unlock request sent") } ?: words("已发送解锁指令", "Unlock request sent")
-                        } else {
-                            quickUnlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        quickUnlockError = context.getString(R.string.unlock_failed)
-                    } finally {
-                        quickUnlocking = false
-                    }
-                }
-            }
-        )
-    }
-
-    if (showAddMacroDialog) {
-        var labelInput by remember { mutableStateOf("") }
-        var textInput by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddMacroDialog = false },
-            title = { Text(words("添加自定义快捷宏", "Add a macro")) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = labelInput,
-                        onValueChange = { labelInput = it },
-                        label = { Text(words("按钮名称（如 邮箱 / 常用路径）", "Button name, for example Email")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = textInput,
-                        onValueChange = { textInput = it },
-                        label = { Text(words("要输入到远端的文本", "Text to type")) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val content = textInput
-                        if (content.isNotEmpty()) {
-                            val lbl = labelInput.trim().ifEmpty { content.take(12) }
-                            persistCustomMacros(
-                                customMacros + CustomMacro(
-                                    id = "macro_${System.currentTimeMillis()}",
-                                    label = lbl,
-                                    command = content
-                                )
-                            )
-                        }
-                        showAddMacroDialog = false
-                    },
-                    enabled = textInput.isNotEmpty()
-                ) {
-                    Text(words("保存", "Save"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddMacroDialog = false }) {
-                    Text(words("取消", "Cancel"))
-                }
-            }
+            error = unlockError, hostName = peer.hostname, peerKey = peerKey, unlocking = unlocking,
+            onDismiss = { if (!unlocking) showUnlock = false }, onUnlock = { password, save -> sendUnlock(password, save) }
         )
     }
 }
+
+/** Sits above the last picture, which stays readable while the connection returns. */
+@Composable
+private fun BoxScope.ReconnectingBar(cancel: () -> Unit) {
+    Row(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).remoteSurface(CircleShape).padding(start = 16.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Text(if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting") else words("没有网络", "No network"),
+            Modifier.padding(start = 10.dp, end = 4.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface)
+        IconButton(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
+            Icon(Icons.Outlined.Refresh, words("立即重试", "Try now"), tint = MaterialTheme.colorScheme.onSurface)
+        }
+        IconButton(onClick = cancel) {
+            Icon(Icons.Outlined.Close, words("取消重连", "Stop reconnecting"), tint = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.StreamEnded(status: StreamStatusResp?, retry: () -> Unit, terminal: () -> Unit, back: () -> Unit) {
+    val takenOver = status?.takenOverBy?.let { name ->
+        if (name.isEmpty()) words("已被另一台设备接手", "Taken over by another device")
+        else words("已被 $name 接手", "Taken over by $name")
+    }
+    Column(
+        modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp, vertical = 12.dp).widthIn(max = 420.dp)
+            .remoteSurface(Corner.large).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(if (takenOver == null) Icons.Outlined.WarningAmber else Icons.Outlined.Devices, null,
+            tint = Color(0xFFF59E0B), modifier = Modifier.size(28.dp))
+        Text(takenOver ?: status?.status_text?.ifBlank { null } ?: words("没有连上", "Could not connect"),
+            color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = retry) {
+                Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
+            }
+            TextButton(onClick = terminal) { Text(words("打开终端", "Open terminal")) }
+            TextButton(onClick = back) { Text(words("返回", "Back")) }
+        }
+    }
+}
+
+/** The lock screen button and messages, above the middle of the picture. */
+@Composable
+private fun StreamMessages(message: String?, clear: () -> Unit, switching: Boolean, unlock: (() -> Unit)?, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val onSurface = MaterialTheme.colorScheme.onSurface
+        if (unlock != null) {
+            Row(Modifier.remoteSurface(CircleShape).clickable(role = Role.Button) { unlock() }
+                .heightIn(min = 48.dp).padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.LockOpen, null, Modifier.size(18.dp), tint = onSurface)
+                Text(words("解锁电脑", "Unlock computer"), style = MaterialTheme.typography.labelLarge, color = onSurface)
+            }
+        }
+        if (switching) {
+            Row(Modifier.remoteSurface(CircleShape).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Text(stringResource(R.string.mobile_switching_display), style = MaterialTheme.typography.labelMedium, color = onSurface)
+            }
+        } else if (message != null) {
+            Text(message, Modifier.padding(horizontal = 24.dp).remoteSurface(CircleShape).padding(horizontal = 14.dp, vertical = 8.dp)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelMedium, color = onSurface)
+            LaunchedEffect(message) {
+                delay(2_200)
+                clear()
+            }
+        }
+    }
+}
+
+/** [finger] is where a selection ended, from the top left of [canvas] in pixels. */
+@Composable
+private fun CopyButton(finger: Offset, canvas: android.graphics.Rect, modifier: Modifier, copy: () -> Unit) {
+    // Above the finger, or below it near the top edge.
+    val lift = with(LocalDensity.current) { 52.dp.toPx() }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    Box(modifier.absoluteOffset {
+            val y = if (finger.y > lift * 1.5f) finger.y - lift else finger.y + lift
+            val edge = 8.dp.roundToPx()
+            IntOffset(
+                canvas.left + (finger.x.roundToInt() - size.width / 2).coerceIn(edge, maxOf(edge, canvas.width() - size.width - edge)),
+                canvas.top + (y.roundToInt() - size.height / 2).coerceIn(edge, maxOf(edge, canvas.height() - size.height - edge)))
+        }.onSizeChanged { size = it }.alpha(if (size == IntSize.Zero) 0f else 1f)
+        .remoteSurface(CircleShape).clickable(role = Role.Button) { copy() }
+        .heightIn(min = 48.dp).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
+        Text(words("复制", "Copy"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+/** The bar beside the picture and the panel that belongs to it. */
+@Composable
+private fun BoxScope.StreamControls(
+    dock: DockLayout, landscape: Boolean, ready: Boolean, folded: Boolean, panel: StreamPanel?,
+    choose: (StreamPanel?) -> Unit, close: () -> Unit, rotate: () -> Unit, keyboard: () -> Unit, fold: () -> Unit,
+    content: @Composable (StreamPanel) -> Unit
+) {
+    // Swallows the whole gesture, so that closing a panel never reaches the computer.
+    if (panel != null) Box(Modifier.fillMaxSize().pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false).consume()
+            while (true) {
+                val event = awaitPointerEvent()
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) break
+            }
+            close()
+        }
+    })
+    dock.bar?.let { bar ->
+        StreamDock(landscape, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
+    }
+    dock.fold?.let { area ->
+        val label = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
+        Box(placed(area).clickable(role = Role.Button, onClick = fold).semantics { contentDescription = label }, contentAlignment = if (folded) AbsoluteAlignment.CenterLeft else Alignment.Center) {
+            Box((if (folded) Modifier.remoteSurface(CircleShape) else Modifier).size(28.dp, 44.dp),
+                contentAlignment = Alignment.Center) {
+                Icon(if (folded) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                    null, tint = if (folded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    var shown by remember { mutableStateOf(StreamPanel.CONTROLS) }
+    SideEffect { panel?.let { shown = it } }
+    Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.CenterLeft else Alignment.BottomCenter) {
+        AnimatedVisibility(panel != null,
+            enter = fadeIn(tween(140)) + if (landscape) slideInHorizontally(tween(180)) { -it / 8 } else slideInVertically(tween(180)) { it / 8 },
+            exit = fadeOut(tween(120)) + if (landscape) slideOutHorizontally(tween(140)) { -it / 8 } else slideOutVertically(tween(140)) { it / 8 }) {
+            val kind = panel ?: shown
+            key(kind) {
+                PanelSurface(kind.title) {
+                    content(kind)
+                }
+            }
+        }
+    }
+}
+
+private fun Rect.toPixels(density: Float) = android.graphics.Rect((left * density).roundToInt(), (top * density).roundToInt(),
+    (right * density).roundToInt(), (bottom * density).roundToInt())
+
+/** Puts a child at a fixed place of the stream. */
+@Composable
+private fun BoxScope.placed(area: android.graphics.Rect): Modifier = with(LocalDensity.current) {
+    Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { IntOffset(area.left, area.top) }
+        .requiredSize(area.width().toDp(), area.height().toDp())
+}
+
+@Composable
+private fun BoxScope.placed(area: Rect) = placed(area.toPixels(LocalDensity.current.density))
 
 private fun viewToStreamCoords(
     viewX: Float,
@@ -3268,94 +2629,4 @@ private fun buildHardwareKeyMods(
         mods = if (isDown) (mods or selfFlag) else (mods and selfFlag.inv())
     }
     return mods
-}
-
-@Composable
-private fun AccessoryKeyButton(
-    label: String,
-    active: Boolean = false,
-    onClick: () -> Unit
-) {
-    Surface(
-        color = if (active) Color(0xFF2563EB) else Color.White.copy(alpha = 0.11f),
-        shape = RoundedCornerShape(7.dp),
-        border = BorderStroke(
-            width = 0.5.dp,
-            color = if (active) Color(0xFF60A5FA) else Color.White.copy(alpha = 0.14f)
-        ),
-        modifier = Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 9.dp)
-        ) {
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 11.5.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun StickyModifierKeyButton(
-    label: String,
-    state: StickyModState,
-    onTap: () -> Unit,
-    onLongPress: () -> Unit
-) {
-    val bgColor = when (state) {
-        StickyModState.OFF -> Color.White.copy(alpha = 0.11f)
-        StickyModState.ONE_SHOT -> Color(0xFF2563EB)
-        StickyModState.LOCKED -> Color(0xFF1D4ED8)
-    }
-    val borderColor = when (state) {
-        StickyModState.OFF -> Color.White.copy(alpha = 0.14f)
-        StickyModState.ONE_SHOT -> Color(0xFF60A5FA)
-        StickyModState.LOCKED -> Color(0xFFFBBF24)
-    }
-    Surface(
-        color = bgColor,
-        shape = RoundedCornerShape(7.dp),
-        border = BorderStroke(
-            width = if (state == StickyModState.LOCKED) 1.dp else 0.5.dp,
-            color = borderColor
-        ),
-        modifier = Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .combinedClickable(
-                onClick = onTap,
-                onLongClick = onLongPress
-            )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 11.5.sp,
-                fontWeight = if (state != StickyModState.OFF) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
-            )
-            if (state == StickyModState.LOCKED) {
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFFBBF24))
-                )
-            }
-        }
-    }
 }
