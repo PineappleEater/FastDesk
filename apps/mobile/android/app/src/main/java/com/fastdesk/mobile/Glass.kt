@@ -25,17 +25,29 @@ import androidx.compose.ui.window.DialogWindowProvider
 @Composable
 internal fun isNight() = MaterialTheme.colorScheme.background.luminance() < 0.4f
 
-// Tint only the controls over video. The system window compositor or the
-// video layer supplies blur where supported. Keep content and lists opaque.
-@Composable
-internal fun Modifier.glass(
-    shape: Shape = RoundedCornerShape(12.dp),
-    overVideo: Boolean = false,
-    elevation: Dp = 0.dp,
-): Modifier {
-    val fill = if (overVideo) Color(0xA91C1D21) else MaterialTheme.colorScheme.surfaceVariant
-    return shadow(elevation, shape, clip = false).clip(shape).background(fill)
+/** The only three corner sizes. Round controls use CircleShape. */
+internal object Corner {
+    /** Chips and small pictures. */
+    val small = RoundedCornerShape(8.dp)
+    /** Tiles, cards and rows of buttons. */
+    val medium = RoundedCornerShape(14.dp)
+    /** Panels, sheets and the pad. */
+    val large = RoundedCornerShape(24.dp)
 }
+
+/** A quiet fill for bars and controls beside the picture. */
+@Composable
+internal fun Modifier.glass(shape: Shape = Corner.medium, elevation: Dp = 0.dp): Modifier =
+    shadow(elevation, shape, clip = false).clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
+
+@Composable
+private fun panelColor() = if (isNight()) Color(0xFF1E1F23) else Color(0xFFFAFAFC)
+
+/** For controls over a picture that can have any color. */
+@Composable
+internal fun Modifier.remoteSurface(shape: Shape): Modifier =
+    shadow(6.dp, shape, clip = false).clip(shape).background(panelColor())
+        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, shape)
 
 @Composable
 internal fun BrandTile(size: Dp) {
@@ -50,13 +62,12 @@ internal fun LensButton(onClick: () -> Unit, content: @Composable () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val dark = isNight()
-    val shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ModalBottomSheet(
         onDismissRequest = onDismiss, shape = shape,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
-        scrimColor = Color(0x5C081327), dragHandle = null
+        scrimColor = Color(0x5C081327), dragHandle = null, contentWindowInsets = { WindowInsets(0) }
     ) {
         val view = LocalView.current
         val window = (view.parent as? DialogWindowProvider)?.window
@@ -79,7 +90,9 @@ internal fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
             } else onDispose {}
         }
         Column(Modifier.fillMaxWidth().clip(shape)
-            .background((if (dark) Color(0xFF1E1F23) else Color(0xFFFAFAFC)).copy(alpha = if (blurred) .83f else 1f))) {
+            .background(panelColor().copy(alpha = if (blurred) .83f else 1f))
+            // The sheet reaches the lower edge. Its content stays above the gesture bar and the keyboard.
+            .navigationBarsPadding().imePadding()) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480) 5.dp else 10.dp)
                 .size(36.dp, 4.dp).background(MaterialTheme.colorScheme.onSurface.copy(.22f), CircleShape))
             content()
@@ -93,7 +106,7 @@ internal fun SettingsEntry(
     icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, expanded: Boolean, onClick: () -> Unit
 ) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)
+        Modifier.fillMaxWidth().clip(Corner.small).clickable(onClick = onClick)
             .heightIn(min = 56.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {

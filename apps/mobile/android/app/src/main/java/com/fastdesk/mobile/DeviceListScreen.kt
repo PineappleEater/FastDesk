@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -237,7 +236,7 @@ fun DeviceListScreen(
                     advertisedOnline.isEmpty() && !rvOk ->
                         words("云端扫描失败。检查网络连接或工作区设置后重试。", "Could not search online. Check the network or workspace settings and try again.")
                     advertisedOnline.isEmpty() && !lanOk ->
-                        words("局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
+                        words("没有完成搜索。检查手机和电脑的 Wi-Fi 后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
                     else -> null
                 }
                 if (!lanOk && !rvOk) {
@@ -289,7 +288,7 @@ fun DeviceListScreen(
                         nextWakeMessages = nextWakeMessages - key
                     } else {
                         nextWakeMessages = nextWakeMessages + (
-                            key to words("${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。", "${check.sentSummary}. It may take 10–30 seconds to start. Pull down to refresh.")
+                            key to words("${check.sentSummary}。电脑可能需要 10–30 秒启动，稍后下拉刷新。", "${check.sentSummary}. It may take 10–30 seconds to start. Pull down to refresh.")
                         )
                     }
                 }
@@ -417,7 +416,7 @@ fun DeviceListScreen(
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = Corner.medium,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -446,7 +445,7 @@ fun DeviceListScreen(
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = Corner.medium,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -496,14 +495,14 @@ fun DeviceListScreen(
                                     )
                                 }
                                 Text(
-                                    if (discoveryError != null) words("设备扫描遇到问题", "Could not search for devices") else words("暂未发现在线桌面", "No computers online"),
+                                    if (discoveryError != null) words("设备扫描遇到问题", "Could not search for devices") else words("没有在线的电脑", "No computers online"),
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     discoveryError ?: if (peers.isEmpty()) {
-                                        words("请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。", "Open FastDesk on your computer and join the same workspace. Computers on the same Wi-Fi are found automatically.")
+                                        words("在电脑上打开 FastDesk，并加入同一工作区。同一 Wi-Fi 下会自动出现。", "Open FastDesk on your computer and join the same workspace. Computers on the same Wi-Fi are found automatically.")
                                     } else {
-                                        words("可以唤醒支持网络唤醒的离线桌面，或重新扫描。", "Wake an offline computer that supports it, or search again.")
+                                        words("可以唤醒离线的电脑，或重新扫描。", "Wake an offline computer that supports it, or search again.")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -706,7 +705,7 @@ fun DeviceListScreen(
                         if (res.ok) {
                             if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
                             unlockTargetPeer = null
-                            infoMsg = "${target.hostname}: " + (res.message?.ifBlank { null } ?: words("已发送解锁指令", "Unlock request sent"))
+                            infoMsg = "${target.hostname}: " + (res.message?.ifBlank { null } ?: words("正在解锁", "Unlocking"))
                         } else {
                             unlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
                         }
@@ -911,14 +910,14 @@ fun UnlockDesktopDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    words("通过加密连接发送 Windows 登录密码并解锁桌面。", "Sends the Windows password over the encrypted connection."),
+                    words("通过加密连接发送 Windows 登录密码，解锁电脑。", "Sends the Windows password over the encrypted connection."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text(words("系统登录密码 / PIN", "Password or PIN")) },
+                    label = { Text(words("密码或 PIN", "Password or PIN")) },
                     singleLine = true,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -942,7 +941,7 @@ fun UnlockDesktopDialog(
                         onCheckedChange = { rememberPw = it }
                     )
                     Text(
-                        words("仅在本机加密保存，用于解锁", "Stored encrypted on this device only"),
+                        words("加密保存在这台设备上，下次自动解锁", "Save encrypted on this device and unlock automatically"),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -955,7 +954,7 @@ fun UnlockDesktopDialog(
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                     ) {
-                        Text(words("清除已保存的本机密码", "Remove saved password"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        Text(words("清除保存的密码", "Remove saved password"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -972,7 +971,7 @@ fun UnlockDesktopDialog(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                 } else {
-                    Text(words("立即解锁", "Unlock"))
+                    Text(words("解锁", "Unlock"))
                 }
             }
         },
@@ -1053,28 +1052,25 @@ private fun PeerCard(
                 if (enlarged && previewBitmap != null) {
                     ScreenshotViewer(previewBitmap, peer.hostname, previewing, onRefreshPreview) { enlarged = false }
                 }
-                val previewLens = rememberVideoLens(previewBitmap != null)
                 val aspect = previewBitmap?.let {
                     (it.width.toFloat() / it.height).coerceIn(0.65f, 2.4f)
                 } ?: (16f / 10f)
                 val fit = Modifier.widthIn(max = maxPreviewHeight.dp * aspect)
                 Box(
                     modifier = fit.align(Alignment.CenterHorizontally).fillMaxWidth().aspectRatio(aspect)
-                        .clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clip(Corner.medium).background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    Box(Modifier.fillMaxSize().videoSource(previewLens)) {
-                        PreviewTarget(peer, previewBitmap, busy, connecting, previewing, onConnect)
-                    }
+                    PreviewTarget(peer, previewBitmap, busy, connecting, previewing, onConnect)
                     if (previewBitmap != null) {
                         IconButton(onClick = { enlarged = true }, modifier = Modifier.align(Alignment.BottomStart)
-                            .padding(8.dp).size(48.dp).videoGlass(previewLens, CircleShape)) {
-                            Icon(Icons.Outlined.OpenInFull, stringResource(R.string.see_image), tint = Color.White)
+                            .padding(8.dp).size(48.dp).remoteSurface(CircleShape)) {
+                            Icon(Icons.Outlined.OpenInFull, stringResource(R.string.see_image), tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                     IconButton(
                         onClick = onRefreshPreview,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp)
-                            .videoGlass(previewLens, CircleShape),
+                            .remoteSurface(CircleShape),
                         enabled = !busy && !previewing
                     ) {
                         if (previewing) {
@@ -1084,10 +1080,10 @@ private fun PeerCard(
                                     contentDescription = progressLabel
                                     liveRegion = LiveRegionMode.Polite
                                 },
-                                color = Color.White, strokeWidth = 2.dp
+                                strokeWidth = 2.dp
                             )
                         } else {
-                            Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh_image), tint = Color.White)
+                            Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh_image), tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1182,7 +1178,7 @@ private fun PreviewTarget(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (connecting) 0.48f else 0.12f)))
         }
         if (connecting) {
-            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
         }
     }
 }
@@ -1219,7 +1215,7 @@ private fun PeerActions(
                             enabled = !busy,
                             modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 52.dp),
                             contentPadding = PaddingValues(4.dp),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = Corner.small,
                             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                         ) {
                             val label = stringResource(action.label)

@@ -6,12 +6,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.History
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -47,6 +46,9 @@ class ConnectionTrace(val name: String, preview: Bitmap? = null) {
         private set
     private var start = SystemClock.elapsedRealtime()
     private var base: Long? = null
+
+    init { last = this }
+
     private var consumed = 0
     fun elapsed() = SystemClock.elapsedRealtime() - start
 
@@ -77,6 +79,12 @@ class ConnectionTrace(val name: String, preview: Bitmap? = null) {
         backdrop = null
         if (events.lastOrNull()?.kind != "failed") events += ConnectionEvent(elapsed(), "failed")
     }
+
+    companion object {
+        /** Settings shows the steps of the latest connection until the app closes. */
+        var last by mutableStateOf<ConnectionTrace?>(null)
+            private set
+    }
 }
 
 private val TraceOpacity = listOf(1f, .78f, .56f, .36f, .22f, 0f)
@@ -87,18 +95,18 @@ private fun ConnectionRow(event: ConnectionEvent, route: String, history: Boolea
         "probe" -> Triple("·", R.string.trace_probe, "")
         "route" -> Triple("✓", R.string.trace_route, route)
         "health" -> Triple("↑", R.string.trace_health, "")
-        "dial" -> Triple("↑", R.string.trace_dial, "Core")
-        "quic" -> Triple("✓", R.string.trace_quic, "QUIC")
-        "client_hello" -> Triple("↑", R.string.trace_client, "ClientHello")
-        "server_hello" -> Triple("↓", R.string.trace_server, "ServerHello")
+        "dial" -> Triple("↑", R.string.trace_dial, "")
+        "quic" -> Triple("✓", R.string.trace_quic, "")
+        "client_hello" -> Triple("↑", R.string.trace_client, "")
+        "server_hello" -> Triple("↓", R.string.trace_server, "")
         "quality" -> Triple("✓", R.string.trace_quality, event.detail)
         "display" -> Triple("✓", R.string.trace_display, event.detail)
-        "wait_video" -> Triple("·", R.string.trace_keyframe, "IDR")
+        "wait_video" -> Triple("·", R.string.trace_keyframe, "")
         "video" -> Triple("↓", R.string.trace_video, event.detail)
         "fallback" -> Triple("·", R.string.trace_fallback, "")
         "pairing" -> Triple("·", R.string.trace_pairing, "")
         "legacy_verified" -> Triple("✓", R.string.trace_verified, "")
-        "legacy_decode" -> Triple("·", R.string.trace_legacy, "RTSP")
+        "legacy_decode" -> Triple("·", R.string.trace_legacy, "")
         "failed" -> Triple("!", R.string.trace_failed, "")
         else -> Triple("·", R.string.trace_connecting, "")
     }
@@ -112,7 +120,8 @@ private fun ConnectionRow(event: ConnectionEvent, route: String, history: Boolea
             modifier = Modifier.width(14.dp), fontSize = 14.sp)
         Text(stringResource(label), modifier = Modifier.weight(1f), maxLines = lines, overflow = TextOverflow.Ellipsis,
             fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-        if (detail.isNotEmpty()) Text(detail, modifier = Modifier.widthIn(max = 132.dp), maxLines = lines,
+        // The exact video format is for the record, not for someone who waits.
+        if (detail.isNotEmpty() && (history || event.kind != "quality")) Text(detail, modifier = Modifier.widthIn(max = 132.dp), maxLines = lines,
             overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = subtle, fontFamily = FontFamily.Monospace)
     }
 }
@@ -161,7 +170,7 @@ fun ConnectionTimeline(trace: ConnectionTrace, route: String = "") {
             val line = if (compact) 32.dp else 35.dp
             val wide = maxWidth >= 612.dp && !compact
             val count = ((maxHeight - 144.dp) / line).toInt().coerceIn(1, if (wide) 5 else 4)
-            val shape = RoundedCornerShape(16.dp)
+            val shape = Corner.medium
             Column(Modifier.widthIn(max = if (wide) 460.dp else 420.dp).fillMaxWidth()
                 .background(if (trace.backdrop != null && Build.VERSION.SDK_INT >= 31)
                     scheme.surface.copy(alpha = .94f) else scheme.surfaceVariant, shape)
@@ -210,19 +219,17 @@ fun ConnectionTimeline(trace: ConnectionTrace, route: String = "") {
     }
 }
 
+/** The steps of one connection, for Settings. */
 @Composable
-fun ConnectionHistory(trace: ConnectionTrace) {
-    var expanded by remember(trace) { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Icon(Icons.Outlined.History, null)
-        Spacer(Modifier.width(8.dp))
-        Text(stringResource(R.string.trace_log))
-    }
-    if (expanded) {
-        val route = initialRoute(trace)
-        trace.events.forEach {
-            ConnectionRow(it, route, history = true)
-            Spacer(Modifier.height(8.dp))
-        }
-    }
+internal fun ConnectionHistory(trace: ConnectionTrace, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss, shape = Corner.large, title = { Text(trace.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val route = initialRoute(trace)
+                trace.events.forEach { ConnectionRow(it, route, history = true) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.control_done)) } }
+    )
 }

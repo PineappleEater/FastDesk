@@ -25,7 +25,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -217,7 +216,7 @@ fun OnboardingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                 }
-                Button(onClick = { pasteOnly = false; showScanner = true }, enabled = !joining, shape = RoundedCornerShape(10.dp),
+                Button(onClick = { pasteOnly = false; showScanner = true }, enabled = !joining, shape = Corner.medium,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
                     Icon(Icons.Outlined.QrCodeScanner, null, Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
@@ -247,7 +246,7 @@ fun OnboardingScreen(
 
                     if (importMessage != null) JoinWorkspaceButton(config.passphrase, joining, ::join)
                     OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Corner.small,
                         value = config.passphrase,
                         onValueChange = {
                             importMessage = null
@@ -303,10 +302,10 @@ fun OnboardingScreen(
                     if (importMessage == null) JoinWorkspaceButton(config.passphrase, joining, ::join)
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 12.dp))
-                SettingsEntry(Icons.Outlined.Tune, R.string.mobile_network, showNetwork) { showNetwork = !showNetwork }
+                SettingsEntry(Icons.Outlined.Lan, R.string.mobile_network, showNetwork) { showNetwork = !showNetwork }
                 if (showNetwork) {
                     OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Corner.small,
                         value = config.inviteCode,
                         visualTransformation = PasswordVisualTransformation(),
                         onValueChange = { onConfigChange(config.copy(inviteCode = it)) },
@@ -316,7 +315,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Corner.small,
                         value = config.rendezvousUrl,
                         onValueChange = { onConfigChange(config.copy(rendezvousUrl = it)) },
                         label = { Text(stringResource(R.string.mobile_discovery)) },
@@ -325,7 +324,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Corner.small,
                         value = config.relayUrl,
                         onValueChange = { onConfigChange(config.copy(relayUrl = it)) },
                         label = { Text(stringResource(R.string.mobile_relay)) },
@@ -334,7 +333,7 @@ fun OnboardingScreen(
                     )
 
                     OutlinedTextField(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = Corner.small,
                         value = config.trustToken,
                         onValueChange = { onConfigChange(config.copy(trustToken = it)) },
                         label = { Text(stringResource(R.string.mobile_sidecar)) },
@@ -361,7 +360,7 @@ fun OnboardingScreen(
                             NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
                         }.getOrNull()
                         if (parsed?.ok != true) {
-                            words("无法导入中继配置，请让桌面端重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
+                            words("无法导入中继配置，请在电脑上重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
                         } else {
                             onConfigChange(
                                 config.copy(
@@ -373,7 +372,7 @@ fun OnboardingScreen(
                             errorMsg = null
                             showNetwork = true
                             showKey = true
-                            importMessage = words("已导入中继配置。配对需要工作区密钥或桌面配对二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
+                            importMessage = words("已导入中继配置。配对需要工作区密钥或电脑上的配对二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
                             null
                         }
                     }
@@ -413,7 +412,7 @@ fun OnboardingScreen(
 
 @Composable
 private fun JoinWorkspaceButton(key: String, joining: Boolean, join: () -> Unit) {
-    Button(onClick = join, enabled = key.isNotBlank() && !joining, shape = RoundedCornerShape(10.dp),
+    Button(onClick = join, enabled = key.isNotBlank() && !joining, shape = Corner.medium,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         if (joining) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
         else Text(stringResource(R.string.mobile_join), fontWeight = FontWeight.SemiBold)
@@ -560,7 +559,7 @@ internal fun QrScannerDialog(
                 val focus = remember { androidx.compose.ui.focus.FocusRequester() }
                 LaunchedEffect(pasteOnly) { if (pasteOnly) focus.requestFocus() }
                 OutlinedTextField(
-                    shape = RoundedCornerShape(8.dp),
+                    shape = Corner.small,
                     value = pasteText,
                     onValueChange = { pasteText = it; importError = null },
                     label = { Text(stringResource(R.string.code_label)) },
@@ -687,7 +686,7 @@ private fun QrCameraPreview(
             previewView
         },
         modifier = Modifier.fillMaxWidth().height(if (LocalConfiguration.current.screenHeightDp < 480) 140.dp else 220.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline, Corner.medium)
     )
 }
 
@@ -728,7 +727,7 @@ fun QrGeneratorDialog(
                 if (qrBitmap != null) {
                     Box(
                         modifier = Modifier
-                            .background(androidx.compose.ui.graphics.Color.White, RoundedCornerShape(12.dp))
+                            .background(androidx.compose.ui.graphics.Color.White, Corner.medium)
                             .padding(10.dp)
                     ) {
                         Image(

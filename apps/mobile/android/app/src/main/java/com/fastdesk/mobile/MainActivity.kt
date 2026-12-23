@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -16,7 +17,6 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
@@ -56,13 +56,18 @@ private val FastDeskDarkColors = darkColorScheme(
     onSurfaceVariant = Color(0xFFAFB0B8)
 )
 
-// Android 15 draws the app under the system bars. Earlier versions still
-// need an explicit bar color to match the selected theme.
 @Suppress("DEPRECATION")
-private fun ComponentActivity.applySystemBars(dark: Boolean, background: Color) {
+private fun ComponentActivity.applySystemBars(dark: Boolean) {
     if (Build.VERSION.SDK_INT < 35) {
-        window.statusBarColor = background.toArgb()
-        window.navigationBarColor = background.toArgb()
+        // Android 15 always draws the app under the system bars. Do the same on earlier versions,
+        // so that keyboard, camera and gesture bar are measured in one way.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
     }
     if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
     WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -292,13 +297,10 @@ class MainActivity : ComponentActivity() {
             val colors = if (darkTheme) FastDeskDarkColors else FastDeskLightColors
             val remoteCanvas = activePeer != null || activeTerminalPeer != null
             SideEffect {
-                applySystemBars(darkTheme || remoteCanvas, if (remoteCanvas) Color.Black else colors.surface)
+                applySystemBars(darkTheme || activeTerminalPeer != null)
             }
             MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
-                small = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                medium = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                large = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                extraLarge = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                small = Corner.small, medium = Corner.medium, large = Corner.medium, extraLarge = Corner.large
             )) {
                 if (!remoteCanvas) Box(Modifier.fillMaxSize().background(colors.background))
                 if (!remoteCanvas && personal.visible) MyDevicesDialog(personal,config)

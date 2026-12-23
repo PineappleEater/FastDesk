@@ -6,7 +6,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowCircleUp
 import androidx.compose.material3.*
@@ -112,7 +111,7 @@ internal fun UpdateAction(button: @Composable (() -> Unit) -> Unit = { check ->
     val busy = phase == Phase.Checking || phase == Phase.Downloading
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
-        shape = RoundedCornerShape(16.dp),
+        shape = Corner.large,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(stringResource(R.string.check_update), style = MaterialTheme.typography.titleLarge) },
         text = {

@@ -32,7 +32,7 @@ Wake when available. A preview failure must leave the connection available.
 Choose the input mode and scroll speed in Settings or while connected. The quality menu shows
 the requested resolution and refresh rate for the selected preset. Settings also holds what
 nobody changes in the middle of a session: the mapping of hardware keys and the steps of the
-last connection. On Android the control center still has Quality, Display, Input and Session.
+last connection.
 Check for updates from either the pairing screen or the device list.
 See [Android upgrades](ANDROID_RELEASE.md) for the installer flow.
 The unsigned iOS archive needs signing before installation.
@@ -53,7 +53,7 @@ swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout}.swift 
 
 ## Display size and typing
 
-**Fit phone** (Fit virtual display to window on Android) is an opt-in preference in Settings
+**Fit phone** is an opt-in preference in Settings
 and in the display panel. It follows the usable window and reserves space for the bar and a separate
 pad. Folding the bar away does not change the resolution. The preset supplies a long-edge limit. Dimensions are aligned to eight
 pixels, subject to host minimums. Portrait and landscape can use different
@@ -69,8 +69,7 @@ cursor telemetry, so a mouse used directly at the host can move independently.
 
 ## Touch layouts
 
-Choose a layout under Input in the bar, or in the shortcut palette on Android. The
-choice persists on this controller. The pressed button never persists.
+Choose a layout under Input in the bar. The choice persists on this controller. The pressed button never persists.
 
 The picture answers like a tablet and a pad like a laptop's. Direct touch is all
 picture, the full-screen trackpad all pad, and the separate trackpad has both.
@@ -125,14 +124,14 @@ For regression checks, try cancelling a drag, switching modes, backgrounding
 the app and disconnecting with the left button down. Check that input cannot
 leak from a menu into the desktop and that the next session starts released.
 
-## The bar beside the picture (iOS)
+## The bar beside the picture
 
 Five controls stay visible in one row under the picture. In landscape they are a column at
 the left, in the same order, and a small arrow folds it away. They never cover the picture.
 
 | Display | Rotate | Control center | Input | Keyboard |
 | --- | --- | --- | --- | --- |
-| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, zoom while working | |
+| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, on iOS zoom while working | |
 
 The two on the left change what you see, the two on the right change how you work.
 
@@ -147,8 +146,13 @@ The two on the left change what you see, the two on the right change how you wor
 - After a drag or a double tap, Copy appears beside the finger for four seconds. Paste brings
   over what was copied on the phone first.
 - In landscape, the column moves inwards when the camera housing is on its side.
+- A landscape keyboard can leave a small Android phone less than 190 dp. Its keys then stand
+  beside the picture in two rows of eight, and the pad is hidden until the keyboard closes.
+- Back on Android closes the keyboard or the panel, and otherwise opens the control center. An
+  accidental edge swipe never ends the session.
 
-`DockLayout.swift` holds all positions. The layout tests check that nothing overlaps.
+`DockLayout.swift` and `DockLayout.kt` hold all positions with the same numbers. The layout tests
+on both platforms check that nothing overlaps.
 
 ## One vocabulary, one style
 
@@ -178,11 +182,11 @@ The two on the left change what you see, the two on the right change how you wor
   materials. The keys above the keyboard look like the keys below them, not like glass. Keep preview images, QR codes, text and video sharp.
 - On earlier versions, use regular material. Increased Contrast or Reduce
   Transparency uses a solid system background with a visible outline. Keep Reduce Motion independent of contrast.
-- On Android, use the FastDesk adaptive icon, translucent surfaces and a
-  high-contrast tint above video. On API 31 and later, the top bar and quick
-  palette blur the video behind the controls on hardware-accelerated devices
-  with enough memory. Sheets use system window blur when available. Devices
-  without those effects still show the same actions. Keep the rest of the video and the controls sharp.
+- On Android, the bar and the pad use a quiet fill beside the picture. Panels, messages, Copy
+  and Unlock use one opaque surface with a thin outline and a shadow (`remoteSurface`), because
+  the picture below can have any color. Sheets use system window blur when available.
+- Draw the Android app under the system bars on every version. Hide the status bar while a
+  computer is open and keep its content out of the camera cutout and three-button navigation.
 - The standard Android Core preset requests 1080p60 using 8-bit H.264.
   A negative decoder capability check selects H.264 at 720p, down to 30 fps
   if necessary. Missing information leaves the requested profile intact.
@@ -192,42 +196,38 @@ The two on the left change what you see, the two on the right change how you wor
   receives frames but fails to display them can retry once at 720p H.264.
   Preserve privacy and display choices and never resend an unlock password
   during this retry. Distinguish a missing video stream from a decode failure.
-- On Android, the optional top bar collapses utility actions into More on narrow screens.
-  Keep disconnect, controls and hide visible. Keep route information in the
-  expanded shortcuts even with the top bar hidden. Do not change video or
-  input coordinates to make room for floating controls.
-- Preserve 44 pt targets on iOS and 48 dp on Android. On Android the launcher follows
-  the drag and stays at the release position, and idle dimming starts after three
-  seconds. Keep the iOS docked keyboard inset and Android keyboard dismissal
-  behavior.
+- Preserve 44 pt targets on iOS and 48 dp on Android. The column may use 44 dp in a landscape
+  window under 400 dp, so that the left mouse key still fits. Keep the iOS docked keyboard inset
+  and Android keyboard dismissal behavior.
 
 See [Apple Materials](https://developer.apple.com/design/human-interface-guidelines/materials),
 [SwiftUI custom controls](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)
 and [Android adaptive layouts](https://developer.android.com/develop/ui/compose/layouts/adaptive).
 
-For a drag regression test on Android, move the shortcut from the right edge across the
-middle of the screen. Check intermediate positions during the stroke and
-verify no tap fires on release. Open it at each corner, tap outside and confirm
-the desktop receives no input. Rotate while the panel is open and check that
-its title and Close button remain reachable. Compare the four corners of a
-16:9 and a 16:10 desktop in Fit, Fill and after returning to Fit.
+Open every panel, tap outside and confirm the desktop receives no input. Rotate while a panel
+is open. Compare the four corners of a 16:9 and a 16:10 desktop in Fit, Fill and after returning
+to Fit.
+
+On Android, open a connection on a device or emulator before a release, in both the debug and the
+release build. Very long composables can compile and pass the unit tests and still be rejected
+when the app starts them.
 
 ## Rules for UI changes
 
 - Make the preview the connection target. Keep Refresh separate, with independent accessibility labels. Zoom and soften the image on a supported pointer hover or press. Use only dimming under reduced motion. A scroll must never launch a session.
 - Keep Wake full width when available. Preserve the card gutters and spacing above, and reflow secondary actions into rows or a vertical stack whenever text or touch targets outgrow the available width.
 - Use `sp` on Android and semantic Dynamic Type styles on iOS. Let action labels grow or wrap. Give every action a non-overlapping hit region of at least 48 × 48 dp on Android or 44 × 44 pt on iOS. Check the preview action and the edges between adjacent items during hit testing. [Compose accessibility](https://developer.android.com/develop/ui/compose/accessibility/api-defaults) · [Apple button guidance](https://developer.apple.com/design/human-interface-guidelines/buttons)
-- On Android, keep Keyboard, Pointer or Touch, and More visible when the bar opens in a narrow window. Keep Disconnect in More. Move lower-priority actions into More when they cannot fit. Keep icon labels and state announcements available to TalkBack and VoiceOver.
+- Keep icon labels and state announcements available to TalkBack and VoiceOver.
 - Expose route and presence by text and to accessibility services. Keep selected and destructive states identifiable without color alone. Check text and icon contrast over light and dark video and previews as well as in both app themes. [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 - Keep direct manipulation responsive and preserve edge snapping within safe bounds when the window or keyboard changes. Under reduced motion, use a direct position change or a brief fade in place of spring and scale effects. Check this behavior on devices with system animation settings reduced. [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
-- Put user-facing labels and accessibility strings in native localization resources. Key device and shortcut actions provide English and Simplified Chinese labels. Other screens still contain hard-coded Chinese strings.
+- Put user-facing labels and accessibility strings in native localization resources. Every screen has English and Simplified Chinese.
 
 ## Visual regression checks
 
 Run both native apps in light and dark, in Simplified Chinese and English, with default and maximum system text sizes. Check the narrowest supported device or split-window size with the keyboard closed and open. Include a 320 dp Android window and a 320 pt iOS window where supported. On Android 14 or newer use the maximum 200% font setting. On iOS include the largest accessibility Dynamic Type size. [Android font scaling](https://developer.android.com/about/versions/14/features#non-linear-font-scaling) · [Apple accessibility guidance](https://developer.apple.com/design/human-interface-guidelines/accessibility)
 
 1. Tap a preview, its refresh control, and a placeholder separately. Drag to scroll starting over the preview and check that only deliberate taps connect. Use a long hostname and exercise online, paired, offline, connecting, waking, and video-paused states. Verify primary and utility actions stay readable and operable, and route and presence labels remain distinct.
-2. Open every panel (on Android the shortcut bar on both edges) and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
+2. Open every panel and change the window size or orientation. Verify key actions remain visible, any overflow is reachable, and a tap outside dismisses the bar without sending input to the remote desktop. Open and dismiss the keyboard and confirm the controls recover.
 3. Check LAN or campus, P2P, and relay sessions. Verify the card text matches the discovered route and the live shortcut indicator follows the active route. Use TalkBack on Android and VoiceOver on iOS to check focus order and the spoken label and state of each control. Measure tap bounds separately and repeat the drag and dismissal checks with system motion reduced.
 
 4. On iPad, resize between one, two and three columns. Compare the system glass over dark and bright desktop windows, then enable Reduce Transparency and Increased Contrast separately. Check that the bar stays readable.

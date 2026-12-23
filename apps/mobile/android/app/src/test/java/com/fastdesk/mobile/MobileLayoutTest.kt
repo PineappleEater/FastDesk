@@ -2,15 +2,15 @@ package com.fastdesk.mobile
 
 import org.junit.Assert.*
 import org.junit.Test
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 
 class MobileLayoutTest {
     @Test fun virtualDesktopMatchesTheVideoAreaBeforeKeyboardInsets() {
-        assertEquals(DesktopSize(984, 1920), DesktopSize.matching(440f, 860f, false, 1920))
-        assertEquals(DesktopSize(1560, 1920), DesktopSize.matching(440f, 860f, true, 1920))
-        assertEquals(DesktopSize(1920, 1360), DesktopSize.matching(844f, 420f, true, 1920))
-        assertNull(DesktopSize.matching(0f, 0f, false, 1920))
+        // The same numbers as LayoutTests.swift.
+        assertEquals(DesktopSize(984, 1920), DesktopSize.matching(440f, 860f, false, false, 1920))
+        assertEquals(DesktopSize(1408, 1920), DesktopSize.matching(440f, 860f, false, true, 1920))
+        assertEquals(DesktopSize(1920, 1240), DesktopSize.matching(832f, 420f, true, true, 1920))
+        assertNull(DesktopSize.matching(0f, 0f, false, true, 1920))
     }
 
     @Test fun keyboardPreservesReadingSizeAndKeepsAnchorInView() {
@@ -21,7 +21,7 @@ class MobileLayoutTest {
         assertEquals(0f, focus.x + 0.1f * 1920 * scale, 0.01f)
         assertEquals(0f, focus.y - 0.1f * 1080 * scale, 0.01f)
         val pad = TrackpadLayout(780f, 174f, 1920, 1080, 1f, true, true, typing = true)
-        assertEquals(188f, pad.right, 0f)
+        assertEquals(180f, pad.right, 0f)
     }
 
     @Test fun oneDesktopKeepsOneReadableColumn() {
@@ -48,38 +48,46 @@ class MobileLayoutTest {
     @Test fun landscapeControlsStayOnTheSidesWhenZoomed() {
         for (zoom in listOf(1f, 1.5f, 3f)) {
             val phone = TrackpadLayout(766f, 420f, 1920, 1080, zoom, true, true)
-            assertTrue(phone.right >= 188f && phone.bottom == 0f)
+            assertTrue(phone.right >= 180f && phone.bottom == 0f)
             val tablet = TrackpadLayout(1130f, 790f, 1920, 1080, zoom, true, true)
-            assertTrue(tablet.right >= 188f && tablet.bottom == 0f)
+            assertTrue(tablet.right >= 180f && tablet.bottom == 0f)
             val portrait = TrackpadLayout(390f, 820f, 1920, 1080, zoom, true, false)
-            assertEquals(820f * 0.37f, portrait.bottom, 0.01f)
+            assertEquals(260f, portrait.bottom, 0.01f)
+            assertEquals(600f * 0.34f, TrackpadLayout(390f, 600f, 1920, 1080, zoom, true, false).bottom, 0.01f)
+            val (left, right) = portrait.mouseKeys(390f, 820f)!!
+            assertTrue(left.right == right.left && left.width == right.width && left.height >= 44f)
             assertFalse(TrackpadLayout(830f, 420f, 1920, 1080, zoom, false, true).visible)
         }
     }
 
-    @Test fun shortcutRestsAtAnEdgeAndCoversNoOtherControl() {
-        for ((w, h) in listOf(360f to 640f, 411f to 860f, 800f to 1180f, 860f to 411f, 1280f to 760f)) {
-            for (mode in TouchControlMode.values()) for (bar in listOf(false, true)) {
-                val wide = w > h
-                val rail = if (wide && mode == TouchControlMode.TRACKPAD_RELATIVE) 64f else 0f
-                val pad = TrackpadLayout(w - rail, h, 1920, 1080, 1f, mode == TouchControlMode.TRACKPAD_RELATIVE, wide)
-                val controls = StreamControls(w, h, wide, false, mode, pad, bar, 0f)
-                assertEquals(mode != TouchControlMode.DIRECT_TOUCH && (wide || pad.visible), controls.leftKey.height > 0f)
-                assertEquals(!wide && pad.visible, controls.rightKey.height > 0f)
-                val taken = controls.others + controls.leftKey
-                var x = 0f
-                while (x <= w) {
-                    var y = 0f
-                    while (y <= h) {
-                        val rest = controls.rest(Offset(x, y))
-                        assertTrue(rest == controls.slot || rest.x == controls.travel.left || rest.x == controls.travel.right)
-                        val button = Rect(rest, 23.9f)
-                        assertTrue("$w x $h $mode $rest", taken.none { it.height > 0f && it.overlaps(button) })
-                        assertEquals(rest, controls.rest(rest))
-                        y += 30f
-                    }
-                    x += 30f
+    /** The controls stay on screen, apart from each other and off the picture. */
+    @Test fun dockNeverCoversThePicture() {
+        fun Rect.holds(other: Rect) = left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
+        for ((w, h) in listOf(320f to 548f, 360f to 740f, 411f to 860f, 800f to 1180f,
+            640f to 336f, 780f to 360f, 891f to 411f, 1280f to 760f)) {
+            val wide = w > h
+            val screen = Rect(0f, 0f, w, h)
+            for (housing in if (wide) listOf(0f, 48f) else listOf(0f)) for (mouseKey in listOf(false, true)) {
+                val dock = DockLayout(w, h, wide, housing, 24f, mouseKey)
+                val bar = dock.bar!!
+                val parts = listOfNotNull(bar, dock.leftKey, dock.fold)
+                assertEquals(wide, dock.fold != null)
+                // Phones 360 dp wide still get their mouse key.
+                assertEquals(mouseKey && wide && h >= 360f, dock.leftKey != null)
+                parts.forEachIndexed { index, part ->
+                    assertTrue("$w x $h $part", screen.holds(part) && part.width >= 44f && part.height >= 44f)
+                    assertFalse("$w x $h $part", part.overlaps(dock.canvas) || part.overlaps(dock.panel))
+                    parts.drop(index + 1).forEach { assertFalse("$w x $h", part.overlaps(it)) }
                 }
+                assertTrue(((if (wide) bar.height else bar.width) - 8f) / 5 >= if (wide && h < 400f) 44f else 48f)
+                if (!wide) assertEquals(w / 2, bar.center.x, 0.01f)
+                assertTrue(bar.left >= housing && screen.holds(dock.panel) && screen.holds(dock.canvas))
+
+                val folded = DockLayout(w, h, wide, housing, 24f, mouseKey, folded = true)
+                assertEquals(wide, folded.canvas == screen)
+                assertTrue(folded.leftKey == null && folded.fold.let { it == null || screen.holds(it) })
+                val typing = DockLayout(w, h, wide, housing, 24f, mouseKey, typing = true)
+                assertTrue(typing.bar == null && typing.fold == null && typing.canvas == screen)
             }
         }
     }
