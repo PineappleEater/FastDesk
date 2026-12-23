@@ -717,6 +717,7 @@ fun TerminalScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .imePadding()
         ) {
             // Single-row minimal top bar: Back | Session tabs | + shell menu

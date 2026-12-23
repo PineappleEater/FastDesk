@@ -9,8 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -340,42 +339,45 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
-                } else if (namespaceId != null && workspaceDraft == null) {
-                    HomeScreen(
-                        personal = personal,
-                        config = config,
-                        knownPeers = knownPeers,
-                        namespaceId = namespaceId!!,
-                        themePreference = themePref,
-                        onThemeCycle = { cycleTheme() },
-                        onEditWorkspace = { if (config.groupId.isBlank()) workspaceDraft = config else personal.visible = true },
-                        onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
-                        onConnectPeer = { peer, tunnel, trace ->
-                            activeTrace = trace
-                            activePeer = peer
-                            activeTunnel = tunnel
-                        },
-                        onOpenTerminal = { peer, tunnel ->
-                            activeTerminalPeer = peer
-                            activeTerminalTunnel = tunnel
-                        }
-                    )
-                } else {
-                    OnboardingScreen(
-                        personal = personal,
-                        config = workspaceDraft ?: config,
-                        onConfigChange = { if (workspaceDraft != null) workspaceDraft = it else config = it },
-                        onCancel = if (workspaceDraft != null) ({ workspaceDraft = null }) else null,
-                        onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
-                        themePreference = themePref,
-                        onThemeCycle = { cycleTheme() },
-                        onJoinWorkspace = { ns ->
-                            workspaceDraft?.let { config = it }
-                            workspaceDraft = null
-                            saveConfig(prefs, config)
-                            namespaceId = ns
-                        }
-                    )
+                // In landscape, the camera can be at either side of the page.
+                } else Box(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+                    if (namespaceId != null && workspaceDraft == null) {
+                        HomeScreen(
+                            personal = personal,
+                            config = config,
+                            knownPeers = knownPeers,
+                            namespaceId = namespaceId!!,
+                            themePreference = themePref,
+                            onThemeCycle = { cycleTheme() },
+                            onEditWorkspace = { if (config.groupId.isBlank()) workspaceDraft = config else personal.visible = true },
+                            onPeersDiscovered = { discovered -> mergeKnownPeers(discovered) },
+                            onConnectPeer = { peer, tunnel, trace ->
+                                activeTrace = trace
+                                activePeer = peer
+                                activeTunnel = tunnel
+                            },
+                            onOpenTerminal = { peer, tunnel ->
+                                activeTerminalPeer = peer
+                                activeTerminalTunnel = tunnel
+                            }
+                        )
+                    } else {
+                        OnboardingScreen(
+                            personal = personal,
+                            config = workspaceDraft ?: config,
+                            onConfigChange = { if (workspaceDraft != null) workspaceDraft = it else config = it },
+                            onCancel = if (workspaceDraft != null) ({ workspaceDraft = null }) else null,
+                            onAddKnownPeer = { peer -> mergeKnownPeer(peer) },
+                            themePreference = themePref,
+                            onThemeCycle = { cycleTheme() },
+                            onJoinWorkspace = { ns ->
+                                workspaceDraft?.let { config = it }
+                                workspaceDraft = null
+                                saveConfig(prefs, config)
+                                namespaceId = ns
+                            }
+                        )
+                    }
                 }
             }
         }
