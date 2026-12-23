@@ -1735,7 +1735,9 @@ struct StreamView: View {
             // Fade the timeline above both the video and its controls so the pad
             // cannot flash into view first. Keep the shortcut reachable while connecting.
             ZStack {
-                if reconnecting || streamEnded {
+                if reconnecting {
+                    reconnectingBar(top: edges.top)
+                } else if streamEnded {
                     streamLoadingOverlay
                 } else if !streamHasVideo {
                     ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
@@ -2428,23 +2430,37 @@ struct StreamView: View {
         }
     }
 
+    /// Sits above the last picture, which stays readable while the connection returns.
+    private func reconnectingBar(top: CGFloat) -> some View {
+        VStack {
+            HStack(spacing: 4) {
+                ProgressView().tint(.primary).controlSize(.small)
+                Text(link.online ? mobileActionLabel("正在重新连接", "Reconnecting")
+                                 : mobileActionLabel("没有网络", "No network"))
+                    .font(.subheadline.weight(.medium))
+                    .padding(.leading, 6)
+                Button(action: link.nudge) {
+                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(mobileActionLabel("立即重试", "Try now"))
+                Button(action: cancelReconnect) {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(mobileActionLabel("取消重连", "Stop reconnecting"))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 16)
+            .remoteSurface(Capsule())
+            .padding(.top, top + 8)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.28).allowsHitTesting(false))
+    }
+
     private var streamLoadingOverlay: some View {
         VStack(spacing: 12) {
-            if reconnecting {
-                ProgressView().tint(.primary)
-                Text(link.online ? mobileActionLabel("正在重新连接", "Reconnecting")
-                                 : mobileActionLabel("没有网络，恢复后自动重连", "No network. Reconnects when it returns"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                HStack(spacing: 12) {
-                    Button(mobileActionLabel("立即重试", "Try now"), action: link.nudge)
-                        .mobileButton(prominent: true)
-                    Button(mobileActionLabel("取消重连", "Stop reconnecting"), action: cancelReconnect)
-                        .mobileButton()
-                        .tint(.primary)
-                }
-                .controlSize(.small)
-            } else if streamEnded {
+            if streamEnded {
                 Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
                     .font(.title2)
                     .foregroundColor(.orange)
@@ -2652,7 +2668,7 @@ struct StreamView: View {
         onDisconnect()
     }
 
-    private func stopLiveStream() {
+    private func stopLiveStream(keepPicture: Bool = false) {
         syncStreamAudio(active: false)
         releaseInputState()
         inputSession.suspend()
@@ -2663,7 +2679,7 @@ struct StreamView: View {
             RustCoreBridge.stopStream()
             ownsStream = false
         }
-        inputSession.canvas?.resetVideoDecoder()
+        inputSession.canvas?.resetVideoDecoder(keepPicture: keepPicture)
     }
 
     private var streamAudioMuted: Bool {
@@ -2741,7 +2757,7 @@ struct StreamView: View {
             }
 
             if terminal {
-                stopLiveStream()
+                stopLiveStream(keepPicture: sawCoreVideo)
                 guard launchFailed ? sawCoreVideo : isCore, status?.host_refused != true,
                       status?.taken_over_by == nil,
                       let delay = plan.next(opened: sawCoreVideo) else {
@@ -2879,7 +2895,7 @@ struct StreamView: View {
             fallback_moonlight: fallbackMoonlight
         )
 
-        inputSession.canvas?.resetVideoDecoder()
+        inputSession.canvas?.resetVideoDecoder(keepPicture: automatic)
 
         do {
             streamGeneration = try RustCoreBridge.coreStartStream(coreReq)

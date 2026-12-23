@@ -20,13 +20,15 @@ use crate::stream_engine::{
 use crate::touch::{
     MoonlightInputEvent, BUTTON_ACTION_PRESS,
 };
+use crate::abr::{AdaptiveBitrateController, NetworkSample};
 use crate::tunnel::{build_endpoint_addr, classify_connection_path, parse_relay_url};
+pub use crate::wire::*;
 use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection, SendStream};
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,15 +44,6 @@ pub const CORE_PROTOCOL_VERSION: u16 = 1;
 /// Maximum JSON control frame size (256 KiB, matches `crates/core-proto::control::MAX_CONTROL_FRAME_BYTES`).
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 
-// ================= Wire Constants (exact match with crates/core-proto/src/wire.rs) =================
-
-pub const MAGIC_GOP_VIDEO_STREAM: u8 = 0xFB;
-const MAGIC_CLIPBOARD_STREAM: u8 = 0xFC;
-pub const MAGIC_MEDIA_DGRAM: u8 = 0xFD;
-pub const MAGIC_UNI_VIDEO: u8 = 0xFE;
-
-const CLIP_KIND_TEXT: u8 = 1;
-const MAX_CLIP_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UNCONFIRMED_CLIPBOARD_WRITES: usize = 64;
 const UNCONFIRMED_CLIPBOARD_TTL: Duration = Duration::from_secs(20);
 const CLIPBOARD_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -64,21 +57,6 @@ fn clipboard_ack_timeout(payload_len: usize) -> Duration {
         .saturating_add(Duration::from_secs(extra_secs))
         .min(CLIPBOARD_ACK_MAX_TIMEOUT)
 }
-
-pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
-pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
-pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
-
-pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
-pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
-pub const VIDEO_FLAG_FULL_RANGE: u8 = 1 << 2;
-pub const VIDEO_FLAG_CHROMA_444: u8 = 1 << 3;
-pub const VIDEO_FLAG_BIT_DEPTH_10: u8 = 1 << 4;
-
-pub const VIDEO_DGRAM_HEADER_LEN: usize = 20;
-pub const AUDIO_DGRAM_HEADER_LEN: usize = 12;
-pub const DEFAULT_MAX_VIDEO_SHARD_PAYLOAD: usize = 1120;
-pub const MAX_DATAGRAM_SHARDS_PER_FRAME: usize = 120;
 
 const INPUT_TAG_MOUSE_ABS: u8 = 1;
 const INPUT_TAG_MOUSE_REL: u8 = 2;
@@ -220,26 +198,7 @@ pub struct RemoteDisplayInfo {
     pub enabled: bool,
 }
 
-/// Wire codec enum — intentionally uses default PascalCase serde names (`"H264"`, `"Hevc"`, `"Av1"`)
-/// matching `crates/core-proto/src/wire.rs` byte-for-byte.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum VideoCodec {
-    H264 = 0,
-    Hevc = 1,
-    Av1 = 2,
-}
-
 impl VideoCodec {
-    pub fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::H264),
-            1 => Some(Self::Hevc),
-            2 => Some(Self::Av1),
-            _ => None,
-        }
-    }
-
     pub fn from_str_lossy(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "h264" | "h.264" | "avc" => Self::H264,
@@ -741,637 +700,6 @@ pub fn moonlight_event_to_core_input(ev: MoonlightInputEvent) -> Option<CoreInpu
     }
 }
 
-// ================= Video & Audio Wire Framing + Interleaved XOR-FEC Reassembler =================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VideoFrameMeta {
-    pub frame_id: u32,
-    pub codec: VideoCodec,
-    pub flags: u8,
-    pub capture_ts_us: u32,
-}
-
-impl VideoFrameMeta {
-    pub fn is_keyframe(&self) -> bool {
-        (self.flags & VIDEO_FLAG_KEYFRAME) != 0
-    }
-    pub fn is_config(&self) -> bool {
-        (self.flags & VIDEO_FLAG_CONFIG) != 0
-    }
-    pub fn is_chroma_444(&self) -> bool {
-        (self.flags & VIDEO_FLAG_CHROMA_444) != 0
-    }
-    pub fn is_10bit(&self) -> bool {
-        (self.flags & VIDEO_FLAG_BIT_DEPTH_10) != 0
-    }
-    pub fn is_full_range(&self) -> bool {
-        (self.flags & VIDEO_FLAG_FULL_RANGE) != 0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoFrame {
-    pub meta: VideoFrameMeta,
-    pub payload: Bytes,
-    pub recovered_via_fec: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioPacket {
-    pub seq: u16,
-    pub sample_rate: u32,
-    pub capture_ts_us: u32,
-    pub opus_payload: Bytes,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoShardHeader {
-    pub kind: u8,
-    pub flags: u8,
-    pub codec: VideoCodec,
-    pub frame_id: u32,
-    pub shard_idx: u16,
-    pub data_shards: u16,
-    pub parity_shards: u16,
-    pub payload_len: u16,
-    pub capture_ts_us: u32,
-}
-
-pub type PacketHeader = VideoShardHeader;
-
-/// Split an encoded video access unit into MTU-safe datagrams with stride-interleaved XOR-FEC
-/// parity shards (exact mirror of `crates/core-proto/src/wire.rs::packetize_video_frame`).
-pub fn packetize_video_frame(
-    meta: VideoFrameMeta,
-    payload: &[u8],
-    max_shard_payload: usize,
-    fec_group_size: u8,
-) -> Vec<Bytes> {
-    let chunk_cap = max_shard_payload.clamp(256, 60_000);
-    let data_chunks: Vec<&[u8]> = if payload.is_empty() {
-        vec![&[]]
-    } else {
-        payload.chunks(chunk_cap).collect()
-    };
-    let data_shards = data_chunks.len() as u16;
-    let group_sz = fec_group_size as usize;
-    let parity_shards: u16 = if group_sz > 0 && data_chunks.len() > 1 {
-        data_chunks.len().div_ceil(group_sz) as u16
-    } else {
-        0
-    };
-
-    let mut out = Vec::with_capacity(data_chunks.len() + parity_shards as usize);
-
-    for (idx, chunk) in data_chunks.iter().enumerate() {
-        let mut buf = BytesMut::with_capacity(VIDEO_DGRAM_HEADER_LEN + chunk.len());
-        buf.put_u8(MAGIC_MEDIA_DGRAM);
-        buf.put_u8(DGRAM_KIND_VIDEO_DATA);
-        buf.put_u8(meta.flags);
-        buf.put_u8(meta.codec as u8);
-        buf.put_u32(meta.frame_id);
-        buf.put_u16(idx as u16);
-        buf.put_u16(data_shards);
-        buf.put_u16(parity_shards);
-        buf.put_u16(chunk.len() as u16);
-        buf.put_u32(meta.capture_ts_us);
-        buf.put_slice(chunk);
-        out.push(buf.freeze());
-    }
-
-    if parity_shards > 0 {
-        let p = parity_shards as usize;
-        for g in 0..p {
-            let mut max_len = 0usize;
-            let mut idx = g;
-            while idx < data_chunks.len() {
-                max_len = max_len.max(data_chunks[idx].len());
-                idx += p;
-            }
-            if g >= data_chunks.len() {
-                break;
-            }
-            let mut xor_len: u16 = 0;
-            let mut xor_bytes = vec![0u8; max_len];
-            let mut idx = g;
-            while idx < data_chunks.len() {
-                let c = data_chunks[idx];
-                xor_len ^= c.len() as u16;
-                for (dst, src) in xor_bytes.iter_mut().zip(c.iter()) {
-                    *dst ^= *src;
-                }
-                idx += p;
-            }
-            let parity_payload_len = 2 + max_len;
-            let mut buf = BytesMut::with_capacity(VIDEO_DGRAM_HEADER_LEN + parity_payload_len);
-            buf.put_u8(MAGIC_MEDIA_DGRAM);
-            buf.put_u8(DGRAM_KIND_VIDEO_PARITY);
-            buf.put_u8(meta.flags);
-            buf.put_u8(meta.codec as u8);
-            buf.put_u32(meta.frame_id);
-            buf.put_u16(g as u16);
-            buf.put_u16(data_shards);
-            buf.put_u16(parity_shards);
-            buf.put_u16(parity_payload_len as u16);
-            buf.put_u32(meta.capture_ts_us);
-            buf.put_u16(xor_len);
-            buf.put_slice(&xor_bytes);
-            out.push(buf.freeze());
-        }
-    }
-
-    out
-}
-
-pub fn encode_audio_datagram(pkt: &AudioPacket) -> Bytes {
-    let mut buf = BytesMut::with_capacity(AUDIO_DGRAM_HEADER_LEN + pkt.opus_payload.len());
-    buf.put_u8(MAGIC_MEDIA_DGRAM);
-    buf.put_u8(DGRAM_KIND_AUDIO_OPUS);
-    buf.put_u16(pkt.seq);
-    buf.put_u32(pkt.sample_rate);
-    buf.put_u32(pkt.capture_ts_us);
-    buf.put_slice(&pkt.opus_payload);
-    buf.freeze()
-}
-
-pub enum ParsedMediaDatagram {
-    VideoShard {
-        header: VideoShardHeader,
-        payload: Bytes,
-    },
-    Audio(AudioPacket),
-}
-
-pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
-    if raw.len() < 2 || raw[0] != MAGIC_MEDIA_DGRAM {
-        return None;
-    }
-    match raw[1] {
-        DGRAM_KIND_VIDEO_DATA | DGRAM_KIND_VIDEO_PARITY => {
-            if raw.len() < VIDEO_DGRAM_HEADER_LEN {
-                return None;
-            }
-            let codec = VideoCodec::from_u8(raw[3])?;
-            let frame_id = u32::from_be_bytes(raw[4..8].try_into().ok()?);
-            let shard_idx = u16::from_be_bytes(raw[8..10].try_into().ok()?);
-            let data_shards = u16::from_be_bytes(raw[10..12].try_into().ok()?);
-            let parity_shards = u16::from_be_bytes(raw[12..14].try_into().ok()?);
-            let payload_len = u16::from_be_bytes(raw[14..16].try_into().ok()?);
-            let capture_ts_us = u32::from_be_bytes(raw[16..20].try_into().ok()?);
-            let body = raw.slice(VIDEO_DGRAM_HEADER_LEN..);
-            if body.len() != payload_len as usize || data_shards == 0 {
-                return None;
-            }
-            Some(ParsedMediaDatagram::VideoShard {
-                header: VideoShardHeader {
-                    kind: raw[1],
-                    flags: raw[2],
-                    codec,
-                    frame_id,
-                    shard_idx,
-                    data_shards,
-                    parity_shards,
-                    payload_len,
-                    capture_ts_us,
-                },
-                payload: body,
-            })
-        }
-        DGRAM_KIND_AUDIO_OPUS => {
-            if raw.len() < AUDIO_DGRAM_HEADER_LEN {
-                return None;
-            }
-            let seq = u16::from_be_bytes(raw[2..4].try_into().ok()?);
-            let sample_rate = u32::from_be_bytes(raw[4..8].try_into().ok()?);
-            let capture_ts_us = u32::from_be_bytes(raw[8..12].try_into().ok()?);
-            Some(ParsedMediaDatagram::Audio(AudioPacket {
-                seq,
-                sample_rate,
-                capture_ts_us,
-                opus_payload: raw.slice(AUDIO_DGRAM_HEADER_LEN..),
-            }))
-        }
-        _ => None,
-    }
-}
-
-pub fn encode_uni_video_frame(meta: VideoFrameMeta, payload: &[u8]) -> Bytes {
-    let mut buf = BytesMut::with_capacity(16 + payload.len());
-    buf.put_u8(MAGIC_UNI_VIDEO);
-    buf.put_u8(meta.flags);
-    buf.put_u8(meta.codec as u8);
-    buf.put_u8(0);
-    buf.put_u32(meta.frame_id);
-    buf.put_u32(meta.capture_ts_us);
-    buf.put_u32(payload.len() as u32);
-    buf.put_slice(payload);
-    buf.freeze()
-}
-
-pub fn decode_uni_video_frame(raw: Bytes) -> Option<VideoFrame> {
-    if raw.len() < 16 || raw[0] != MAGIC_UNI_VIDEO {
-        return None;
-    }
-    let flags = raw[1];
-    let codec = VideoCodec::from_u8(raw[2])?;
-    let frame_id = u32::from_be_bytes(raw[4..8].try_into().ok()?);
-    let capture_ts_us = u32::from_be_bytes(raw[8..12].try_into().ok()?);
-    let payload_len = u32::from_be_bytes(raw[12..16].try_into().ok()?) as usize;
-    if raw.len() != 16 + payload_len {
-        return None;
-    }
-    Some(VideoFrame {
-        meta: VideoFrameMeta {
-            frame_id,
-            codec,
-            flags,
-            capture_ts_us,
-        },
-        payload: raw.slice(16..),
-        recovered_via_fec: false,
-    })
-}
-
-pub fn encode_gop_stream_frame(meta: VideoFrameMeta, payload: &[u8]) -> Bytes {
-    let mut buf = BytesMut::with_capacity(16 + payload.len());
-    buf.put_u8(MAGIC_GOP_VIDEO_STREAM);
-    buf.put_u8(meta.flags);
-    buf.put_u8(meta.codec as u8);
-    buf.put_u8(0);
-    buf.put_u32(meta.frame_id);
-    buf.put_u32(meta.capture_ts_us);
-    buf.put_u32(payload.len() as u32);
-    buf.put_slice(payload);
-    buf.freeze()
-}
-
-pub fn decode_gop_stream_header(hdr: &[u8; 16]) -> Option<(VideoFrameMeta, usize)> {
-    if hdr[0] != MAGIC_GOP_VIDEO_STREAM {
-        return None;
-    }
-    let flags = hdr[1];
-    let codec = VideoCodec::from_u8(hdr[2])?;
-    let frame_id = u32::from_be_bytes(hdr[4..8].try_into().ok()?);
-    let capture_ts_us = u32::from_be_bytes(hdr[8..12].try_into().ok()?);
-    let payload_len = u32::from_be_bytes(hdr[12..16].try_into().ok()?) as usize;
-    if payload_len > 16 * 1024 * 1024 {
-        return None;
-    }
-    Some((
-        VideoFrameMeta {
-            frame_id,
-            codec,
-            flags,
-            capture_ts_us,
-        },
-        payload_len,
-    ))
-}
-
-struct InFlightFrame {
-    meta: VideoFrameMeta,
-    data_shards: usize,
-    parity_shards: usize,
-    received_data: usize,
-    data: Vec<Option<Bytes>>,
-    parity: Vec<Option<Bytes>>,
-    first_seen: Instant,
-    used_fec: bool,
-}
-
-impl InFlightFrame {
-    fn try_recover_with_fec(&mut self) {
-        if self.parity_shards == 0 || self.received_data >= self.data_shards {
-            return;
-        }
-        let p = self.parity_shards;
-        for g in 0..p {
-            let Some(ref parity_buf) = self.parity[g] else {
-                continue;
-            };
-            if parity_buf.len() < 2 || g >= self.data_shards {
-                continue;
-            }
-            let mut missing_idx: Option<usize> = None;
-            let mut missing_count = 0usize;
-            let mut i = g;
-            while i < self.data_shards {
-                if self.data[i].is_none() {
-                    missing_idx = Some(i);
-                    missing_count += 1;
-                }
-                i += p;
-            }
-            if missing_count != 1 {
-                continue;
-            }
-            let m = missing_idx.unwrap();
-            let mut rec_len = u16::from_be_bytes([parity_buf[0], parity_buf[1]]);
-            let mut rec = parity_buf[2..].to_vec();
-            let mut i = g;
-            while i < self.data_shards {
-                if i != m {
-                    if let Some(ref other) = self.data[i] {
-                        rec_len ^= other.len() as u16;
-                        for (dst, src) in rec.iter_mut().zip(other.iter()) {
-                            *dst ^= *src;
-                        }
-                    }
-                }
-                i += p;
-            }
-            let final_len = rec_len as usize;
-            if final_len <= rec.len() {
-                rec.truncate(final_len);
-                self.data[m] = Some(Bytes::from(rec));
-                self.received_data += 1;
-                self.used_fec = true;
-            }
-        }
-    }
-
-    fn assemble(self) -> VideoFrame {
-        let total: usize = self
-            .data
-            .iter()
-            .filter_map(|s| s.as_ref().map(|b| b.len()))
-            .sum();
-        let mut out = BytesMut::with_capacity(total);
-        for shard in self.data.into_iter().flatten() {
-            out.put_slice(&shard);
-        }
-        VideoFrame {
-            meta: self.meta,
-            payload: out.freeze(),
-            recovered_via_fec: self.used_fec,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct ReassembleEvent {
-    pub frames: Vec<VideoFrame>,
-    pub dropped_frames: u32,
-    pub request_idr: bool,
-}
-
-pub struct VideoReassembler {
-    in_flight: BTreeMap<u32, InFlightFrame>,
-    ready: BTreeMap<u32, (VideoFrame, Instant)>,
-    last_emitted_frame_id: Option<u32>,
-    last_keyframe_id: Option<u32>,
-    awaiting_keyframe: bool,
-    interval_emitted: u64,
-    interval_dropped: u64,
-    max_frame_age: Duration,
-    max_reorder_wait: Duration,
-    max_in_flight: usize,
-}
-
-impl Default for VideoReassembler {
-    fn default() -> Self {
-        Self::new(Duration::from_millis(80), 12)
-    }
-}
-
-impl VideoReassembler {
-    pub fn new(max_frame_age: Duration, max_in_flight: usize) -> Self {
-        Self {
-            in_flight: BTreeMap::new(),
-            ready: BTreeMap::new(),
-            last_emitted_frame_id: None,
-            last_keyframe_id: None,
-            awaiting_keyframe: true,
-            interval_emitted: 0,
-            interval_dropped: 0,
-            max_frame_age,
-            max_reorder_wait: Duration::from_millis(24),
-            max_in_flight: max_in_flight.max(6),
-        }
-    }
-
-    pub fn mark_awaiting_keyframe(&mut self) {
-        self.awaiting_keyframe = true;
-        self.ready.clear();
-    }
-
-    pub fn take_loss_ppm(&mut self) -> u32 {
-        let total = self.interval_emitted + self.interval_dropped;
-        let ppm = if total > 0 {
-            ((self.interval_dropped.saturating_mul(1_000_000)) / total).min(1_000_000) as u32
-        } else {
-            0
-        };
-        self.interval_emitted = 0;
-        self.interval_dropped = 0;
-        ppm
-    }
-
-    fn drain_ready_in_order(&mut self, ev: &mut ReassembleEvent) {
-        while let Some(last) = self.last_emitted_frame_id {
-            let next_id = last.wrapping_add(1);
-            if let Some((f, _)) = self.ready.remove(&next_id) {
-                self.in_flight.remove(&next_id);
-                self.last_emitted_frame_id = Some(next_id);
-                self.interval_emitted += 1;
-                ev.frames.push(f);
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn check_reorder_timeout(&mut self, ev: &mut ReassembleEvent) {
-        if self.ready.is_empty() || self.awaiting_keyframe {
-            return;
-        }
-        let now = Instant::now();
-        let oldest_age = self
-            .ready
-            .values()
-            .map(|(_, ts)| now.duration_since(*ts))
-            .max()
-            .unwrap_or_default();
-        if oldest_age >= self.max_reorder_wait || self.ready.len() >= 5 {
-            let drop_cnt = self.ready.len().max(1) as u32;
-            self.ready.clear();
-            self.in_flight.clear();
-            ev.dropped_frames += drop_cnt;
-            self.interval_dropped += drop_cnt as u64;
-            self.awaiting_keyframe = true;
-            ev.request_idr = true;
-        }
-    }
-
-    fn on_frame_completed(&mut self, frame: VideoFrame, ev: &mut ReassembleEvent) {
-        let completed_id = frame.meta.frame_id;
-        let is_kf = frame.meta.is_keyframe();
-
-        if is_kf {
-            if let Some(last_kf) = self.last_keyframe_id {
-                if completed_id <= last_kf && last_kf.wrapping_sub(completed_id) < 10_000 {
-                    return;
-                }
-            }
-            let stale_if: Vec<u32> = self
-                .in_flight
-                .keys()
-                .copied()
-                .filter(|&k| k <= completed_id && completed_id.wrapping_sub(k) < 10_000)
-                .collect();
-            for k in stale_if {
-                self.in_flight.remove(&k);
-            }
-            let stale_r: Vec<u32> = self
-                .ready
-                .keys()
-                .copied()
-                .filter(|&k| k <= completed_id && completed_id.wrapping_sub(k) < 10_000)
-                .collect();
-            for k in stale_r {
-                self.ready.remove(&k);
-            }
-            self.awaiting_keyframe = false;
-            self.last_keyframe_id = Some(completed_id);
-            self.last_emitted_frame_id = Some(completed_id);
-            self.interval_emitted += 1;
-            ev.frames.push(frame);
-            self.drain_ready_in_order(ev);
-            return;
-        }
-
-        if let Some(last) = self.last_emitted_frame_id {
-            if completed_id <= last && last.wrapping_sub(completed_id) < 10_000 {
-                return;
-            }
-        }
-
-        if self.awaiting_keyframe {
-            ev.request_idr = true;
-            return;
-        }
-
-        let is_exact_next = self
-            .last_emitted_frame_id
-            .map(|prev| completed_id == prev.wrapping_add(1))
-            .unwrap_or(false);
-        if is_exact_next {
-            self.last_emitted_frame_id = Some(completed_id);
-            self.interval_emitted += 1;
-            ev.frames.push(frame);
-            self.drain_ready_in_order(ev);
-        } else {
-            self.ready
-                .entry(completed_id)
-                .or_insert((frame, Instant::now()));
-            self.check_reorder_timeout(ev);
-        }
-    }
-
-    pub fn push_shard(&mut self, header: VideoShardHeader, payload: Bytes) -> ReassembleEvent {
-        let mut ev = ReassembleEvent::default();
-
-        if let Some(last) = self.last_emitted_frame_id {
-            if header.frame_id <= last && (last.wrapping_sub(header.frame_id) < 10_000) {
-                return ev;
-            }
-        }
-        if self.ready.contains_key(&header.frame_id) {
-            return ev;
-        }
-
-        let ds = header.data_shards as usize;
-        let ps = header.parity_shards as usize;
-        if ds == 0 || ds > 4096 || ps > 2048 {
-            return ev;
-        }
-
-        let entry = self
-            .in_flight
-            .entry(header.frame_id)
-            .or_insert_with(|| InFlightFrame {
-                meta: VideoFrameMeta {
-                    frame_id: header.frame_id,
-                    codec: header.codec,
-                    flags: header.flags,
-                    capture_ts_us: header.capture_ts_us,
-                },
-                data_shards: ds,
-                parity_shards: ps,
-                received_data: 0,
-                data: vec![None; ds],
-                parity: vec![None; ps],
-                first_seen: Instant::now(),
-                used_fec: false,
-            });
-
-        let idx = header.shard_idx as usize;
-        match header.kind {
-            DGRAM_KIND_VIDEO_DATA if idx < entry.data_shards => {
-                if entry.data[idx].is_none() {
-                    entry.data[idx] = Some(payload);
-                    entry.received_data += 1;
-                }
-            }
-            DGRAM_KIND_VIDEO_PARITY if idx < entry.parity_shards => {
-                if entry.parity[idx].is_none() {
-                    entry.parity[idx] = Some(payload);
-                }
-            }
-            _ => return ev,
-        }
-
-        entry.try_recover_with_fec();
-
-        if entry.received_data == entry.data_shards {
-            let completed = self.in_flight.remove(&header.frame_id).unwrap();
-            self.on_frame_completed(completed.assemble(), &mut ev);
-        } else {
-            self.gc_expired(&mut ev);
-            self.check_reorder_timeout(&mut ev);
-        }
-
-        ev
-    }
-
-    pub fn push_external_frame(&mut self, frame: VideoFrame) -> ReassembleEvent {
-        let mut ev = ReassembleEvent::default();
-        self.in_flight.remove(&frame.meta.frame_id);
-        self.on_frame_completed(frame, &mut ev);
-        ev
-    }
-
-    fn gc_expired(&mut self, ev: &mut ReassembleEvent) {
-        let now = Instant::now();
-        let expired: Vec<u32> = self
-            .in_flight
-            .iter()
-            .filter(|(_, f)| now.duration_since(f.first_seen) > self.max_frame_age)
-            .map(|(&k, _)| k)
-            .collect();
-        for k in expired {
-            self.in_flight.remove(&k);
-            ev.dropped_frames += 1;
-            self.interval_dropped += 1;
-            self.awaiting_keyframe = true;
-            self.ready.clear();
-            ev.request_idr = true;
-        }
-        while self.in_flight.len() > self.max_in_flight {
-            if let Some(&oldest) = self.in_flight.keys().next() {
-                self.in_flight.remove(&oldest);
-                ev.dropped_frames += 1;
-                self.interval_dropped += 1;
-                self.awaiting_keyframe = true;
-                self.ready.clear();
-                ev.request_idr = true;
-            } else {
-                break;
-            }
-        }
-    }
-}
-
 // ================= Low-Level CoreClientSession =================
 
 pub struct CoreClientStreams {
@@ -1535,6 +863,7 @@ pub struct CoreClientSession {
     reader_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     reassembler: Arc<Mutex<VideoReassembler>>,
     last_idr_req: Arc<Mutex<Option<Instant>>>,
+    video_rx_bytes: Arc<AtomicU64>,
 }
 
 impl CoreClientSession {
@@ -1612,6 +941,7 @@ impl CoreClientSession {
         let reassembler = Arc::new(Mutex::new(VideoReassembler::default()));
         let ctrl_send_arc = Arc::new(AsyncMutex::new(ctrl_send));
         let last_idr_req = Arc::new(Mutex::new(None));
+        let video_rx_bytes = Arc::new(AtomicU64::new(0));
 
         let mut tasks = Vec::new();
 
@@ -1641,35 +971,56 @@ impl CoreClientSession {
         let reasm_dg = Arc::clone(&reassembler);
         let ctrl_dg = Arc::clone(&ctrl_send_arc);
         let idr_dg = Arc::clone(&last_idr_req);
+        let bytes_dg = Arc::clone(&video_rx_bytes);
         tasks.push(tokio::spawn(async move {
-            while let Ok(raw) = conn_dg.read_datagram().await {
-                match parse_media_datagram(raw) {
-                    Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
-                        let need_idr_reason: Option<&'static str> = {
-                            let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
-                            let ev = g.push_shard(header, payload);
-                            let mut reason = if ev.request_idr {
-                                Some("unrecoverable_loss")
-                            } else {
-                                None
-                            };
-                            for frame in ev.frames {
-                                if v_tx_dg.try_send(frame).is_err() {
-                                    g.mark_awaiting_keyframe();
-                                    reason = Some("client_queue_full");
-                                    break;
+            let mut nack_tick = tokio::time::interval(Duration::from_millis(4));
+            nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut rtt_read: Option<Instant> = None;
+            loop {
+                let (nacks, reason, gap) = tokio::select! {
+                    biased;
+                    raw = conn_dg.read_datagram() => {
+                        let Ok(raw) = raw else { break };
+                        match parse_media_datagram(raw) {
+                            Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
+                                bytes_dg.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                                let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
+                                let ev = g.push_shard(header, payload);
+                                let mut reason = ev.request_idr.then_some("unrecoverable_loss");
+                                for frame in ev.frames {
+                                    if v_tx_dg.try_send(frame).is_err() {
+                                        g.mark_awaiting_keyframe();
+                                        reason = Some("client_queue_full");
+                                        break;
+                                    }
                                 }
+                                (ev.nacks, reason, g.keyframe_request_gap())
                             }
-                            reason
-                        };
-                        if let Some(reason) = need_idr_reason {
-                            fire_idr_throttled(&ctrl_dg, &idr_dg, reason, Duration::from_millis(65));
+                            Some(ParsedMediaDatagram::Audio(pkt)) => {
+                                let _ = a_tx_dg.try_send(pkt);
+                                continue;
+                            }
+                            Some(ParsedMediaDatagram::VideoNack(_)) | None => continue,
                         }
                     }
-                    Some(ParsedMediaDatagram::Audio(pkt)) => {
-                        let _ = a_tx_dg.try_send(pkt);
+                    _ = nack_tick.tick() => {
+                        let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
+                        if rtt_read.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
+                            rtt_read = Some(Instant::now());
+                            let (_, ms) = classify_connection_path(&conn_dg);
+                            if ms > 0 {
+                                g.set_path_rtt(Duration::from_millis(ms.into()));
+                            }
+                        }
+                        let ev = g.poll_nacks();
+                        (ev.nacks, ev.request_idr.then_some("reassembler_timeout"), g.keyframe_request_gap())
                     }
-                    None => {}
+                };
+                for nack in nacks {
+                    let _ = conn_dg.send_datagram(encode_video_nack_datagram(&nack));
+                }
+                if let Some(reason) = reason {
+                    fire_idr_throttled(&ctrl_dg, &idr_dg, reason, gap);
                 }
             }
         }));
@@ -1680,18 +1031,21 @@ impl CoreClientSession {
         let reasm_uni = Arc::clone(&reassembler);
         let ctrl_uni = Arc::clone(&ctrl_send_arc);
         let idr_uni = Arc::clone(&last_idr_req);
+        let bytes_uni = Arc::clone(&video_rx_bytes);
         tasks.push(tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
                 let v_tx_c = v_tx_uni.clone();
                 let reasm_c = Arc::clone(&reasm_uni);
                 let ctrl_c = Arc::clone(&ctrl_uni);
                 let idr_c = Arc::clone(&idr_uni);
+                let bytes_c = Arc::clone(&bytes_uni);
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv.read_exact(&mut magic).await.is_err() {
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
+                        bytes_c.fetch_add(frame.payload.len() as u64, Ordering::Relaxed);
                         let mut g = reasm_c.lock().unwrap_or_else(|e| e.into_inner());
                         let ev = g.push_external_frame(frame);
                         let mut reason = if ev.request_idr {
@@ -1725,7 +1079,8 @@ impl CoreClientSession {
                                 recovered_via_fec: false,
                             };
                             if let Some(reason) = push_frame(frame) {
-                                fire_idr_throttled(&ctrl_c, &idr_c, reason, Duration::from_millis(65));
+                                let gap = reasm_c.lock().unwrap_or_else(|e| e.into_inner()).keyframe_request_gap();
+                                fire_idr_throttled(&ctrl_c, &idr_c, reason, gap);
                             }
                         }
                     } else if magic[0] == MAGIC_CLIPBOARD_STREAM {
@@ -1740,7 +1095,8 @@ impl CoreClientSession {
                             full.extend_from_slice(&rest);
                             if let Some(frame) = decode_uni_video_frame(Bytes::from(full)) {
                                 if let Some(reason) = push_frame(frame) {
-                                    fire_idr_throttled(&ctrl_c, &idr_c, reason, Duration::from_millis(65));
+                                    let gap = reasm_c.lock().unwrap_or_else(|e| e.into_inner()).keyframe_request_gap();
+                                fire_idr_throttled(&ctrl_c, &idr_c, reason, gap);
                                 }
                             }
                         }
@@ -1760,6 +1116,7 @@ impl CoreClientSession {
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
                 last_idr_req,
+                video_rx_bytes,
             },
             CoreClientStreams {
                 video_rx,
@@ -2167,6 +1524,7 @@ struct ActiveCoreHandle {
     #[cfg(target_os = "android")]
     route_watch: crate::route_watch::RouteWatch,
     input_tx: mpsc::Sender<Vec<CoreInputEvent>>,
+    abr: Mutex<AdaptiveBitrateController>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
 }
@@ -2231,8 +1589,10 @@ async fn build_core_iroh_endpoint(
     secret_key_bytes: Option<[u8; 32]>,
 ) -> Result<Endpoint, String> {
     let transport_cfg = iroh::endpoint::QuicTransportConfig::builder()
-        .stream_receive_window((16 * 1024 * 1024u32).into())
-        .receive_window((32 * 1024 * 1024u32).into())
+        // Whatever fits here can queue up on a slow relay before the host notices, and
+        // adds to the delay. 192 KiB still carries 15 Mbps over a 100 ms round trip.
+        .stream_receive_window((192 * 1024u32).into())
+        .receive_window((1024 * 1024u32).into())
         .send_window(16 * 1024 * 1024)
         .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
         .datagram_send_buffer_size(2 * 1024 * 1024)
@@ -2348,7 +1708,12 @@ async fn establish_core_session(
         });
     }
 
-    let spec = req.to_stream_spec();
+    let mut spec = req.to_stream_spec();
+    let (route, rtt) = classify_connection_path(&conn);
+    let ceiling = spec.bitrate_kbps;
+    let mut abr = AdaptiveBitrateController::for_stream_start(0, spec.chroma444, route == "relay", Some(rtt));
+    abr.set_ceiling(ceiling, false);
+    spec.bitrate_kbps = abr.current_bitrate_kbps();
     let client_os = req
         .client_os
         .as_deref()
@@ -2438,6 +1803,7 @@ async fn establish_core_session(
         #[cfg(target_os = "android")]
         route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, session_arc.connection()),
         input_tx,
+        abr: Mutex::new(abr),
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),
     });
@@ -2725,6 +2091,8 @@ async fn establish_core_session(
     let t_ping = tokio::spawn(async move {
         let seq = AtomicU64::new(1);
         let mut link = crate::liveness::Liveness::new(crate::liveness::received(sess_ping.connection()));
+        let mut last_nacked = 0u64;
+        let mut sampled = Instant::now();
         loop {
             tokio::time::sleep(link.wait()).await;
             if h_ping.closed.load(Ordering::Relaxed)
@@ -2739,6 +2107,35 @@ async fn establish_core_session(
             }
             let s = seq.fetch_add(1, Ordering::Relaxed);
             let (mode, ms) = classify_connection_path(sess_ping.connection());
+            // Without these samples a phone keeps asking a slow link for more than it can carry.
+            let bytes = sess_ping.video_rx_bytes.swap(0, Ordering::Relaxed);
+            let window = sampled.elapsed().as_millis().max(1) as u64;
+            sampled = Instant::now();
+            if let Some(rtt_ms) = stream_engine::core_rtt(my_gen, ms) {
+                let (loss_ppm, nacked) = {
+                    let mut g = sess_ping.reassembler.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.take_loss_ppm(), g.smoothness_stats().0)
+                };
+                let sample = NetworkSample {
+                    rtt_ms,
+                    loss_ppm,
+                    is_relay: mode == "relay",
+                    client_queue_frames: None,
+                    observed_rx_kbps: Some((bytes * 8 / window).min(u32::MAX as u64) as u32),
+                };
+                let (before, next) = {
+                    let mut abr = h_ping.abr.lock().unwrap_or_else(|e| e.into_inner());
+                    let before = abr.current_bitrate_kbps();
+                    (before, abr.on_sample_with_nack_recoveries(sample, nacked - last_nacked))
+                };
+                last_nacked = nacked;
+                if next.target_bitrate_kbps != before {
+                    let _ = sess_ping.send_control(ControlMessage::SetBitrate { bitrate_kbps: next.target_bitrate_kbps }).await;
+                }
+                if next.changed {
+                    let _ = sess_ping.send_control(ControlMessage::SetFec { group_size: next.fec_group_size }).await;
+                }
+            }
             stream_engine::update_core_metrics(
                 my_gen,
                 stream_engine::CoreMetric::Probe(s, mode, ms),
@@ -3078,8 +2475,13 @@ pub async fn core_set_privacy(enabled: bool) -> Result<(), String> {
 }
 
 pub async fn core_set_bitrate(bitrate_kbps: u32) -> Result<(), String> {
-    let kbps = bitrate_kbps.clamp(1_000, 200_000);
     let h = active_handle()?;
+    let relay = classify_connection_path(h.session.connection()).0 == "relay";
+    let kbps = {
+        let mut abr = h.abr.lock().unwrap_or_else(|e| e.into_inner());
+        abr.set_ceiling(bitrate_kbps.clamp(1_000, 200_000), !relay);
+        abr.current_bitrate_kbps()
+    };
     h.session
         .send_control(ControlMessage::SetBitrate { bitrate_kbps: kbps })
         .await

@@ -84,6 +84,114 @@ fn now_unix_us() -> u64 {
         .unwrap_or(0)
 }
 
+/// Matches `datagram_send_buffer_size` of the endpoints in `fastdesk-p2p`.
+const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
+const MAX_SEND_DELAY: Duration = Duration::from_millis(120);
+const RATE_WINDOW: Duration = Duration::from_millis(400);
+
+fn selected_rtt(conn: &Connection) -> Option<Duration> {
+    conn.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt()).filter(|rtt| !rtt.is_zero())
+}
+
+/// Measures how long video has been waiting in the QUIC send queue. An estimate from the
+/// congestion window can be wrong by seconds.
+#[derive(Default)]
+struct SendQueue {
+    /// When each frame was queued, and the total number of bytes queued up to its end.
+    frames: VecDeque<(Instant, u64)>,
+    queued: u64,
+    /// How much had left at recent moments, for the rate the path really carries.
+    left: VecDeque<(Instant, u64)>,
+}
+
+impl SendQueue {
+    fn pushed(&mut self, bytes: usize, now: Instant) {
+        self.queued += bytes as u64;
+        self.frames.push_back((now, self.queued));
+    }
+
+    /// `unsent` is what the connection still holds. Zero once everything has left.
+    fn delay(&mut self, unsent: usize, now: Instant) -> Duration {
+        let left = self.queued.saturating_sub(unsent as u64);
+        while self.frames.front().is_some_and(|(_, end)| *end <= left) {
+            self.frames.pop_front();
+        }
+        self.left.push_back((now, left));
+        while self.left.len() > 2 && now.saturating_duration_since(self.left[1].0) >= RATE_WINDOW {
+            self.left.pop_front();
+        }
+        self.frames.front().map_or(Duration::ZERO, |(at, _)| now.saturating_duration_since(*at))
+    }
+}
+
+/// An empty queue still reports a few bytes of bookkeeping as used.
+impl SendQueue {
+    fn carried_kbps(&self) -> Option<u32> {
+        let ((from, a), (to, b)) = (self.left.front()?, self.left.back()?);
+        let ms = to.saturating_duration_since(*from).as_millis() as u64;
+        (ms >= 100).then(|| ((b - a) * 8 / ms) as u32)
+    }
+}
+
+/// The client chooses the bitrate, but learns about a full send queue much later than the
+/// host. Until the queue is short again, the host encodes less than it was asked to.
+#[derive(Default)]
+struct RateLimit {
+    wanted: u32,
+    limit: Option<u32>,
+    changed: Option<Instant>,
+}
+
+impl RateLimit {
+    fn target(&self) -> u32 {
+        self.limit.map_or(self.wanted, |limit| limit.min(self.wanted))
+    }
+
+    /// Returns the new bitrate when the encoder has to change.
+    fn observe(&mut self, waiting: Duration, carried_kbps: Option<u32>, now: Instant) -> Option<u32> {
+        let before = self.target();
+        let since = self.changed.map(|at| now.saturating_duration_since(at));
+        if waiting > MAX_SEND_DELAY {
+            let carried = carried_kbps?;
+            if since.is_some_and(|t| t < RATE_WINDOW) {
+                return None;
+            }
+            // Leave room for parity shards, headers and the backlog itself.
+            self.limit = Some((carried * 6 / 10).clamp(1_000, before.max(1_000)));
+            self.changed = Some(now);
+        } else if waiting < MAX_SEND_DELAY / 3 && since.is_some_and(|t| t >= Duration::from_secs(1)) {
+            self.limit = self.limit.map(|limit| limit * 5 / 4).filter(|limit| *limit < self.wanted);
+            self.changed = self.limit.map(|_| now);
+        }
+        Some(self.target()).filter(|next| *next != before)
+    }
+}
+
+fn unsent(conn: &Connection) -> usize {
+    DATAGRAM_SEND_BUFFER.saturating_sub(conn.datagram_send_buffer_space() + 64)
+}
+
+/// Asks the host for a keyframe without blocking the media readers.
+fn request_keyframe(
+    reason: &'static str,
+    gap: Duration,
+    ctrl: &Arc<AsyncMutex<SendStream>>,
+    last: &Mutex<Option<Instant>>,
+) {
+    {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < gap) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let ctrl = Arc::clone(ctrl);
+    tokio::spawn(async move {
+        let mut w = ctrl.lock().await;
+        let _ = write_json_frame(&mut *w, &ControlMessage::ForceIdr { reason: reason.into() }).await;
+    });
+}
+
 /// Platform-specific encoder session (implemented by `host-mac`, `host-win`, or test doubles).
 pub trait CoreEncoderSession: Send + Sync {
     /// Dynamically adjust target encoder bitrate in-place (0 stream restart!).
@@ -254,11 +362,27 @@ struct CoreFrameSinkInner {
     #[cfg(test)]
     stream_fallbacks: AtomicU32,
     awaiting_clean_idr: AtomicBool,
+    keyframe_busy_until: Mutex<Option<Instant>>,
+    rate: Mutex<RateLimit>,
+    rate_cb: Mutex<Option<Arc<dyn Fn(u32) + Send + Sync>>>,
     idr_cb: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     tx_queue: mpsc::Sender<(VideoFrameMeta, Bytes)>,
 }
 
 impl CoreFrameSinkInner {
+    fn limit_rate(&self, waiting: Duration, carried_kbps: Option<u32>) {
+        let mut rate = self.rate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(kbps) = rate.observe(waiting, carried_kbps, Instant::now()) {
+            if let Some(cb) = self.rate_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                cb(kbps);
+            }
+        }
+    }
+
+    fn keyframe_busy(&self, time: Duration) {
+        *self.keyframe_busy_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + time);
+    }
+
     fn trigger_host_idr_recovery(&self) {
         self.awaiting_clean_idr.store(true, Ordering::Release);
         if let Ok(g) = self.idr_cb.lock() {
@@ -285,6 +409,9 @@ impl CoreFrameSink {
             #[cfg(test)]
             stream_fallbacks: AtomicU32::new(0),
             awaiting_clean_idr: AtomicBool::new(false),
+            keyframe_busy_until: Mutex::new(None),
+            rate: Mutex::default(),
+            rate_cb: Mutex::new(None),
             idr_cb: Mutex::new(None),
             tx_queue,
         });
@@ -299,6 +426,8 @@ impl CoreFrameSink {
             let mut cached_is_relay = true;
             let mut last_path_check_gen = 0u32;
             let mut frames_since_path_check = 0u32;
+            let mut keyframe_leaving = false;
+            let mut queue = SendQueue::default();
 
             while let Some((meta, payload)) = rx_queue.recv().await {
                 let Some(st) = weak.upgrade() else {
@@ -341,8 +470,33 @@ impl CoreFrameSink {
                     if let Some((_, mut old)) = active_stream.take() {
                         let _ = old.finish();
                     }
+                    // A full queue sheds its oldest datagrams, a piece of every frame, and the
+                    // picture never recovers. Drop whole frames early and start afresh instead.
+                    // On a slow link a keyframe alone takes longer than that. Let it through.
+                    let waiting = queue.delay(unsent(&conn), Instant::now());
+                    if waiting.is_zero() && keyframe_leaving {
+                        keyframe_leaving = false;
+                        st.keyframe_busy(selected_rtt(&conn).unwrap_or_default());
+                    }
+                    st.limit_rate(waiting, queue.carried_kbps());
+                    if waiting > if keyframe_leaving { MAX_SEND_DELAY * 6 } else { MAX_SEND_DELAY * 2 } {
+                        while !queue.delay(unsent(&conn), Instant::now()).is_zero()
+                            && conn.close_reason().is_none()
+                        {
+                            while rx_queue.try_recv().is_ok() {}
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        keyframe_leaving = false;
+                        st.trigger_host_idr_recovery();
+                        continue;
+                    }
+                    if meta.is_keyframe() {
+                        keyframe_leaving = true;
+                        st.keyframe_busy(MAX_SEND_DELAY * 6);
+                    }
                     let dgrams = packetize_video_frame(meta, &payload, shard_cap, fec_g);
                     let total = dgrams.len();
+                    queue.pushed(dgrams.iter().map(Bytes::len).sum(), Instant::now());
                     let data_cnt = dgrams
                         .iter()
                         .take_while(|pkt| pkt.get(1).copied() == Some(DGRAM_KIND_VIDEO_DATA))
@@ -461,6 +615,19 @@ impl CoreFrameSink {
         Self { inner }
     }
 
+    /// `cb` changes the encoder bitrate while the path carries less than the client asked for.
+    fn set_rate_callback(&self, wanted_kbps: u32, cb: Arc<dyn Fn(u32) + Send + Sync>) {
+        self.inner.rate.lock().unwrap_or_else(|e| e.into_inner()).wanted = wanted_kbps;
+        *self.inner.rate_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    /// Takes the client's bitrate and returns what the encoder may use now.
+    fn allowed_bitrate(&self, wanted_kbps: u32) -> u32 {
+        let mut rate = self.inner.rate.lock().unwrap_or_else(|e| e.into_inner());
+        rate.wanted = wanted_kbps;
+        rate.target()
+    }
+
     pub fn set_idr_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut g) = self.inner.idr_cb.lock() {
             *g = Some(cb);
@@ -564,6 +731,15 @@ impl CoreFrameSink {
                 Err("video sender task closed".into())
             }
         }
+    }
+
+    /// A keyframe is still on its way. Another one would only delay both.
+    pub fn keyframe_on_its_way(&self) -> bool {
+        self.inner
+            .keyframe_busy_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|until| Instant::now() < until)
     }
 
     pub fn take_idr_recovery_needed(&self) -> bool {
@@ -893,6 +1069,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     let enc_arc = Arc::new(enc);
                     let enc_idr = Arc::clone(&enc_arc);
                     sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
+                    let enc_rate = Arc::clone(&enc_arc);
+                    let rate_cb = Arc::new(move |kbps| drop(enc_rate.set_bitrate(kbps)));
+                    sink.set_rate_callback(neg.bitrate_kbps, rate_cb);
                     let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
                     let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
                     let conn_arc = Arc::new(RwLock::new(conn.clone()));
@@ -1070,6 +1249,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         let enc_arc = Arc::new(enc);
                         let enc_idr = Arc::clone(&enc_arc);
                         sink.set_idr_callback(Arc::new(move || enc_idr.force_idr()));
+                        let enc_rate = Arc::clone(&enc_arc);
+                        let rate_cb = Arc::new(move |kbps| drop(enc_rate.set_bitrate(kbps)));
+                        sink.set_rate_callback(neg.bitrate_kbps, rate_cb);
                         let ctrl_arc = Arc::new(AsyncMutex::new(ctrl_send));
                         let deduper = Arc::new(Mutex::new(HostInputDeduper::default()));
                         let conn_arc = Arc::new(RwLock::new(conn.clone()));
@@ -1380,7 +1562,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
             match msg {
                 ControlMessage::SetBitrate { bitrate_kbps } => {
-                    if encoder.set_bitrate(bitrate_kbps).is_ok() {
+                    if encoder.set_bitrate(sink.allowed_bitrate(bitrate_kbps)).is_ok() {
                         let mut w = ctrl_send_arc.lock().await;
                         let _ = write_json_frame(
                             &mut *w,
@@ -1390,7 +1572,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     }
                 }
                 ControlMessage::ForceIdr { .. } => {
-                    encoder.force_idr();
+                    if !sink.keyframe_on_its_way() {
+                        encoder.force_idr();
+                    }
                 }
                 ControlMessage::SetDisplay {
                     width,
@@ -2220,37 +2404,10 @@ impl CoreClientSession {
         let reasm_dg = Arc::clone(&self.reassembler);
         let ctrl_send_idr = Arc::clone(&self.ctrl_send);
         let last_idr_dg = Arc::clone(&self.last_idr_req);
-        let trigger_idr_nonblocking =
-            move |reason: &'static str, ctrl_arc: &Arc<AsyncMutex<SendStream>>, gate: &Arc<Mutex<Option<Instant>>>| {
-                let should_send = {
-                    let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
-                    let now = Instant::now();
-                    if g.map(|prev| now.duration_since(prev) >= Duration::from_millis(65))
-                        .unwrap_or(true)
-                    {
-                        *g = Some(now);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if should_send {
-                    let ctrl_c = Arc::clone(ctrl_arc);
-                    tokio::spawn(async move {
-                        let mut w = ctrl_c.lock().await;
-                        let _ = write_json_frame(
-                            &mut *w,
-                            &ControlMessage::ForceIdr {
-                                reason: reason.into(),
-                            },
-                        )
-                        .await;
-                    });
-                }
-            };
         let t_dg = tokio::spawn(async move {
             let mut nack_tick = tokio::time::interval(Duration::from_millis(2));
             nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut rtt_read: Option<Instant> = None;
             loop {
                 tokio::select! {
                     biased;
@@ -2267,7 +2424,7 @@ impl CoreClientSession {
                                     started_at_dg.elapsed().as_millis() as u64,
                                     Ordering::Relaxed,
                                 );
-                                let (nacks, need_idr_reason) = {
+                                let (nacks, need_idr_reason, gap) = {
                                     // CRITICAL: hold reassembler lock across v_tx.try_send so datagram and
                                     // uni-stream frames enter video_tx in strict monotonic frame_id order!
                                     let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
@@ -2286,13 +2443,13 @@ impl CoreClientSession {
                                         }
                                         vid_bytes_dg.fetch_add(flen, Ordering::Relaxed);
                                     }
-                                    (ev.nacks, reason)
+                                    (ev.nacks, reason, g.keyframe_request_gap())
                                 };
                                 for nack in nacks {
                                     let _ = conn_dg.send_datagram(encode_video_nack_datagram(&nack));
                                 }
                                 if let Some(reason) = need_idr_reason {
-                                    trigger_idr_nonblocking(reason, &ctrl_send_idr, &last_idr_dg);
+                                    request_keyframe(reason, gap, &ctrl_send_idr, &last_idr_dg);
                                 }
                             }
                             Some(ParsedMediaDatagram::Audio(pkt)) => {
@@ -2302,16 +2459,26 @@ impl CoreClientSession {
                         }
                     }
                     _ = nack_tick.tick() => {
-                        let (nacks, need_idr) = {
+                        let rtt = rtt_read
+                            .is_none_or(|at| at.elapsed() >= Duration::from_millis(250))
+                            .then(|| {
+                                rtt_read = Some(Instant::now());
+                                selected_rtt(&conn_dg)
+                            })
+                            .flatten();
+                        let (nacks, need_idr, gap) = {
                             let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(rtt) = rtt {
+                                g.set_path_rtt(rtt);
+                            }
                             let ev = g.poll_nacks();
-                            (ev.nacks, ev.request_idr)
+                            (ev.nacks, ev.request_idr, g.keyframe_request_gap())
                         };
                         for nack in nacks {
                             let _ = conn_dg.send_datagram(encode_video_nack_datagram(&nack));
                         }
                         if need_idr {
-                            trigger_idr_nonblocking("reassembler_timeout", &ctrl_send_idr, &last_idr_dg);
+                            request_keyframe("reassembler_timeout", gap, &ctrl_send_idr, &last_idr_dg);
                         }
                     }
                 }
@@ -2367,31 +2534,8 @@ impl CoreClientSession {
                         reason
                     };
                     let fire_idr = |reason: &'static str| {
-                        let should = {
-                            let mut g = idr_gate.lock().unwrap_or_else(|e| e.into_inner());
-                            let now = Instant::now();
-                            if g.map(|p| now.duration_since(p) >= Duration::from_millis(65))
-                                .unwrap_or(true)
-                            {
-                                *g = Some(now);
-                                true
-                            } else {
-                                false
-                            }
-                        };
-                        if should {
-                            let ctrl_inner = Arc::clone(&ctrl_c);
-                            tokio::spawn(async move {
-                                let mut w = ctrl_inner.lock().await;
-                                let _ = write_json_frame(
-                                    &mut *w,
-                                    &ControlMessage::ForceIdr {
-                                        reason: reason.into(),
-                                    },
-                                )
-                                .await;
-                            });
-                        }
+                        let gap = reasm_c.lock().unwrap_or_else(|e| e.into_inner()).keyframe_request_gap();
+                        request_keyframe(reason, gap, &ctrl_c, &idr_gate);
                     };
 
                     if magic[0] == MAGIC_GOP_VIDEO_STREAM {
@@ -2774,6 +2918,38 @@ mod tests {
     use iroh::{Endpoint, EndpointAddr};
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
+
+    #[test]
+    fn a_full_send_queue_lowers_the_bitrate_and_an_empty_one_restores_it() {
+        let (mut rate, t) = (RateLimit { wanted: 10_000, ..Default::default() }, Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        let (short, long) = (Duration::from_millis(5), Duration::from_millis(200));
+        assert_eq!(rate.observe(short, Some(9_000), at(0)), None);
+        assert_eq!(rate.observe(long, None, at(50)), None);
+        assert_eq!(rate.observe(long, Some(3_000), at(100)), Some(1_800));
+        assert_eq!(rate.observe(long, Some(2_000), at(200)), None, "give a change time to work");
+        assert_eq!(rate.observe(long, Some(100), at(600)), Some(1_000));
+        assert_eq!(rate.observe(short, Some(100), at(700)), None);
+        let steps = (2..30).filter_map(|s| rate.observe(short, Some(0), at(s * 1_000))).collect::<Vec<_>>();
+        assert_eq!((steps[0], *steps.last().unwrap()), (1_250, 10_000));
+        assert!(rate.limit.is_none());
+    }
+
+    #[test]
+    fn send_queue_reports_how_long_the_oldest_frame_has_waited() {
+        let (mut q, t) = (SendQueue::default(), Instant::now());
+        let ms = Duration::from_millis;
+        assert_eq!(q.delay(0, t), ms(0));
+        q.pushed(1_000, t);
+        q.pushed(500, t + ms(16));
+        assert_eq!(q.delay(1_500, t + ms(40)), ms(40));
+        // Part of the first frame left, then all of it, then everything.
+        assert_eq!(q.delay(600, t + ms(50)), ms(50));
+        assert_eq!(q.delay(500, t + ms(60)), ms(44));
+        assert_eq!(q.delay(0, t + ms(70)), ms(0));
+        q.pushed(200, t + ms(80));
+        assert_eq!(q.delay(200, t + ms(90)), ms(10));
+    }
 
     struct MockEncoder {
         bitrate: Arc<AtomicU32>,

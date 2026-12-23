@@ -134,6 +134,8 @@ leak from a menu into the desktop and that the next session starts released.
 
 - Fade the device list into the connection timeline and fade the timeline
   out over the first picture. Keep the decoder mounted during the transition.
+- Keep the last picture while reconnecting, slightly dimmed, with the status in a
+  small bar at the top. Never replace it with a black screen.
 - Use a single icon strip at the left in landscape. Each icon has a spoken
   label. The active mouse hold has a distinct selected state.
 - Open **Displays** in the shortcut bar to see the host's current selection.

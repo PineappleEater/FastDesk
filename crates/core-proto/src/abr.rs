@@ -29,8 +29,8 @@ pub struct AbrDecision {
 const BURST_FEC_GROUP_SIZE: u8 = 3;
 const BURST_FEC_HOLD_TICKS: u8 = 8;
 const RELAY_AUTO_INITIAL_KBPS: u32 = 6_000;
-const RELAY_MIN_KBPS: u32 = 1_500;
-const DIRECT_MIN_KBPS: u32 = 4_000;
+const RELAY_MIN_KBPS: u32 = 1_000;
+const DIRECT_MIN_KBPS: u32 = 1_500;
 
 pub struct AdaptiveBitrateController {
     min_direct_kbps: u32,
@@ -119,6 +119,9 @@ impl AdaptiveBitrateController {
             abr.baseline_rtt_ms = rtt;
             abr.ema_rtt_ms = rtt.map(f64::from);
             abr.current_kbps = match (is_relay, rtt) {
+                // Far relays often carry little more than this. Too high a start takes many
+                // seconds to work off, while a clean path raises the rate by itself.
+                (true, Some(100..)) => 2_000,
                 (true, _) => 4_000,
                 (false, Some(1..=6)) => 28_000,
                 (false, Some(7..=40)) => 16_000,
@@ -127,6 +130,14 @@ impl AdaptiveBitrateController {
             abr.startup_samples = 6;
         }
         abr
+    }
+
+    /// The chosen quality sets the most this stream may use. `start` applies it at once.
+    pub fn set_ceiling(&mut self, kbps: u32, start: bool) {
+        self.max_direct_kbps = kbps.max(self.min_direct_kbps);
+        self.max_relay_kbps = kbps.clamp(self.min_relay_kbps, 16_000);
+        let cap = if self.was_relay { self.max_relay_kbps } else { self.max_direct_kbps };
+        self.current_kbps = if start { cap } else { self.current_kbps.min(cap) };
     }
 
     pub fn current_bitrate_kbps(&self) -> u32 {
@@ -254,7 +265,11 @@ impl AdaptiveBitrateController {
             {
                 self.clean_ticks = 0;
                 self.consec_congested = self.consec_congested.saturating_add(1);
-                self.current_kbps = ((self.current_kbps as u64 * 72) / 100)
+                let cut = self.current_kbps as u64 * 72 / 100;
+                // With a queue this long, what arrives is what the path can carry.
+                let carried = sample.observed_rx_kbps.filter(|rx| relay_emergency_bloat && *rx > 0);
+                self.current_kbps = carried
+                    .map_or(cut, |rx| cut.min(rx as u64 * 85 / 100))
                     .clamp(min_floor as u64, cap as u64) as u32;
                 self.fec_group_size = 4;
                 self.ticks_since_bitrate_change = 0;
@@ -673,7 +688,7 @@ mod tests {
         assert!(d1.changed);
         assert_eq!(d1.target_bitrate_kbps, 4_320);
 
-        // Sustained emergency bloat continues stepping cleanly down to the 1.5 Mbps relay floor
+        // Sustained emergency bloat continues stepping cleanly down to the relay floor
         let mut cur = d1.target_bitrate_kbps;
         for _ in 0..6 {
             cur = abr
@@ -686,7 +701,7 @@ mod tests {
                 })
                 .target_bitrate_kbps;
         }
-        assert_eq!(cur, 1_500);
+        assert_eq!(cur, RELAY_MIN_KBPS);
     }
 
     #[test]
@@ -847,5 +862,27 @@ mod tests {
             abr.on_sample_with_nack_recoveries(relay, 10).fec_group_size,
             4
         );
+    }
+
+    #[test]
+    fn a_chosen_quality_is_a_ceiling_and_a_long_queue_drops_to_what_arrives() {
+        let mut abr = AdaptiveBitrateController::for_stream_start(0, false, true, Some(200));
+        abr.set_ceiling(8_000, false);
+        assert_eq!(abr.current_bitrate_kbps(), 2_000);
+        let sample = |rtt_ms, rx| NetworkSample {
+            rtt_ms,
+            loss_ppm: 0,
+            is_relay: true,
+            client_queue_frames: None,
+            observed_rx_kbps: Some(rx),
+        };
+        for _ in 0..200 {
+            let now = abr.current_bitrate_kbps();
+            abr.on_sample(sample(200, now));
+        }
+        assert_eq!(abr.current_bitrate_kbps(), 8_000);
+        assert_eq!(abr.on_sample(sample(900, 2_000)).target_bitrate_kbps, 1_700);
+        abr.set_ceiling(1_200, false);
+        assert_eq!(abr.current_bitrate_kbps(), 1_200);
     }
 }

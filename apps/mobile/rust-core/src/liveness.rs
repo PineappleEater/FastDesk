@@ -3,11 +3,11 @@
 use iroh::endpoint::{Connection, ConnectionError};
 use std::time::Duration;
 
-/// A host that answers is asked every `CALM`. One that does not is asked again
-/// sooner, and given up on after `LIMIT` unanswered probes: 5 to 7 seconds.
-const CALM: Duration = Duration::from_secs(2);
+/// A host is asked every second, which also paces the bitrate, and given up on
+/// after `LIMIT` unanswered probes in a row: 4 to 6 seconds.
+const CALM: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(1);
-const LIMIT: u32 = 4;
+const LIMIT: u32 = 5;
 
 /// Counts probes, not wall time, so a phone that just woke up gives the host a
 /// fair chance to answer. Any datagram counts. QUIC acknowledges a probe even

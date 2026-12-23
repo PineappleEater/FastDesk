@@ -50,3 +50,16 @@ The command above reproduces the baseline on commit 1225392 and the optimized po
 The optimized policy trades extra parity for lower burst latency, and combines the conservative 6 Mbps relay startup / gentle ramp-up policy (`#35`) with direct-path congestion backoff and NACK-driven burst FEC (`#31`). Its recovery probes temper the return to peak video quality after direct congestion. Both policies delivered all 1,440 direct frames in recovery. The relay model delivered all 1,920 frames during impairment with minimal queueing delay (`39.3 ms` P95 vs. `884.9 ms` baseline and `461.4 ms` prior to `#35`).
 
 The persistent direct test holds the 16 Mbps bottleneck for all 28 seconds after warmup. The baseline delivered 1,646 of 3,360 with 200 IDR requests and a 16.2 ms P95 among delivered frames. The optimized policy delivered 2,426 with 108 IDR requests and a 20.0 ms P95. It held FEC at group 4 while probing. The baseline can be replayed on commit 1225392 by setting TROUBLE to 28 and FINISH to 48 in the model.
+
+## Limits that follow the round trip
+
+The receiver waits for a missing shard for one round trip, but never less than the limits above, and up to 300 ms of round trip counts. A keyframe is kept for up to 1.5 seconds while its shards still arrive. Phones, tablets and computers share this receiver and the bitrate controller.
+
+The host measures how long the oldest frame has waited in the QUIC send queue. Above 120 ms it lowers the encoder bitrate to what the path carried in the last 400 ms, and raises it by a quarter each second once the queue is short. If the wait still doubles, it drops the queued frames and continues with a new keyframe. Without this, the 2 MiB queue sheds the oldest datagrams, a piece of every frame, and no picture completes while the connection looks healthy.
+
+The mobile core and the host were also run against each other over a shaped loopback link, at 60 frames/s of constant motion with a 20 Mbps preset. Ranges cover three runs of 30 seconds.
+
+| Link | Before | After |
+| --- | --- | --- |
+| Relay, 1.5 Mbps, 200 ms RTT, 0.5% loss | 3 fps, median delay 5.5–6.0 s | 57–59 fps, median delay 124–195 ms |
+| Direct, 6 Mbps, 80 ms RTT, 1% loss | No picture | 59–60 fps, median delay 52–79 ms |
