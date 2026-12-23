@@ -32,7 +32,13 @@
 
 Computer screens are made for a mouse. We rebuilt how fingers work on them, starting with five things you do every day.
 
-<img src="assets/github/five-en.webp" alt="Five phones: a tap beside a small button, selected text with a Copy button, typing with two rows of computer keys, a trackpad with a scroll strip, and an AI asking to commit" width="100%" />
+<p align="center">
+  <img src="assets/github/phone-tap-en.webp" alt="A tap beside a small button hits the button" width="32.6%" />
+  <img src="assets/github/phone-copy-en.webp" alt="Selected text with a Copy button beside the finger" width="32.6%" />
+  <img src="assets/github/phone-type-en.webp" alt="Typing with two rows of computer keys above the keyboard" width="32.6%" />
+  <img src="assets/github/phone-page-en.webp" alt="Scrolling a long page with the scroll strip" width="49.2%" />
+  <img src="assets/github/phone-agent-en.webp" alt="An AI asks to commit and gets its answer" width="49.2%" />
+</p>
 
 - **Hit small buttons.** A tap on the empty space beside a button goes to that button. Needs iOS 17.4 or later, and you can turn it off.
 - **Select and copy.** Drag over some text and Copy appears beside your finger. What you copy on the computer is ready to paste on your phone.

@@ -1,4 +1,5 @@
 import { Moon, Sun } from "lucide-react";
+import { useEffect, useState } from "react";
 import { DOWNLOADS, REPO, type PlatformKind } from "../downloads";
 import { COPY, type Lang } from "../i18n";
 
@@ -23,8 +24,17 @@ export function Navbar({ theme, onToggleTheme, lang, onToggleLang, os, activePag
   };
   const themeLabel = theme === "light" ? nav.themeToDark : nav.themeToLight;
 
+  // Over the opening picture the bar has no background of its own.
+  const [atTop, setAtTop] = useState(true);
+  useEffect(() => {
+    const check = () => setAtTop(scrollY < 40);
+    check();
+    addEventListener("scroll", check, { passive: true });
+    return () => removeEventListener("scroll", check);
+  }, []);
+
   return (
-    <header className="site-nav">
+    <header className={`site-nav ${atTop && activePage === "home" ? "at-top" : ""}`}>
       <div className="wrap site-nav-row">
         <a href="/" className="brand" onClick={go("home")}>
           <img src="/logo-mark.svg" width={28} height={28} alt="" />

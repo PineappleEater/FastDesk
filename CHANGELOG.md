@@ -6,7 +6,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
-- New website and README. Pictures come from the real apps instead of a simulated interface. The website follows the system's light or dark appearance and loads smaller fonts.
+- New website and README, with live demonstrations inside the real app interfaces: the phone answers an AI and the computer follows, an iPad turns on its side, and each phone gesture plays out. The website follows the system's light or dark appearance, honors reduced motion and loads smaller fonts.
 
 ## [0.3.21] - 2026-12-24
 

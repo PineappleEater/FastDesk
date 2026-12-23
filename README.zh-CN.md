@@ -32,7 +32,13 @@
 
 电脑界面是给鼠标设计的。我们重做了手指的操作方式，先让这五件事顺手。
 
-<img src="assets/github/five-zh.webp" alt="五部手机：点在小按钮旁边、选中文字后出现复制按钮、用拼音打字、带滚动条的触控板、AI 询问是否提交" width="100%" />
+<p align="center">
+  <img src="assets/github/phone-tap-zh.webp" alt="点在小按钮旁边，也会点中那个按钮" width="32.6%" />
+  <img src="assets/github/phone-copy-zh.webp" alt="选中文字后，手指旁边出现复制按钮" width="32.6%" />
+  <img src="assets/github/phone-type-zh.webp" alt="用拼音打字，选好词才送到电脑" width="32.6%" />
+  <img src="assets/github/phone-page-zh.webp" alt="用滚动条翻长页面" width="49.2%" />
+  <img src="assets/github/phone-agent-zh.webp" alt="AI 询问是否提交，点一下回答" width="49.2%" />
+</p>
 
 - **点中小按钮。** 落在按钮旁边空白处的点击，会自动点中那个按钮。需要 iOS 17.4 及以上，可以关闭。
 - **选中，复制。** 拖过一段文字，手指旁边就会出现“复制”。电脑上复制的内容，手机上直接就能粘贴。

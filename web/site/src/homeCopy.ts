@@ -40,6 +40,7 @@ const zh = {
     chromaBody: "很多远程桌面为了省流量，把颜色的分辨率减掉一半以上，深色背景上的红字和蓝字会发糊。FastDesk 默认不减。设备不支持时，会自动换成兼容的格式。",
     full: "FastDesk，4:4:4 10-bit",
     half: "常见做法，4:2:0 8-bit",
+    compare: "拖动对比两种画面",
     chromaNote: "同一帧画面分别用 x265 编码，放大后对比，没有修饰。",
   },
   ai: {
@@ -54,6 +55,7 @@ const zh = {
   },
   trust: {
     title: "连接只属于你",
+    paths: { you: "你手边的设备", host: "你的电脑", lan: "同一网络，直连", far: "跨网络，点对点直连", relay: "直连不通时，走加密中继" },
     rows: [
       { title: "没有账号", body: "用手机扫一下电脑上的二维码，两边核对代码，点“允许”就配好了。" },
       { title: "优先直连", body: "两台设备直接通信。实在连不通时才走中继，中继也只能看到加密后的数据。" },
@@ -109,6 +111,7 @@ const en: typeof zh = {
     chromaBody: "Many remote desktops save data by dropping most of the color resolution. Red and blue text on a dark background turns soft. FastDesk keeps it by default, and falls back to a compatible format when a device needs it.",
     full: "FastDesk, 4:4:4 10-bit",
     half: "Common, 4:2:0 8-bit",
+    compare: "Drag to compare both pictures",
     chromaNote: "One frame encoded both ways with x265, then enlarged. Not retouched.",
   },
   ai: {
@@ -123,6 +126,7 @@ const en: typeof zh = {
   },
   trust: {
     title: "The connection is yours",
+    paths: { you: "Your device", host: "Your computer", lan: "Same network, direct", far: "Across networks, peer to peer", relay: "Encrypted relay when direct fails" },
     rows: [
       { title: "No account", body: "Scan the code on your computer, compare the characters on both screens and choose Allow. That is all." },
       { title: "Direct first", body: "Your devices talk to each other directly. A relay is used only when that fails, and it sees nothing but encrypted data." },
