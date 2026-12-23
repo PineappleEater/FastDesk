@@ -420,6 +420,8 @@ struct CoreStreamStartRequestModel: Codable {
     var unlock_password: String?
     var wire_format: UInt8
     var automatic: Bool
+    /// Only for the note about a lost connection in the computer's log.
+    var network: String?
     var fallback_moonlight: StreamStartRequestModel?
 }
 
@@ -625,9 +627,10 @@ enum MacroStore {
 enum KeychainPasswordStore {
     private static let service = "com.fastdesk.mobile.unlock"
 
-    static func save(password: String, for account: String) {
+    @discardableResult
+    static func save(password: String, for account: String) -> Bool {
         let trimmedAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAccount.isEmpty, let data = password.data(using: .utf8) else { return }
+        guard !trimmedAccount.isEmpty, let data = password.data(using: .utf8) else { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -642,8 +645,9 @@ enum KeychainPasswordStore {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            _ = SecItemAdd(addQuery as CFDictionary, nil)
+            return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
         }
+        return status == errSecSuccess
     }
 
     static func load(for account: String) -> String? {

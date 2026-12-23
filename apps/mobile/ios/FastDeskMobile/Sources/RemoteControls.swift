@@ -138,7 +138,7 @@ struct TrackpadControls: View {
                     .updating($scrolling) { _, active, _ in active = true }
                     .onChanged { value in
                         stopScroll()
-                        let step = travel.step(to: value.translation.height * ScrollMomentum.wheelPerPoint * ScrollSpeed.strip)
+                        let step = travel.step(to: value.translation.height * ScrollMomentum.wheelPerPoint(mode) * ScrollSpeed.strip)
                         if step != 0 { scroll(step) }
                     }
                     .onEnded { value in

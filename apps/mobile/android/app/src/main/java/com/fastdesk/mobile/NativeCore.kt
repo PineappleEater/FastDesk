@@ -201,6 +201,10 @@ object NativeCore {
     external fun coreForceIdr(): String
     external fun coreGetDisplays(): String
     external fun coreUnlockDesktop(password: String): String
+    /** While enabled, the host reports where the pointer and the caret are. False when it cannot. */
+    external fun coreWatchPointer(enabled: Boolean): Boolean
+    /** Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
+    external fun corePointer(): FloatArray?
 
     // v0.3.0: Encrypted LAN mDNS discovery & Wake-on-LAN
     external fun discoverLanPeers(

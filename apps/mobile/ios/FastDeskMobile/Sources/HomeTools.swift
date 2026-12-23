@@ -119,59 +119,81 @@ struct FilesPage: View {
     }
 }
 
+/// Everything that needs no desktop, for one computer. The page keeps its shape while the
+/// connection opens, so nothing jumps: the picture fades in and the tiles light up.
 struct ToolsPage: View {
     let config: WorkspaceConfig
     let peers: [PeerDevice]
     @ObservedObject var computer: WorkComputer
+    @Binding var page: HomePage
     let retry: () -> Void
 
-    private enum Tool: Identifiable { case terminal, clipboard; var id: Self { self } }
-    private enum Power: String, Identifiable { case sleep, reboot; var id: Self { self } }
+    private enum Tool: Identifiable { case terminal, clipboard, unlock; var id: Self { self } }
     @State private var tool: Tool?
-    @State private var asking: Power?
+    @State private var asking: PowerAction?
     @State private var notice = ""
+    @State private var picture: UIImage?
+    @AppStorage("home.computer") private var chosen = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var peer: PeerDevice? { ComputerPicker.current(peers, chosen) }
+    private var tunnel: TunnelConnectionInfo? { computer.peer?.id == peer?.id ? computer.tunnel : nil }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section { ComputerPicker(peers: peers) }
-                if let tunnel = computer.tunnel, let peer = computer.peer {
-                    Section {
-                        row(mobileActionLabel("终端", "Terminal"), "terminal") { tool = .terminal }
-                        row(mobileActionLabel("剪贴板", "Clipboard"), "doc.on.clipboard") { tool = .clipboard }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    header
+                    section(mobileActionLabel("打开", "Open")) {
+                        let columns = typeSize.isAccessibilitySize ? 1 : 2
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 10) {
+                            card("terminal", mobileActionLabel("终端", "Terminal"), mobileActionLabel("在电脑上运行命令", "Run commands")) { tool = .terminal }
+                            card("folder", mobileActionLabel("文件", "Files"), mobileActionLabel("浏览、上传和下载", "Browse and transfer")) { page = .files }
+                            card("clipboard", mobileActionLabel("剪贴板", "Clipboard"), mobileActionLabel("两边互相传送", "Send either way")) { tool = .clipboard }
+                            card("cpu", peer?.isMacOS == true ? mobileActionLabel("活动监视器", "Activity Monitor") : mobileActionLabel("任务管理器", "Task Manager"),
+                                 mobileActionLabel("在电脑上打开", "Opens on the computer")) { send("taskmgr") }
+                        }
                     }
-                    Section {
-                        if peer.isWindows { row(mobileActionLabel("任务管理器", "Task Manager"), "cpu") { send("taskmgr", tunnel) } }
-                        row(mobileActionLabel("锁屏", "Lock"), "lock") { send("lock", tunnel) }
-                        row(mobileActionLabel("睡眠", "Sleep"), "moon") { asking = .sleep }
-                        row(mobileActionLabel("重启", "Restart"), "arrow.clockwise") { asking = .reboot }
-                    } footer: {
-                        if !notice.isEmpty { Text(verbatim: notice) }
+                    section(mobileActionLabel("这台电脑", "This computer")) {
+                        let columns = typeSize.isAccessibilitySize ? 2 : (peer?.isWindows == true ? 4 : 3)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns), spacing: 10) {
+                            if peer?.isWindows == true {
+                                PanelTile(icon: "lock.open", title: mobileActionLabel("解锁", "Unlock"), action: unlock)
+                            }
+                            PanelTile(icon: "lock", title: mobileActionLabel("锁屏", "Lock")) { send("lock") }
+                            PanelTile(icon: "moon", title: mobileActionLabel("睡眠", "Sleep")) { asking = .sleep }
+                            PanelTile(icon: "arrow.clockwise", title: mobileActionLabel("重启", "Restart")) { asking = .reboot }
+                        }
                     }
-                } else {
-                    Section { ComputerState(computer: computer, retry: retry).frame(minHeight: 160) }
+                    .overlay(alignment: .bottomLeading) {
+                        Text(verbatim: notice).font(.footnote).foregroundStyle(.secondary)
+                            .opacity(notice.isEmpty ? 0 : 1).offset(y: 26)
+                    }
                 }
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 40)
+                .frame(maxWidth: 640).frame(maxWidth: .infinity)
+                .animation(.easeInOut(duration: 0.25), value: tunnel?.session_id)
+                .animation(.easeInOut(duration: 0.2), value: notice)
             }
             .navigationTitle(mobileActionLabel("工具", "Tools"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { HomeTitle(title: mobileActionLabel("工具", "Tools")) }
-            .onChange(of: computer.tunnel?.session_id) { _ in notice = "" }
+            .onChange(of: peer?.id) { _ in picture = nil; notice = "" }
+            .task(id: tunnel?.session_id) { await loadPicture() }
             .sheet(item: $tool) { tool in
-                if let tunnel = computer.tunnel, let peer = computer.peer {
+                if let tunnel, let peer {
                     switch tool {
                     case .terminal:
                         TerminalView(hostName: peer.hostname, hostOS: peer.os, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken)
                     case .clipboard:
                         ClipboardSyncSheet(hostName: peer.hostname, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken)
+                    case .unlock:
+                        UnlockSheet { password, save in unlock(password, save: save) }
                     }
                 }
             }
-            .alert(asking == .reboot ? mobileActionLabel("重启这台电脑？", "Restart this computer?") : mobileActionLabel("让这台电脑睡眠？", "Put this computer to sleep?"),
-                   isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { power in
-                Button(power == .reboot ? mobileActionLabel("重启", "Restart") : mobileActionLabel("睡眠", "Sleep"),
-                       role: power == .reboot ? .destructive : nil) {
-                    if let tunnel = computer.tunnel { send(power.rawValue, tunnel) }
-                }
+            .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { power in
+                Button(power.button, role: power == .reboot ? .destructive : nil) { send(power.rawValue) }
                 Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
             } message: { power in
                 Text(power == .reboot ? mobileActionLabel("没有保存的文档可能会丢失。", "Unsaved documents may be lost.")
@@ -180,22 +202,118 @@ struct ToolsPage: View {
         }
     }
 
-    private func row(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    // MARK: Header
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: Corner.medium, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
+                if picture == nil {
+                    Group {
+                        if peer?.online == true, tunnel == nil, computer.problem.isEmpty { ProgressView() }
+                        else { Image(systemName: peer?.osSymbolName ?? "desktopcomputer").font(.title).foregroundStyle(.secondary) }
+                    }
+                    .transition(.opacity)
+                }
+                FadingImage(image: picture)
+            }
+            .frame(width: 152, height: 95)
+            .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                ComputerPicker(peers: peers)
+                status.font(.subheadline).foregroundStyle(.secondary)
+            }
         }
-        .foregroundStyle(.primary)
     }
 
-    private func send(_ action: String, _ tunnel: TunnelConnectionInfo) {
+    @ViewBuilder private var status: some View {
+        if let peer {
+            if !peer.online {
+                Button(mobileActionLabel("离线，去唤醒", "Offline. Wake it")) { page = .devices }
+            } else if !computer.problem.isEmpty, tunnel == nil {
+                Button(action: retry) { Text(mobileActionLabel("连不上，重试", "No answer. Try again")) }
+            } else {
+                Text(verbatim: peer.os + " · " + (tunnel.map { mobileRouteLabel(mode: $0.link_mode, rttMs: $0.rtt_ms > 0 ? $0.rtt_ms : nil) } ?? peer.linkBadgeText))
+                    .monospacedDigit().lineLimit(2)
+            }
+        } else {
+            Button(mobileActionLabel("去添加一台电脑", "Add a computer")) { page = .devices }
+        }
+    }
+
+    // MARK: Tiles
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .disabled(tunnel == nil)
+        .opacity(tunnel == nil ? 0.45 : 1)
+    }
+
+    private func card(_ icon: String, _ title: String, _ detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: icon).font(.system(size: 20, weight: .medium)).foregroundStyle(Color.accentColor).frame(height: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+                .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: Actions
+
+    private func loadPicture() async {
+        guard let tunnel else { return }
+        guard let found = try? await RustCoreBridge.fetchPreview(baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, refresh: false, maxWidth: 480),
+              !Task.isCancelled, let text = found.data_base64, let data = Data(base64Encoded: text) else { return }
+        picture = UIImage(data: data)
+    }
+
+    private func send(_ action: String) {
+        run(mobileActionLabel("已发送", "Sent")) { tunnel in
+            try await RustCoreBridge.sendSystemAction(baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, action: action, enabled: nil)
+        }
+    }
+
+    private func unlock() {
+        guard let peer, let saved = KeychainPasswordStore.load(for: peer.endpoint_id) else { tool = .unlock; return }
+        unlock(saved, save: false)
+    }
+
+    private func unlock(_ password: String, save: Bool) {
+        guard let account = peer?.endpoint_id else { return }
+        run(mobileActionLabel("已解锁", "Unlocked")) { tunnel in
+            _ = try await RustCoreBridge.sidecarUnlockDesktop(baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, password: password)
+            if save { KeychainPasswordStore.save(password: password, for: account) }
+        }
+    }
+
+    private func run(_ done: String, _ work: @escaping (TunnelConnectionInfo) async throws -> Void) {
+        guard let tunnel else { return }
         notice = ""
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task {
             do {
-                try await RustCoreBridge.sendSystemAction(baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, action: action, enabled: nil)
-                notice = mobileActionLabel("已发送", "Sent")
+                try await work(tunnel)
+                notice = done
             } catch {
                 notice = mobileActionLabel("没有成功：", "That did not work: ") + error.localizedDescription
             }
+            let shown = notice
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if notice == shown { notice = "" }
         }
     }
 }

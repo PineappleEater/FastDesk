@@ -283,6 +283,8 @@ pub struct HostCapabilities {
     pub supports_vfr: bool,
     #[serde(default)]
     pub supports_clipboard: bool,
+    #[serde(default)]
+    pub supports_pointer: bool,
 }
 
 impl Default for HostCapabilities {
@@ -296,6 +298,7 @@ impl Default for HostCapabilities {
             supports_dynamic_bitrate: true,
             supports_vfr: true,
             supports_clipboard: false,
+            supports_pointer: false,
         }
     }
 }
@@ -339,6 +342,9 @@ pub struct ClientHello {
     /// Reconnecting without the user, who may be on another device by now.
     #[serde(default)]
     pub automatic: bool,
+    /// How the previous connection was lost, for the log of the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_drop: Option<String>,
 }
 
 impl std::fmt::Debug for ClientHello {
@@ -464,6 +470,17 @@ pub enum ControlMessage {
         active_display_id: String,
         #[serde(default)]
         displays: Vec<RemoteDisplayInfo>,
+    },
+    /// Only for hosts with `supports_pointer`. Others end the session on it.
+    WatchPointer {
+        enabled: bool,
+    },
+    /// Fractions of the streamed display, 0 to 65535.
+    PointerAt {
+        x: u16,
+        y: u16,
+        #[serde(default)]
+        caret: Option<(u16, u16)>,
     },
     DisplayList {
         #[serde(default)]
@@ -878,6 +895,7 @@ impl CoreClientSession {
         requested: StreamSpec,
         unlock_password: Option<String>,
         automatic: bool,
+        last_drop: Option<String>,
     ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -904,6 +922,7 @@ impl CoreClientSession {
             unlock_password,
             knows_takeover: true,
             automatic,
+            last_drop,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
         stream_engine::mark_core_handshake(generation, "client_hello");
@@ -1377,6 +1396,9 @@ pub struct CoreStreamStartRequest {
     /// from another device.
     #[serde(default)]
     pub automatic: bool,
+    /// The network of this device, such as "wifi" or "cellular". Only for the drop log.
+    #[serde(default)]
+    pub network: Option<String>,
     /// Optional Moonlight/Apollo fallback config used automatically when the peer rejects `fastdesk-core/1`.
     #[serde(default)]
     pub fallback_moonlight: Option<StreamStartRequest>,
@@ -1527,9 +1549,18 @@ struct ActiveCoreHandle {
     abr: Mutex<AdaptiveBitrateController>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
+    /// The endpoint now belongs to the spare connection.
+    endpoint_kept: AtomicBool,
 }
 
 impl ActiveCoreHandle {
+    async fn close(&self, lock_host: bool) {
+        self.session.close(lock_host).await;
+        if !self.endpoint_kept.load(Ordering::SeqCst) {
+            self.endpoint.close().await;
+        }
+    }
+
     fn abort_pumps(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.overview.stop_all();
@@ -1554,6 +1585,27 @@ struct CoreManager {
     display_switch: tokio::sync::Mutex<()>,
     display_update: tokio::sync::Notify,
     resized: tokio::sync::Notify,
+    unlocked: tokio::sync::Notify,
+    /// A connection that got through while the running one had gone silent.
+    spare: Mutex<Option<Spare>>,
+    /// How the last connection ended, until the next one tells the host.
+    last_drop: Mutex<Option<String>>,
+    /// Where the host last saw the pointer and the caret.
+    pointer: Mutex<Option<PointerAt>>,
+}
+
+struct Spare {
+    peer: String,
+    endpoint: Endpoint,
+    conn: Connection,
+}
+
+/// Fractions of the streamed display, 0 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointerAt {
+    pub mouse: (f32, f32),
+    /// The caret of the focused text field, when the computer can tell.
+    pub caret: Option<(f32, f32)>,
 }
 
 impl CoreManager {
@@ -1561,9 +1613,13 @@ impl CoreManager {
         Self {
             active: Mutex::new(None),
             display_state: Mutex::new(CoreDisplaysSnapshot::default()),
+            spare: Mutex::new(None),
+            last_drop: Mutex::new(None),
+            pointer: Mutex::new(None),
             display_switch: tokio::sync::Mutex::new(()),
             display_update: tokio::sync::Notify::new(),
             resized: tokio::sync::Notify::new(),
+            unlocked: tokio::sync::Notify::new(),
         }
     }
 }
@@ -1652,12 +1708,18 @@ async fn establish_core_session(
         Some(crate::DEFAULT_PUBLIC_RELAY_URL)
     };
     let sk = decode_secret_key_hex(req.secret_key_hex.as_deref()).or_else(crate::device_group::identity_bytes);
-    let endpoint = build_core_iroh_endpoint(relay_opt, req.invite_code.as_deref(), sk)
-        .await
-        .map_err(|e| CoreConnectError {
-            message: e,
-            fallback_recommended: false,
-        })?;
+    let (endpoint, ready) = match take_spare(&req.peer_endpoint_id) {
+        Some(spare) => (spare.endpoint, Some(spare.conn)),
+        None => {
+            let endpoint = build_core_iroh_endpoint(relay_opt, req.invite_code.as_deref(), sk)
+                .await
+                .map_err(|e| CoreConnectError {
+                    message: e,
+                    fallback_recommended: false,
+                })?;
+            (endpoint, None)
+        }
+    };
 
     if stream_engine::current_session_gen() != my_gen {
         endpoint.close().await;
@@ -1675,12 +1737,12 @@ async fn establish_core_session(
     )?;
 
     let addr_for_overview = addr.clone();
-    let conn = match tokio::time::timeout(
-        Duration::from_secs(10),
-        endpoint.connect(addr, CORE_ALPN),
-    )
-    .await
-    {
+    let addr_again = addr.clone();
+    let dialed = match ready {
+        Some(conn) => Ok(Ok(conn)),
+        None => tokio::time::timeout(Duration::from_secs(10), endpoint.connect(addr, CORE_ALPN)).await,
+    };
+    let conn = match dialed {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
             endpoint.close().await;
@@ -1725,6 +1787,7 @@ async fn establish_core_session(
         .filter(|s| !s.is_empty());
 
     stream_engine::mark_core_handshake(my_gen, "quic");
+    let last_drop = manager().last_drop.lock().unwrap_or_else(|e| e.into_inner()).take();
     let (session, streams) = match CoreClientSession::attach(
         my_gen,
         conn.clone(),
@@ -1735,6 +1798,7 @@ async fn establish_core_session(
         spec,
         unlock_pw,
         req.automatic,
+        last_drop,
     )
     .await
     {
@@ -1806,6 +1870,7 @@ async fn establish_core_session(
         abr: Mutex::new(abr),
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),
+        endpoint_kept: AtomicBool::new(false),
     });
 
     // Publish under the same lock used by stop. A late ServerHello must never
@@ -1845,8 +1910,7 @@ async fn establish_core_session(
     if let Some(old) = prev {
         old.abort_pumps();
         tokio::spawn(async move {
-            old.session.close(false).await;
-            old.endpoint.close().await;
+            old.close(false).await;
         });
     }
 
@@ -2027,6 +2091,13 @@ async fn establish_core_session(
                     ds.displays = displays;
                     manager().display_update.notify_waiters();
                 }
+                ControlMessage::PointerAt { x, y, caret } => {
+                    let part = |v: u16| f32::from(v) / 65535.0;
+                    *manager().pointer.lock().unwrap_or_else(|e| e.into_inner()) = Some(PointerAt {
+                        mouse: (part(x), part(y)),
+                        caret: caret.map(|(x, y)| (part(x), part(y))),
+                    });
+                }
                 ControlMessage::Pong { seq, .. } => {
                     stream_engine::update_core_metrics(
                         my_gen,
@@ -2062,6 +2133,8 @@ async fn establish_core_session(
                         .unwrap_or_else(|e| e.into_inner());
                     ds.last_unlock_ok = Some(ok);
                     ds.last_unlock_message = Some(message);
+                    drop(ds);
+                    manager().unlocked.notify_waiters();
                 }
                 ControlMessage::BitrateApplied { .. } | _ => {}
             }
@@ -2088,11 +2161,14 @@ async fn establish_core_session(
     // Task 5: Ping heartbeat (RTT measurement, dead-link detection + host desktop_state & deferred display promotion)
     let sess_ping = Arc::clone(&session_arc);
     let h_ping = Arc::clone(&handle);
+    let peer = req.peer_endpoint_id.clone();
+    let network = req.network.clone().unwrap_or_default();
     let t_ping = tokio::spawn(async move {
         let seq = AtomicU64::new(1);
         let mut link = crate::liveness::Liveness::new(crate::liveness::received(sess_ping.connection()));
         let mut last_nacked = 0u64;
         let mut sampled = Instant::now();
+        let mut second: Option<tokio::task::JoinHandle<Option<Connection>>> = None;
         loop {
             tokio::time::sleep(link.wait()).await;
             if h_ping.closed.load(Ordering::Relaxed)
@@ -2101,7 +2177,36 @@ async fn establish_core_session(
             {
                 break;
             }
-            if link.lost(crate::liveness::received(sess_ping.connection())) {
+            let lost = link.lost(crate::liveness::received(sess_ping.connection()));
+            // Ask for a second connection as soon as this one is suspicious. If the host answers
+            // there while this one stays silent, this one is dead, however slow the network is.
+            let mut through = None;
+            if link.suspect() {
+                match second.take_if(|task| task.is_finished()) {
+                    Some(task) => through = task.await.ok().flatten(),
+                    None if second.is_none() && !lost => {
+                        let (endpoint, addr) = (h_ping.endpoint.clone(), addr_again.clone());
+                        second = Some(tokio::spawn(async move {
+                            let dial = endpoint.connect(addr, CORE_ALPN);
+                            tokio::time::timeout(Duration::from_secs(4), dial).await.ok()?.ok()
+                        }));
+                    }
+                    None => {}
+                }
+            } else if let Some(task) = second.take() {
+                tokio::spawn(async move {
+                    if let Ok(Some(conn)) = task.await { conn.close(0u32.into(), b"not_needed"); }
+                });
+            }
+            if lost || through.is_some() {
+                let (mode, ms) = classify_connection_path(sess_ping.connection());
+                let how = if through.is_some() { "a new connection got through" } else { "no answer" };
+                *manager().last_drop.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(format!("{network} {mode} {ms} ms, silent {} ms, {how}", link.silence().as_millis()).trim().into());
+                if let Some(conn) = through {
+                    h_ping.endpoint_kept.store(true, Ordering::SeqCst);
+                    keep_spare(Spare { peer, endpoint: h_ping.endpoint.clone(), conn });
+                }
                 end_session();
                 break;
             }
@@ -2253,6 +2358,69 @@ pub async fn connect_core(req: CoreStreamStartRequest) -> Result<CoreConnectResu
             Err(err)
         }
     }
+}
+
+/// Kept only for the reconnect that follows at once.
+fn keep_spare(spare: Spare) {
+    let id = spare.conn.stable_id();
+    *manager().spare.lock().unwrap_or_else(|e| e.into_inner()) = Some(spare);
+    shared_runtime().spawn(async move {
+        // The host waits six seconds for a hello.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let unused = {
+            let mut g = manager().spare.lock().unwrap_or_else(|e| e.into_inner());
+            g.take_if(|s| s.conn.stable_id() == id)
+        };
+        if let Some(s) = unused {
+            s.conn.close(0u32.into(), b"not_needed");
+            s.endpoint.close().await;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) async fn spare_from_active(peer: &str) -> usize {
+    let h = active_handle().unwrap();
+    let addr = h.session.connection().remote_id();
+    let conn = h.endpoint.connect(addr, CORE_ALPN).await.unwrap();
+    let id = conn.stable_id();
+    h.endpoint_kept.store(true, Ordering::SeqCst);
+    keep_spare(Spare { peer: peer.into(), endpoint: h.endpoint.clone(), conn });
+    id
+}
+
+#[cfg(test)]
+pub(crate) fn active_connection_id() -> Option<usize> {
+    active_handle().ok().map(|h| h.session.connection().stable_id())
+}
+
+fn take_spare(peer: &str) -> Option<Spare> {
+    let mut g = manager().spare.lock().unwrap_or_else(|e| e.into_inner());
+    g.take_if(|s| s.peer == peer && s.conn.close_reason().is_none())
+}
+
+impl PointerAt {
+    pub fn floats(&self) -> [f32; 4] {
+        let (x, y) = self.caret.unwrap_or((-1.0, -1.0));
+        [self.mouse.0, self.mouse.1, x, y]
+    }
+}
+
+/// Ask the host to report the pointer while the phone has to follow it. False when it cannot.
+pub fn core_watch_pointer(enabled: bool) -> bool {
+    *manager().pointer.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let Ok(h) = active_handle() else { return false };
+    if !h.session.server_hello.capabilities.supports_pointer {
+        return false;
+    }
+    shared_runtime().spawn(async move {
+        let _ = h.session.send_control(ControlMessage::WatchPointer { enabled }).await;
+    });
+    true
+}
+
+pub fn core_pointer() -> Option<PointerAt> {
+    *manager().pointer.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn active_handle() -> Result<Arc<ActiveCoreHandle>, String> {
@@ -2501,11 +2669,22 @@ pub async fn core_unlock_desktop(password: &str) -> Result<(), String> {
         return Err("unlock password cannot be empty".into());
     }
     let h = active_handle()?;
+    let answered = manager().unlocked.notified();
+    tokio::pin!(answered);
+    answered.as_mut().enable();
     h.session
         .send_control(ControlMessage::UnlockDesktop {
             password: password.to_string(),
         })
+        .await?;
+    tokio::time::timeout(Duration::from_secs(12), answered)
         .await
+        .map_err(|_| "the computer did not answer")?;
+    let ds = manager().display_state.lock().unwrap_or_else(|e| e.into_inner());
+    match ds.last_unlock_ok {
+        Some(true) => Ok(()),
+        _ => Err(ds.last_unlock_message.clone().unwrap_or_default()),
+    }
 }
 
 pub fn core_get_displays() -> CoreDisplaysSnapshot {
@@ -2574,10 +2753,7 @@ pub(crate) fn stop_core_session_internal(lock_host: bool) {
     }
     if let Some(old) = prev {
         old.abort_pumps();
-        shared_runtime().spawn(async move {
-            old.session.close(lock_host).await;
-            old.endpoint.close().await;
-        });
+        shared_runtime().spawn(async move { old.close(lock_host).await });
     }
 }
 
@@ -2822,6 +2998,7 @@ mod clipboard_tests {
             StreamSpec::default(),
             None,
             false,
+            None,
         )
         .await
         .unwrap();

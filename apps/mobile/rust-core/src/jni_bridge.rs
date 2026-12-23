@@ -1113,6 +1113,27 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreGetDisplays(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreWatchPointer(
+    _env: JNIEnv,
+    _cls: JClass,
+    enabled: jboolean,
+) -> jboolean {
+    crate::core_client::core_watch_pointer(enabled != 0) as jboolean
+}
+
+/// Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown.
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_corePointer(
+    env: JNIEnv,
+    _cls: JClass,
+) -> jni::sys::jfloatArray {
+    let Some(at) = crate::core_client::core_pointer() else { return std::ptr::null_mut() };
+    let Ok(out) = env.new_float_array(4) else { return std::ptr::null_mut() };
+    let _ = env.set_float_array_region(&out, 0, &at.floats());
+    out.into_raw()
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreUnlockDesktop(
     mut env: JNIEnv,
     _cls: JClass,

@@ -743,6 +743,21 @@ enum RustCoreBridge {
         return try? decodeJSON(raw, as: CoreDisplaysSnapshotModel.self)
     }
 
+    /// Where the computer says the mouse and the text caret are, as fractions of the desktop.
+    struct RemotePointer: Equatable {
+        let mouse: CGPoint
+        let caret: CGPoint?
+    }
+
+    static func watchPointer(_ enabled: Bool) { _ = fastdesk_mobile_core_watch_pointer(enabled) }
+
+    static func remotePointer() -> RemotePointer? {
+        var at: [Float] = [0, 0, -1, -1]
+        guard fastdesk_mobile_core_pointer(&at) else { return nil }
+        return RemotePointer(mouse: CGPoint(x: CGFloat(at[0]), y: CGFloat(at[1])),
+                             caret: at[2] < 0 ? nil : CGPoint(x: CGFloat(at[2]), y: CGFloat(at[3])))
+    }
+
     static func coreUnlockDesktop(password: String) async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = password.withCString { cPw in
