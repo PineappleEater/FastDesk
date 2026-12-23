@@ -1034,6 +1034,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 blockCoast = true
             }
         }
+        if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
+            translator.aimTap(at: touches[0].location(in: self)) { TapMagnet.shownPicture(displayLayer) }
+        }
         let events = translator.process(points: pts, nowMs: nowMs)
         // Every other one-finger gesture sends pointer or button events.
         let oneFinger = touchIds.count == 1

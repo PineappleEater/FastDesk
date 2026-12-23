@@ -1042,9 +1042,7 @@ fun StreamScreen(
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
-                if (evs.isNotEmpty()) {
-                    inputDispatcher.sendEvents(evs)
-                }
+                if (evs.isNotEmpty()) applyTouch(evs)
             }
         }
     }
@@ -1175,6 +1173,11 @@ fun StreamScreen(
         }
         inputDispatcher.sendTextOrderedEvents(events)
         consumeOneShotStickyModifiers()
+    }
+
+    /** Ctrl+C would stop the running program in a terminal without a selection. Ctrl+Insert only copies. */
+    fun copySelection() {
+        if (peer.isMacOs()) sendKeyTap(0x43, MOD_META) else sendKeyTap(0x2D, MOD_CTRL or MOD_EXTENDED)
     }
 
     fun sendShortcut(name: String, label: String) {
@@ -2537,11 +2540,7 @@ fun StreamScreen(
                             ) {
                                 AccessoryKeyButton("Esc") { sendKeyTap(0x1B) }
                                 AccessoryKeyButton("Tab") { sendKeyTap(0x09) }
-                                // Ctrl+C would stop the running program in a terminal without a selection.
-                                AccessoryKeyButton(words("复制", "Copy")) {
-                                    if (peer.isMacOs()) sendKeyTap(0x43, MOD_META)
-                                    else sendKeyTap(0x2D, MOD_CTRL or MOD_EXTENDED)
-                                }
+                                AccessoryKeyButton(words("复制", "Copy")) { copySelection() }
                                 StickyModifierKeyButton(
                                     label = "Ctrl",
                                     state = stickyCtrl,
@@ -2693,6 +2692,7 @@ fun StreamScreen(
 
                 val isPointerMode = options.touchMode != TouchControlMode.DIRECT_TOUCH
                 val keyboardLabel = stringResource(R.string.mobile_shortcuts_keyboard)
+                val copyLabel = words("复制", "Copy")
                 val modeLabel = stringResource(when (options.touchMode) {
                     TouchControlMode.DIRECT_TOUCH -> R.string.mobile_shortcuts_touch
                     TouchControlMode.TRACKPAD_RELATIVE -> R.string.mobile_pad_bottom
@@ -2701,7 +2701,7 @@ fun StreamScreen(
                 val moreLabel = stringResource(R.string.mobile_shortcuts_more)
                 StreamQuickBar(
                     lens = lens,
-                    labelWidths = quickBarLabelWidths(keyboardLabel, modeLabel, moreLabel),
+                    labelWidths = quickBarLabelWidths(keyboardLabel, copyLabel, modeLabel, moreLabel),
                     ballTop = snappedY.roundToInt(),
                     ballSize = ballSizePx.roundToInt(),
                     ballLeft = snappedX.roundToInt(),
@@ -2711,6 +2711,14 @@ fun StreamScreen(
                         icon = Icons.Outlined.Keyboard,
                         label = keyboardLabel,
                         onClick = { latestToggleSystemKeyboard() }
+                    )
+                    QuickBarActionItem(
+                        icon = Icons.Outlined.ContentCopy,
+                        label = copyLabel,
+                        onClick = {
+                            showQuickMenu = false
+                            copySelection()
+                        }
                     )
                     var modeOpen by remember { mutableStateOf(false) }
                     Box {

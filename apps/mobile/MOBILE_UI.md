@@ -88,6 +88,13 @@ between keeps it down, so a drag sends one press and a title bar is not
 double-clicked by accident. Empty space around the picture never clicks, but
 pinches count there.
 
+During a drag on an enlarged picture, a finger within 44 points of the edge moves
+the picture, faster towards the edge, until the desktop ends there.
+
+On iOS a tap on an empty spot goes to a small shape within 8 points of it. Lines,
+panels and photos do not attract taps. Double taps, drags and the pads are never
+corrected. The rules are in `rust-core/src/touch/magnet.rs`.
+
 The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
 The full-screen trackpad accelerates longer strokes. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.

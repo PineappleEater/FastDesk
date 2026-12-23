@@ -25,6 +25,9 @@ All notable changes to FastDesk are documented in this file.
 - A computer that just started, woke up or was updated lets your devices in as soon as it has checked the list in My devices, instead of turning them away. Mac and Windows look it up again and retry for 20 seconds, and phones try three times. FastDesk no longer switches to the old compatible engine unless the computer needs it.
 - Text you copy on the computer is ready to paste on your phone or tablet right away, and so are images on iPhone and iPad. You no longer fetch it from the Clipboard page. A Copy key above the keyboard copies the selection. On Windows and Linux hosts it does not stop a running program the way Ctrl+C can in a terminal.
 - On iPhone and iPad, the letters of an unfinished Chinese or Japanese word show above the keyboard, and FastDesk tells you when typed text did not reach the computer.
+- On iPhone and iPad, a tap that lands on an empty spot right beside a small button or link goes to it. In a simulation on six web pages at phone size, taps with a typical finger error reached small icons 54% of the time instead of 43%, and landed on a wrong one 14% of the time instead of 10%. Turn it off under Input or in Settings, for drawing for example. It needs iOS 17.4.
+- While you drag or select on an enlarged picture, moving to the edge of the screen brings in the rest.
+- Copy is also in the floating shortcut bar, without opening the keyboard.
 - On phones, choosing the sharpest quality no longer makes Windows buttons and text a quarter smaller.
 - Connecting right after a computer restarts, updates or changes networks no longer follows its old address for up to 18 seconds.
 - Unlocking a Windows computer while connecting no longer waits for the lock screen process to exit, which took most of a second.

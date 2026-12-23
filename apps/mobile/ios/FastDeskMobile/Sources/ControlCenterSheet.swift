@@ -216,6 +216,7 @@ struct ControlCenterSheet: View {
                         }
                     }
                     ScrollSpeedRow()
+                    TapMagnetRow()
                 }
                 peripheralsAndInteractionSection
             default:
@@ -872,6 +873,14 @@ struct ControlCenterSheet: View {
 }
 
 /// The same setting on the home screen and in the control center.
+struct TapMagnetRow: View {
+    @AppStorage(TapMagnet.key) private var enabled = true
+
+    var body: some View {
+        Toggle(mobileActionLabel("轻点吸附旁边的小按钮", "Taps reach small buttons beside them"), isOn: $enabled)
+    }
+}
+
 struct ScrollSpeedRow: View {
     @AppStorage(ScrollSpeed.key) private var speed = 1.0
 

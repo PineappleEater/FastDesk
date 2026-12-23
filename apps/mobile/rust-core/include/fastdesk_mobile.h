@@ -286,6 +286,14 @@ void fastdesk_mobile_touch_configure_ios(FdTouchTranslator *ptr, uint64_t hold_m
 
 bool fastdesk_mobile_touch_pending_release(const FdTouchTranslator *ptr);
 
+/* Before the only finger lifts: out receives u, v and the reach of a small
+ * target as fractions of the desktop. False when no new tap will follow. */
+bool fastdesk_mobile_touch_tap_ahead(const FdTouchTranslator *ptr, float x, float y, float *out);
+void fastdesk_mobile_touch_aim_tap(FdTouchTranslator *ptr, float u, float v);
+/* Moves x and y to a small target within reach in a brightness patch. */
+bool fastdesk_mobile_tap_attract(const uint8_t *luma, size_t width, size_t height,
+                                 float reach, size_t *x, size_t *y);
+
 size_t fastdesk_mobile_touch_tick_long_press(
     FdTouchTranslator *ptr,
     uint64_t now_ms,

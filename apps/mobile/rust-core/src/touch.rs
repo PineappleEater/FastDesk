@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub mod magnet;
 mod motion;
 use motion::PointerMotion;
 
@@ -209,6 +210,8 @@ pub struct TouchInputTranslator {
     // like a tablet and a pad like a laptop's.
     on_picture: bool,
     picture_tap: Option<(i16, i16)>,
+    // Where the current tap goes instead of the spot under the finger.
+    tap_target: Option<(i16, i16)>,
     scroll_axis: ScrollAxis,
     pinch_anchor: Option<(f32, f32, f32)>,
     pinching: bool,
@@ -221,6 +224,7 @@ pub struct TouchInputTranslator {
     direct_dragging: bool,
     // A held button can outlive its contact only at the edge of a full pad.
     edge_deadline: Option<u64>,
+    edge_pan_ms: u64,
     // UIKit / ViewConfiguration defaults supplied by the native client.
     hold_ms: u64,
     touch_slop: f32,
@@ -259,6 +263,7 @@ impl TouchInputTranslator {
             pair_on_pad: false,
             on_picture: false,
             picture_tap: None,
+            tap_target: None,
             scroll_axis: ScrollAxis::Both,
             pinch_anchor: None,
             pinching: false,
@@ -268,6 +273,7 @@ impl TouchInputTranslator {
             second_touch: false,
             direct_dragging: false,
             edge_deadline: None,
+            edge_pan_ms: 0,
             hold_ms: 500,
             touch_slop: 10.0,
             edge_slop: 20.0,
@@ -375,6 +381,7 @@ impl TouchInputTranslator {
         self.pair_on_pad = false;
         self.on_picture = false;
         self.picture_tap = None;
+        self.tap_target = None;
         self.scroll_axis = ScrollAxis::Both;
         self.pinch_anchor = None;
         self.pinching = false;
@@ -533,7 +540,7 @@ impl TouchInputTranslator {
     }
 
     pub fn tick_long_press(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {
-        let out = self.expire_hold(now_ms);
+        let mut out = self.expire_hold(now_ms);
         // After a pause on the second touch the first movement already drags.
         if self.second_touch && self.fingers.len() == 1
             && self.fingers.values().all(|f| now_ms.saturating_sub(f.down_ms) >= self.hold_ms)
@@ -541,7 +548,78 @@ impl TouchInputTranslator {
             self.second_touch = false;
             self.direct_dragging = true;
         }
+        out.extend(self.follow_drag_past_edge(now_ms));
         out
+    }
+
+    /// Dragging or selecting near the edge of the view brings in the rest of an enlarged
+    /// picture, faster the closer the finger is to the edge.
+    fn follow_drag_past_edge(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {
+        let elapsed = now_ms.saturating_sub(std::mem::replace(&mut self.edge_pan_ms, now_ms)).min(50);
+        if !self.on_picture || !self.direct_dragging || self.fingers.len() != 1 || self.zoom <= 1.0 {
+            return Vec::new();
+        }
+        let Some(f) = self.fingers.values().next().filter(|f| f.moved_beyond_tap) else {
+            return Vec::new();
+        };
+        let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
+        let (_, _, w, h) = self.fit_rect();
+        let step = |at: f32, start: f32, view: f32, picture: f32, pan: f32| {
+            let zone = (EDGE_PAN_ZONE * units).min(view * 0.2);
+            let limit = ((picture * self.zoom - view) * 0.5).max(0.0);
+            // A drag that starts beside the edge and moves away from it must not pan.
+            let (depth, room) = if at < zone && at < start.min(zone) {
+                (zone - at, (limit - pan).max(0.0))
+            } else if at > view - zone && at > start.max(view - zone) {
+                (view - zone - at, (-limit - pan).min(0.0))
+            } else {
+                return 0.0;
+            };
+            let speed = (depth / zone).clamp(-1.0, 1.0) * EDGE_PAN_SPEED * units;
+            let by = speed * elapsed as f32 / 1000.0;
+            if by > 0.0 { by.min(room) } else { by.max(room) }
+        };
+        let (x, y) = (f.last_x, f.last_y);
+        let dx = step(x, f.start_x, self.view_w, w, self.pan_x);
+        let dy = step(y, f.start_y, self.view_h, h, self.pan_y);
+        if dx == 0.0 && dy == 0.0 {
+            return Vec::new();
+        }
+        let moved = self.apply_pinch_pan(1.0, dx, dy);
+        let (sx, sy) = self.drag_coords(x, y);
+        vec![
+            moved,
+            MoonlightInputEvent::MouseMoveAbs {
+                x: sx,
+                y: sy,
+                ref_w: self.stream_w as i16,
+                ref_h: self.stream_h as i16,
+            },
+        ]
+    }
+
+    /// Before the only finger lifts at `(x, y)`: where its tap would land and how far a small
+    /// target may attract it, as fractions of the desktop. `None` when no tap will follow, or
+    /// when it repeats the previous one.
+    pub fn tap_ahead(&self, x: f32, y: f32) -> Option<(f32, f32, f32)> {
+        let f = self.fingers.values().next()?;
+        if self.fingers.len() != 1 || self.max_fingers_in_gesture != 1 || !self.on_picture
+            || f.moved_beyond_tap || self.second_touch || self.direct_dragging
+            || self.drag_lock_active || self.picture_tap.is_some() || !self.covers(x, y)
+        {
+            return None;
+        }
+        let (sx, sy) = self.view_to_stream_coords(x, y);
+        let (_, _, w, _) = self.fit_rect();
+        let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
+        Some((f32::from(sx) / self.stream_w as f32, f32::from(sy) / self.stream_h as f32,
+              TAP_REACH * units / (w * self.zoom)))
+    }
+
+    /// Sends the coming tap to this spot, a fraction of the desktop, instead.
+    pub fn aim_tap(&mut self, u: f32, v: f32) {
+        let on = |f: f32, size: u16| (f.clamp(0.0, 1.0) * f32::from(size)).round() as i16;
+        self.tap_target = Some((on(u, self.stream_w), on(v, self.stream_h)));
     }
 
     fn drag_coords(&self, x: f32, y: f32) -> (i16, i16) {
@@ -603,6 +681,7 @@ impl TouchInputTranslator {
                         self.last_two_finger_dist = None;
                         self.last_two_finger_mid = None;
                         self.on_picture = self.hits_picture(pt.x, pt.y);
+                        self.tap_target = None;
                         let follows_tap = self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
                             now_ms.saturating_sub(up) <= self.double_tap_ms
                                 && (pt.x - x).hypot(pt.y - y) <= self.double_tap_slop * units
@@ -828,6 +907,7 @@ impl TouchInputTranslator {
                                             let (sx, sy) = self
                                                 .picture_tap
                                                 .take()
+                                                .or(self.tap_target.take())
                                                 .unwrap_or_else(|| self.view_to_stream_coords(pt.x, pt.y));
                                             out.push(MoonlightInputEvent::MouseMoveAbs {
                                                 x: sx,
@@ -1048,6 +1128,13 @@ impl TouchInputTranslator {
         out
     }
 }
+
+/// Points around a tap within which a small target attracts it.
+const TAP_REACH: f32 = 8.0;
+/// Width in points of the strip along the edge that moves the picture during a drag.
+const EDGE_PAN_ZONE: f32 = 44.0;
+/// Points per second with the finger on the edge.
+const EDGE_PAN_SPEED: f32 = 520.0;
 
 fn left_button(action: u8) -> MoonlightInputEvent {
     MoonlightInputEvent::MouseButton { action, button: BUTTON_LEFT }
@@ -1334,6 +1421,64 @@ mod gesture_tests {
         // Going back moves the picture first.
         assert!(matches!(tr.process_touches(&[point(1, 195., -30., Moved)], 64).as_slice(),
             [MoonlightInputEvent::ViewportChanged { .. }]));
+    }
+
+    #[test]
+    fn dragging_to_the_edge_brings_in_the_rest_of_an_enlarged_picture() {
+        let pan = |events: &[MoonlightInputEvent]| match events {
+            [MoonlightInputEvent::ViewportChanged { pan_y, .. }, MoonlightInputEvent::MouseMoveAbs { y, .. }] => (*pan_y, *y),
+            other => panic!("{other:?}"),
+        };
+        let mut tr = TouchInputTranslator::new(TouchMode::DirectTouch, 390., 844., 1080, 2337);
+        // Without enlargement there is nothing to bring in.
+        for zoom in [1., 2.] {
+            tr.apply_pinch_pan(zoom, 0., 0.);
+            tr.process_touches(&[point(1, 195., 420., Began)], 0);
+            tr.process_touches(&[point(1, 195., 838., Moved)], 600);
+            tr.tick_long_press(610);
+            if zoom == 1. {
+                assert!(tr.tick_long_press(640).is_empty());
+                tr.process_touches(&[point(1, 195., 838., Ended)], 700);
+            }
+        }
+        let (first, y1) = pan(&tr.tick_long_press(640));
+        let (second, y2) = pan(&tr.tick_long_press(670));
+        assert!(second < first && y2 > y1, "the page moves up and the selection grows");
+        // It stops with the end of the desktop at the edge of the view.
+        for t in 0..200 {
+            tr.tick_long_press(700 + t * 30);
+        }
+        assert!((tr.pan_y + 422.).abs() < 0.5, "{}", tr.pan_y);
+        assert!(tr.tick_long_press(7000).is_empty());
+        // A second finger or a lifted one ends it.
+        tr.process_touches(&[point(1, 195., 838., Ended)], 7010);
+        assert!(tr.tick_long_press(7040).is_empty());
+        // Leaving the edge zone where the drag began does not pan.
+        tr.process_touches(&[point(1, 195., 20., Began)], 8000);
+        tr.process_touches(&[point(1, 195., 32., Moved)], 8600);
+        tr.tick_long_press(8610);
+        assert!(tr.tick_long_press(8640).is_empty());
+    }
+
+    #[test]
+    fn a_tap_can_be_sent_to_the_small_target_beside_it() {
+        let mut tr = TouchInputTranslator::new(TouchMode::DirectTouch, 390., 844., 1080, 2337);
+        tr.process_touches(&[point(1, 195., 422., Began)], 0);
+        let (u, v, reach) = tr.tap_ahead(195., 422.).unwrap();
+        assert!((u - 0.5).abs() < 0.01 && (v - 0.5).abs() < 0.01 && (reach * 390. - 8.).abs() < 0.1);
+        tr.aim_tap(0.52, 0.5);
+        let first = tr.process_touches(&[point(1, 195., 422., Ended)], 60);
+        assert!(matches!(first[0], MoonlightInputEvent::MouseMoveAbs { x: 562, .. }), "{first:?}");
+        // The second tap of a double click goes to the same spot.
+        tr.process_touches(&[point(1, 198., 420., Began)], 120);
+        assert_eq!(tr.tap_ahead(198., 420.), None);
+        let second = tr.process_touches(&[point(1, 198., 420., Ended)], 160);
+        assert!(second.contains(&first[0]), "{second:?}");
+        // A new tap elsewhere starts afresh, and a slide is no tap.
+        tr.process_touches(&[point(1, 100., 100., Began)], 2000);
+        assert!(tr.tap_ahead(100., 100.).is_some());
+        tr.process_touches(&[point(1, 100., 140., Moved)], 2016);
+        assert_eq!(tr.tap_ahead(100., 140.), None);
     }
 
     #[test]

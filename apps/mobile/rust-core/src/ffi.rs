@@ -926,6 +926,52 @@ pub extern "C" fn fastdesk_mobile_touch_pending_release(ptr: *const FdTouchTrans
     unsafe { ptr.as_ref() }.is_some_and(|t| t.0.needs_release_tick())
 }
 
+/// Where the finger about to lift at `(x, y)` would tap: `out` receives u, v and the reach of a
+/// small target, as fractions of the desktop. False when no new tap will follow.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_tap_ahead(ptr: *const FdTouchTranslator, x: f32, y: f32, out: *mut f32) -> bool {
+    let (Some(t), false) = (unsafe { ptr.as_ref() }, out.is_null()) else {
+        return false;
+    };
+    let Some((u, v, reach)) = t.0.tap_ahead(x, y) else {
+        return false;
+    };
+    unsafe { std::slice::from_raw_parts_mut(out, 3) }.copy_from_slice(&[u, v, reach]);
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_aim_tap(ptr: *mut FdTouchTranslator, u: f32, v: f32) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        t.0.aim_tap(u, v);
+    }
+}
+
+/// Finds a small target within `reach` pixels of `(x, y)` in a brightness patch and stores its
+/// position in `x` and `y`. False to leave the tap where it is.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_tap_attract(
+    luma: *const u8,
+    width: usize,
+    height: usize,
+    reach: f32,
+    x: *mut usize,
+    y: *mut usize,
+) -> bool {
+    let (Some(size), Some(x), Some(y)) = (width.checked_mul(height), unsafe { x.as_mut() }, unsafe { y.as_mut() }) else {
+        return false;
+    };
+    if luma.is_null() {
+        return false;
+    }
+    let luma = unsafe { std::slice::from_raw_parts(luma, size) };
+    let Some(to) = crate::touch::magnet::attract(&crate::touch::magnet::Patch { luma, width, height }, *x, *y, reach) else {
+        return false;
+    };
+    (*x, *y) = to;
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_tick_long_press(
     ptr: *mut FdTouchTranslator,
