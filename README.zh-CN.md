@@ -1,13 +1,13 @@
 <p align="right"><a href="README.md">English</a> &nbsp;·&nbsp; <strong>简体中文</strong></p>
 
-<h1 align="center">
+<p align="center">
   <a href="https://fastdesk.pages.dev/?lang=zh">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-zh-dark.webp" />
       <img src="assets/github/hero-zh-light.webp" alt="FastDesk。离开座位，电脑还在手边。一台电脑和一部 iPhone 显示着同一个终端。" width="100%" />
     </picture>
   </a>
-</h1>
+</p>
 
 <p align="center">
   FastDesk 是开源的远程桌面。<br />
@@ -120,8 +120,8 @@ codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-des
 被控端用硬件采集和编码屏幕。画面、声音、键鼠输入和控制信令共用一条经过认证的 QUIC 连接，带前向纠错，码率随网络调整。主控端用硬件解码，直接画到原生窗口里。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-dark.svg" />
-  <img src="assets/github/architecture-light.svg" alt="FastDesk 架构：被控端采集与编码、连接路径、端到端加密、主控端解码与显示" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-zh-dark.svg" />
+  <img src="assets/github/architecture-zh-light.svg" alt="FastDesk 架构：被控端采集与编码、连接路径、端到端加密、主控端解码与显示" width="100%" />
 </picture>
 
 更多细节见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [apps/mobile/README.md](apps/mobile/README.md)（英文）。

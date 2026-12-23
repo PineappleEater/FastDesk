@@ -1,13 +1,13 @@
 <p align="right"><strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a></p>
 
-<h1 align="center">
+<p align="center">
   <a href="https://fastdesk.pages.dev/?lang=en">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-en-dark.webp" />
       <img src="assets/github/hero-en-light.webp" alt="FastDesk. Leave your desk. Keep your computer. A computer and an iPhone show the same terminal." width="100%" />
     </picture>
   </a>
-</h1>
+</p>
 
 <p align="center">
   FastDesk is an open-source remote desktop.<br />
@@ -120,8 +120,8 @@ Paired before v0.3.19? Choose **Enable sync** under **Add Device → My devices*
 The host captures and encodes the screen in hardware. The picture travels over one authenticated QUIC connection together with sound, input and control, with forward error correction and a bitrate that follows the network. The client decodes in hardware and draws straight into a native window.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-dark.svg" />
-  <img src="assets/github/architecture-light.svg" alt="FastDesk architecture: host capture and encode, connection paths, end-to-end encryption, and client decode and display" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/architecture-en-dark.svg" />
+  <img src="assets/github/architecture-en-light.svg" alt="FastDesk architecture: host capture and encode, connection paths, end-to-end encryption, and client decode and display" width="100%" />
 </picture>
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [apps/mobile/README.md](apps/mobile/README.md).
