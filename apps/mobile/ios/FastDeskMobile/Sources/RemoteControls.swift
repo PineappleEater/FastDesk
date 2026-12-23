@@ -131,7 +131,8 @@ struct TrackpadControls: View {
                     .padding(.leading, 18)
                     .padding(.bottom, TrackpadLayout.lift(edges.bottom))
                 } else {
-                    rotateButton.padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
+                    rotateButton
+                        .padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -327,5 +328,26 @@ private final class MouseKeyControl: UIControl {
         down = true
         down = false
         return true
+    }
+}
+
+struct GestureGuide: View {
+    var body: some View {
+        List {
+            Section(mobileActionLabel("画面：像平板", "Picture: like a tablet")) {
+                Text(mobileActionLabel("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
+                                       "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
+            }
+            Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
+                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
+                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."))
+            }
+            Section(mobileActionLabel("画面和触控板都可以", "On both")) {
+                Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
+                                       "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."))
+            }
+        }
+        .navigationTitle(mobileActionLabel("手势指南", "Gestures"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

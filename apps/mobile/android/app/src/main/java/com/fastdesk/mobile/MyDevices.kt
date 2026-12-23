@@ -18,7 +18,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import java.security.KeyStore
-import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -67,7 +66,6 @@ private fun WorkspaceConfig.settingsJson() = JSONObject().put("passphrase",passp
     .put("invite_code",inviteCode).put("rendezvous_url",rendezvousUrl)
     .put("relay_url",relayUrl).put("device_group_id",groupId)
 
-private fun words(zh: String, en: String) = if (Locale.getDefault().language == "zh") zh else en
 private fun JSONObject.rows(key: String): List<JSONObject> {
     val a = optJSONArray(key) ?: return emptyList()
     return (0 until a.length()).map { a.getJSONObject(it) }

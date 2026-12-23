@@ -9,9 +9,13 @@ rises to 480 at accessibility text sizes (1.5× font scale on Android). A 390
 point phone shows one column, an 834 point window shows two and a 1194 point
 window shows three at the default size.
 
-With one online device, use a second column for the tools and Quick Settings
-when the available width is at least 720 pt/dp and 1.2 times the available height.
-Use one column for portrait or accessibility text. Limit its width to 720 pt/dp. Group the hostname, OS, presence and route above the screenshot.
+The home screen has one floating bar. On iOS its pages are Devices, Files, Tools
+and Settings. On Android they are Devices and Settings. On iOS the system draws
+the bar, as Liquid Glass from iOS 26, and may move it to the top on iPad. Files
+and Tools share one choice of computer at the top of the page. Put connection
+defaults first in Settings, never below the device list. Defaults apply to every device. Show the bare mark beside the page name.
+
+Limit a single online device to a 720 pt/dp column. Group the hostname, OS, presence and route above the screenshot.
 Keep these labels and settings on the page background. Reserve glass for
 navigation and controls over images or video.
 
@@ -25,7 +29,7 @@ or next to it in a wide window. Large text wraps the actions into two columns
 where space permits. Offline devices omit the preview and keep
 Wake when available. A preview failure must leave the connection available.
 
-Choose the input mode directly on the device list. The quality menu shows
+Choose the input mode and scroll speed in Settings or while connected. The quality menu shows
 the requested resolution and refresh rate for the selected preset. Both
 platforms group the control center into Quality, Display, Input and Session.
 Check for updates from either the pairing screen or the device list.
@@ -42,13 +46,13 @@ Check the layout breakpoints and host-specific actions with the Android unit
 tests. From the iOS directory, run the equivalent Swift checks on macOS.
 
 ```sh
-swiftc -parse-as-library FastDeskMobile/Sources/MobileLayout.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
+swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,ShortcutDock}.swift Tests/LayoutTests.swift -o "$TMPDIR/fastdesk-layout-tests"
 "$TMPDIR/fastdesk-layout-tests"
 ```
 
 ## Display size and typing
 
-**Fit virtual display to window** is an opt-in preference on the home screen
+**Fit virtual display to window** is an opt-in preference in Settings
 and in Quality. It follows the usable window and reserves space for a separate
 pad. The preset supplies a long-edge limit. Dimensions are aligned to eight
 pixels, subject to host minimums. Portrait and landscape can use different

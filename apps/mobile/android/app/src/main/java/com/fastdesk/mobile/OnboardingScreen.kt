@@ -116,7 +116,7 @@ fun OnboardingScreen(
                 pendingPeer?.takeIf { it.first == pass }?.second?.let(onAddKnownPeer)
                 onJoinWorkspace(parsed.namespace_id)
             } else {
-                errorMsg = parsed?.error ?: "派生工作区密钥失败"
+                errorMsg = parsed?.error ?: words("派生工作区密钥失败", "Could not create the workspace key")
             }
         }
     }
@@ -361,7 +361,7 @@ fun OnboardingScreen(
                             NativeCore.json.decodeFromString(ParseRelayResp.serializer(), raw)
                         }.getOrNull()
                         if (parsed?.ok != true) {
-                            "无法导入中继配置，请让桌面端重新生成链接。"
+                            words("无法导入中继配置，请让桌面端重新生成链接。", "Could not import the relay settings. Create a new link on your computer.")
                         } else {
                             onConfigChange(
                                 config.copy(
@@ -373,7 +373,7 @@ fun OnboardingScreen(
                             errorMsg = null
                             showNetwork = true
                             showKey = true
-                            importMessage = "已导入中继配置。配对需要工作区密钥或桌面配对二维码。"
+                            importMessage = words("已导入中继配置。配对需要工作区密钥或桌面配对二维码。", "Relay settings imported. To pair, you also need the workspace key or the code on your computer.")
                             null
                         }
                     }
@@ -516,7 +516,7 @@ internal fun QrScannerDialog(
                             setScanPaused(false)
                             cameraError = null
                             importError = null
-                        }) { Text("重试相机") }
+                        }) { Text(words("重试相机", "Try the camera again")) }
                     } else {
                         QrCameraPreview(
                             scanPaused = scanPaused,
@@ -544,7 +544,7 @@ internal fun QrScannerDialog(
                         runCatching {
                             context.startActivity(settings)
                         }.onFailure {
-                            settingsError = "无法打开应用设置，请手动前往系统设置开启相机权限，或粘贴连接码。"
+                            settingsError = words("无法打开应用设置，请手动前往系统设置开启相机权限，或粘贴连接码。", "Could not open the app settings. Allow the camera in system settings, or paste the link.")
                         }
                     }) { Text(stringResource(R.string.open_app_settings)) }
                     settingsError?.let { msg ->
@@ -578,7 +578,7 @@ internal fun QrScannerDialog(
                         TextButton(onClick = {
                             importError = null
                             setScanPaused(false)
-                        }) { Text("重新扫码") }
+                        }) { Text(words("重新扫码", "Scan again")) }
                     }
                 }
             }
@@ -640,7 +640,7 @@ private fun QrCameraPreview(
             val provider = ProcessCameraProvider.getInstance(context)
             fun cameraReadFailed() {
                 if (active.get() && scanPaused.compareAndSet(false, true)) {
-                    latestFailure("相机未能读取二维码。请重试相机或粘贴配对链接。")
+                    latestFailure(words("相机未能读取二维码。请重试相机或粘贴配对链接。", "The camera could not read the code. Try again or paste the link."))
                 }
             }
 
@@ -681,7 +681,7 @@ private fun QrCameraPreview(
                     )
                     boundProvider = cameraProvider
                 }.onFailure {
-                    latestFailure("相机无法启动。请重试相机或粘贴配对链接。")
+                    latestFailure(words("相机无法启动。请重试相机或粘贴配对链接。", "The camera did not start. Try again or paste the link."))
                 }
             }, mainExecutor)
             previewView
@@ -755,7 +755,7 @@ fun QrGeneratorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = onDismiss) { Text(words("关闭", "Close")) }
         }
     )
 }

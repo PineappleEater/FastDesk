@@ -1374,7 +1374,7 @@ private final class TerminalController: ObservableObject {
         }
         let sess = sessions.first { $0.id == sid }
         let alive = sess?.isAlive ?? true
-        let exitNotice: String? = alive ? nil : "[进程已退出: \(sess?.exit_code ?? 0)]"
+        let exitNotice: String? = alive ? nil : mobileActionLabel("[进程已退出: \(sess?.exit_code ?? 0)]", "[Ended: \(sess?.exit_code ?? 0)]")
         renderedOutput = store.parser.buildAttributedString(
             fontSize: fontSize,
             showCursor: alive && isKeyboardFocused,
@@ -1793,7 +1793,7 @@ struct TerminalView: View {
                         .foregroundColor(.white.opacity(0.82))
                         .lineLimit(1)
                     Spacer()
-                    Button("重试") {
+                    Button(mobileActionLabel("重试", "Try again")) {
                         controller.errorMessage = nil
                         Task { await controller.bootstrapSessions() }
                     }
@@ -1833,19 +1833,19 @@ struct TerminalView: View {
             }
         }
         .alert(
-            "终止会话？",
+            mobileActionLabel("终止会话？", "End this terminal?"),
             isPresented: Binding(
                 get: { sessionPendingKill != nil },
                 set: { if !$0 { sessionPendingKill = nil } }
             ),
             presenting: sessionPendingKill
         ) { target in
-            Button("取消", role: .cancel) {}
-            Button("终止", role: .destructive) {
+            Button(mobileActionLabel("取消", "Cancel"), role: .cancel) {}
+            Button(mobileActionLabel("终止", "End"), role: .destructive) {
                 Task { await controller.killSession(target) }
             }
         } message: { target in
-            Text("将结束 \(hostName) 上的「\(tabTitle(for: target))」进程。")
+            Text(mobileActionLabel("将结束 \(hostName) 上的「\(tabTitle(for: target))」进程。", "This ends “\(tabTitle(for: target))” on \(hostName)."))
         }
     }
 
@@ -1890,12 +1890,12 @@ struct TerminalView: View {
                                         UIPasteboard.general.string = text
                                     }
                                 } label: {
-                                    Label("复制输出", systemImage: "doc.on.doc")
+                                    Label(mobileActionLabel("复制输出", "Copy output"), systemImage: "doc.on.doc")
                                 }
                                 Button(role: .destructive) {
                                     sessionPendingKill = sess
                                 } label: {
-                                    Label("终止会话", systemImage: "xmark.circle")
+                                    Label(mobileActionLabel("终止会话", "End terminal"), systemImage: "xmark.circle")
                                 }
                             }
                         }
@@ -1917,17 +1917,17 @@ struct TerminalView: View {
                 Button {
                     fontSizeRaw = min(17.0, fontSizeRaw + 1.0)
                 } label: {
-                    Label("增大字号", systemImage: "textformat.size.larger")
+                    Label(mobileActionLabel("增大字号", "Larger text"), systemImage: "textformat.size.larger")
                 }
                 Button {
                     fontSizeRaw = max(11.0, fontSizeRaw - 1.0)
                 } label: {
-                    Label("减小字号", systemImage: "textformat.size.smaller")
+                    Label(mobileActionLabel("减小字号", "Smaller text"), systemImage: "textformat.size.smaller")
                 }
                 Button {
                     Task { await controller.refreshSessionList() }
                 } label: {
-                    Label("刷新会话", systemImage: "arrow.clockwise")
+                    Label(mobileActionLabel("刷新会话", "Refresh"), systemImage: "arrow.clockwise")
                 }
             } label: {
                 Image(systemName: "plus")
@@ -1941,7 +1941,7 @@ struct TerminalView: View {
                 keyboardFocused = false
                 dismiss()
             } label: {
-                Text("关闭")
+                Text(mobileActionLabel("关闭", "Close"))
                     .font(.system(size: 14, weight: .regular))
                     .foregroundColor(.white.opacity(0.75))
                     .padding(.horizontal, 8)
@@ -2048,7 +2048,7 @@ struct TerminalView: View {
                             controller.sendInput(normalized)
                         }
                     } label: {
-                        Text("粘贴")
+                        Text(mobileActionLabel("粘贴", "Paste"))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundColor(.white)
                             .frame(minWidth: 40, minHeight: 32)

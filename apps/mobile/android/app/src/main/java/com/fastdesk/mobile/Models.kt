@@ -12,16 +12,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-enum class ThemePreference(val label: String) {
-    SYSTEM("跟随系统"),
-    LIGHT("浅色"),
-    DARK("深色")
-}
+enum class ThemePreference { SYSTEM, LIGHT, DARK }
 
-enum class TouchControlMode(val code: Int, val title: String) {
-    DIRECT_TOUCH(1, "触摸控制"),
-    TRACKPAD_RELATIVE(0, "独立触控板"),
-    FULL_TRACKPAD(2, "全屏触控板")
+enum class TouchControlMode(val code: Int, private val zh: String, private val en: String) {
+    DIRECT_TOUCH(1, "触摸控制", "Direct touch"),
+    TRACKPAD_RELATIVE(0, "独立触控板", "Trackpad"),
+    FULL_TRACKPAD(2, "全屏触控板", "Full-screen trackpad");
+
+    val title: String get() = words(zh, en)
 }
 
 enum class StreamPreset(val label: Int, val fps: Int, val chroma444: Boolean) {
@@ -31,11 +29,20 @@ enum class StreamPreset(val label: Int, val fps: Int, val chroma444: Boolean) {
     LOW_LATENCY_GAMING(R.string.profile_fast, 120, false)
 }
 
-enum class DisplayModeOption(val wireValue: String, val title: String, val subtitle: String) {
-    SUPER_SCREEN("super_screen", "虚拟屏", "在远端新增一块屏幕，实体屏熄灭"),
-    PHYSICAL("physical", "实体屏", "使用远端现有屏幕"),
-    PHYSICAL_PRIVACY("physical_privacy", "实体屏防窥", "使用远端现有屏幕，远端显示器熄灭"),
-    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "实体屏保持点亮，另加一块虚拟屏");
+enum class DisplayModeOption(
+    val wireValue: String, private val zh: String, private val en: String,
+    private val aboutZh: String, private val aboutEn: String
+) {
+    SUPER_SCREEN("super_screen", "虚拟屏", "Virtual display",
+        "在远端新增一块屏幕，实体屏熄灭", "Adds a display on the remote computer and turns its own off"),
+    PHYSICAL("physical", "实体屏", "Physical display", "使用远端现有屏幕", "Uses the remote computer’s own display"),
+    PHYSICAL_PRIVACY("physical_privacy", "实体屏防窥", "Physical display, private",
+        "使用远端现有屏幕，远端显示器熄灭", "Uses the remote computer’s own display and keeps it dark"),
+    VIRTUAL_EXTENDED("virtual_extended", "虚拟扩展屏", "Extended virtual display",
+        "实体屏保持点亮，另加一块虚拟屏", "Keeps the computer’s display on and adds a virtual one");
+
+    val title: String get() = words(zh, en)
+    val subtitle: String get() = words(aboutZh, aboutEn)
 
     companion object {
         fun fromWire(raw: String?): DisplayModeOption =
@@ -151,12 +158,12 @@ data class PeerDevice(
     fun isMacOs(): Boolean = os.contains("mac", ignoreCase = true) || os.contains("darwin", ignoreCase = true)
 
     fun linkBadgeText(): String {
-        if (!online) return "离线"
+        if (!online) return words("离线", "Offline")
         return when (link_mode) {
-            "lan" -> if (rtt_ms != null) "局域网直连 ${rtt_ms}ms" else "局域网直连"
-            "campus" -> if (rtt_ms != null) "校园网直连 ${rtt_ms}ms" else "校园网直连"
-            "relay" -> if (rtt_ms != null) "加密中继 ${rtt_ms}ms" else "加密中继"
-            else -> if (rtt_ms != null) "P2P 直连 ${rtt_ms}ms" else "P2P 直连"
+            "lan" -> if (rtt_ms != null) words("局域网直连 ${rtt_ms}ms", "LAN ${rtt_ms} ms") else words("局域网直连", "LAN")
+            "campus" -> if (rtt_ms != null) words("校园网直连 ${rtt_ms}ms", "Campus ${rtt_ms} ms") else words("校园网直连", "Campus")
+            "relay" -> if (rtt_ms != null) words("加密中继 ${rtt_ms}ms", "Relay ${rtt_ms} ms") else words("加密中继", "Relay")
+            else -> if (rtt_ms != null) words("P2P 直连 ${rtt_ms}ms", "P2P ${rtt_ms} ms") else words("P2P 直连", "P2P")
         }
     }
 
@@ -310,7 +317,7 @@ data class RemoteFileEntry(
     val modified_ts: Long
 ) {
     fun formattedSize(): String {
-        if (is_dir) return "文件夹"
+        if (is_dir) return words("文件夹", "Folder")
         return formatByteSize(size)
     }
 }

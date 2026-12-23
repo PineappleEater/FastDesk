@@ -10,8 +10,9 @@ struct DeviceListView: View {
     let config: WorkspaceConfig
     let knownPeers: [PeerDevice]
     let namespaceId: String
-    @Binding var themePreference: ThemePreference
-    let onEditWorkspace: () -> Void
+    /// Shared with the Files and Tools pages.
+    @Binding var peers: [PeerDevice]
+    @Binding var page: HomePage
     let onMergeKnownPeers: ([PeerDevice]) -> Void
     let onConnectPeer: (PeerDevice, TunnelConnectionInfo, ConnectionTrace) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceConnectionMotion
@@ -29,7 +30,6 @@ struct DeviceListView: View {
         let sentSummary: String
     }
 
-    @State private var peers: [PeerDevice] = []
     @State private var previews: [String: UIImage] = [:]
     @State private var previewRequests: [String: UUID] = [:]
     @State private var previewEpoch = 0
@@ -122,16 +122,7 @@ struct DeviceListView: View {
                 if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
                     emptyStateCard
                 }
-                if layout.split, let peer = onlinePeers.first {
-                    HStack(alignment: .top, spacing: 24) {
-                        onlineDeviceCard(for: peer, previewHeight: layout.previewHeight, separateActions: true)
-                            .frame(maxWidth: .infinity)
-                        VStack(spacing: layout.short ? 6 : 14) {
-                            HStack(spacing: 4) { deviceUtilities(for: peer, expanded: false) }
-                            HomePreferences(compact: layout.short)
-                        }.frame(width: layout.settingsWidth)
-                    }
-                } else if !onlinePeers.isEmpty {
+                if !onlinePeers.isEmpty {
                     LazyVGrid(columns: deviceColumns, spacing: 12) {
                         ForEach(onlinePeers) { peer in
                             onlineDeviceCard(for: peer, previewHeight: layout.previewHeight)
@@ -160,7 +151,6 @@ struct DeviceListView: View {
                         }
                     }
                 }
-                if !layout.split { HomePreferences().padding(.top, 6) }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, layout.short ? 2 : 12)
@@ -175,46 +165,19 @@ struct DeviceListView: View {
             GeometryReader { proxy in
                 deviceList(proxy.size)
             }
-            .navigationTitle(mobileActionLabel("我的设备", "My Devices"))
+            .navigationTitle(mobileActionLabel("设备", "Devices"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { HomeMark(size: 30) }
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text(mobileActionLabel("我的设备", "My Devices")).font(.headline)
-                        if !dynamicTypeSize.isAccessibilitySize {
-                            Text(isRefreshing && peers.isEmpty ? mobileActionLabel("正在查找设备…", "Looking for devices…")
-                                 : mobileActionLabel("\(onlinePeers.count) 台在线", "\(onlinePeers.count) online"))
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    UpdateAction()
-                    Menu {
-                        Button { Task { await refreshPeers() } } label: {
-                            Label(mobileActionLabel("扫描设备", "Scan for Devices"), systemImage: "arrow.clockwise")
-                        }.disabled(isRefreshing)
-                        Button { devices.presented = true } label: {
-                            Label(mobileActionLabel("设备同步与临时控制", "Device sync and guest access"), systemImage: "desktopcomputer.and.macbook")
-                        }
-                        Button { cycleTheme() } label: {
-                            Label(mobileActionLabel("切换外观", "Switch Appearance"), systemImage: themePreference.iconName)
-                        }
-                        if config.groupID.isEmpty {
-                            Button { onEditWorkspace() } label: {
-                                Label(mobileActionLabel("工作区设置", "Workspace Settings"), systemImage: "gearshape")
-                            }
-                        }
-                        Link(destination: URL(string: "https://fastdesk.pages.dev")!) {
-                            Label(mobileActionLabel("打开官网", "Open website"), systemImage: "globe")
-                        }
-                    } label: { Image(systemName: "ellipsis") }
-                    .accessibilityLabel(mobileActionLabel("更多", "More"))
+                HomeTitle(title: mobileActionLabel("设备", "Devices"),
+                          detail: isRefreshing && peers.isEmpty ? mobileActionLabel("正在查找设备…", "Looking for devices…")
+                              : mobileActionLabel("\(onlinePeers.count) 台在线", "\(onlinePeers.count) online"))
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { devices.presented = true } label: { Image(systemName: "plus") }
+                        .accessibilityLabel(mobileActionLabel("添加设备", "Add a device"))
                 }
             }
             .toolbar(inspecting == nil ? .visible : .hidden, for: .navigationBar)
+            .toolbar(inspecting == nil && pendingConnection == nil ? .visible : .hidden, for: .tabBar)
             .accessibilityHidden(inspecting != nil)
             .overlay {
                 if let peer = inspecting, let image = previews[peer.id] {
@@ -272,6 +235,8 @@ struct DeviceListView: View {
                 activeWorkspaceScope = workspaceScope
             }
             .onDisappear {
+                // The settings page keeps wake checks and previews. A desktop does not.
+                guard page == .devices else { return }
                 isVisible = false
                 clearPreviews()
                 discoveryTask?.cancel()
@@ -337,7 +302,7 @@ struct DeviceListView: View {
 
     // MARK: - Online Device Card
 
-    private func onlineDeviceCard(for peer: PeerDevice, previewHeight: CGFloat, separateActions: Bool = false) -> some View {
+    private func onlineDeviceCard(for peer: PeerDevice, previewHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: peer.osSymbolName).font(.title2).foregroundStyle(Color.accentColor)
@@ -379,14 +344,12 @@ struct DeviceListView: View {
                 .foregroundStyle(.secondary)
             }
 
-            if !separateActions {
-                if dynamicTypeSize.isAccessibilitySize {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8, alignment: .leading)], spacing: 4) {
-                        deviceUtilities(for: peer, expanded: true)
-                    }
-                } else {
-                    HStack(spacing: 4) { deviceUtilities(for: peer, expanded: false) }
+            if dynamicTypeSize.isAccessibilitySize {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8, alignment: .leading)], spacing: 4) {
+                    deviceUtilities(for: peer, expanded: true)
                 }
+            } else {
+                HStack(spacing: 4) { deviceUtilities(for: peer, expanded: false) }
             }
         }
         .padding(.horizontal, 4).padding(.vertical, 6)
@@ -615,13 +578,6 @@ struct DeviceListView: View {
 
     private enum UtilityTarget { case terminal, files, clipboard }
 
-    private func cycleTheme() {
-        let all = ThemePreference.allCases
-        if let idx = all.firstIndex(of: themePreference) {
-            themePreference = all[(idx + 1) % all.count]
-        }
-    }
-
     // MARK: - Discovery (LAN mDNS + Rendezvous + Remembered Offline Peers)
 
     @MainActor
@@ -759,11 +715,11 @@ struct DeviceListView: View {
         }
 
         if bothFailed {
-            discoveryError = "局域网和云端扫描均失败。检查网络连接后重试。"
+            discoveryError = mobileActionLabel("局域网和云端扫描均失败。检查网络连接后重试。", "Could not search the local network or online. Check the network and try again.")
         } else if advertisedOnline.isEmpty && rvResult == nil {
-            discoveryError = "云端扫描失败。检查网络连接或工作区设置后重试。"
+            discoveryError = mobileActionLabel("云端扫描失败。检查网络连接或工作区设置后重试。", "Could not search online. Check the network or workspace settings and try again.")
         } else if advertisedOnline.isEmpty && lanResult == nil {
-            discoveryError = "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
+            discoveryError = mobileActionLabel("局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
         } else {
             discoveryError = nil
         }
@@ -791,7 +747,7 @@ struct DeviceListView: View {
             ), health.media_ready == false {
                 RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
                 if health.media_engine == "paused" {
-                    errorBanner = "\(peer.hostname) 当前已暂停桌面共享，但仍可直接打开「终端」、文件传输与剪贴板。"
+                    errorBanner = mobileActionLabel("\(peer.hostname) 当前已暂停桌面共享，但仍可直接打开「终端」、文件传输与剪贴板。", "\(peer.hostname) paused desktop sharing. Terminal, files and clipboard still work.")
                 } else {
                     errorBanner = mobileActionLabel("画面暂不可用，仍可使用文件、终端和剪贴板。",
                         "Video is unavailable. Files, Terminal and Clipboard are still available.")
@@ -804,7 +760,7 @@ struct DeviceListView: View {
             }
             onConnectPeer(peer, tunnel, trace)
         } catch {
-            errorBanner = "连接 \(peer.hostname) 失败: \(error.localizedDescription)"
+            errorBanner = mobileActionLabel("连接 \(peer.hostname) 失败: \(error.localizedDescription)", "Could not connect to \(peer.hostname): \(error.localizedDescription)")
         }
     }
 
@@ -849,7 +805,7 @@ struct DeviceListView: View {
             case .clipboard: showClipboardSheet = true
             }
         } catch {
-            errorBanner = "侧通道连接失败: \(error.localizedDescription)"
+            errorBanner = mobileActionLabel("侧通道连接失败: \(error.localizedDescription)", "Could not connect: \(error.localizedDescription)")
         }
     }
 
@@ -897,7 +853,7 @@ struct DeviceListView: View {
                 KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
             }
             errorBanner = nil
-            infoBanner = "\(peer.hostname)：\(res.message ?? "桌面已解锁")"
+            infoBanner = "\(peer.hostname)：\(res.message ?? mobileActionLabel("桌面已解锁", "Unlocked"))"
         } catch {
             guard isVisible, activeWorkspaceScope == workspaceScope else { return }
             unlockFailure = mobileActionLabel("解锁失败，请检查连接和密码。", "Check the connection and password, then try again.")
@@ -929,7 +885,7 @@ struct DeviceListView: View {
         guard !wakingIds.contains(peer.id) else { return }
         let macs = peer.effectiveMacAddrs
         guard !macs.isEmpty else {
-            errorBanner = "\(peer.hostname) 暂无可用网卡 MAC 地址"
+            errorBanner = mobileActionLabel("\(peer.hostname) 暂无可用网卡 MAC 地址", "No wake address is known for \(peer.hostname)")
             return
         }
         let targetWorkspace = workspaceScope
@@ -1041,7 +997,7 @@ struct DeviceListView: View {
             scheduledFollowUp = true
             scheduleWakeCheck(for: targetWorkspace)
         } else {
-            wakeMessages[peer.id] = "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
+            wakeMessages[peer.id] = mobileActionLabel("唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。", "Could not send the wake request. Check Wi-Fi and try again.")
         }
     }
 
@@ -1079,11 +1035,11 @@ struct DeviceListView: View {
                     onlineHostnames.append(check.hostname)
                     wakeMessages.removeValue(forKey: peerId)
                 } else {
-                    wakeMessages[peerId] = "\(check.sentSummary)。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                    wakeMessages[peerId] = mobileActionLabel("\(check.sentSummary)。主机可能需要 10–30 秒启动，稍后下拉刷新。", "\(check.sentSummary). It may take 10–30 seconds to start. Pull down to refresh.")
                 }
             }
             if !onlineHostnames.isEmpty {
-                infoBanner = "\(onlineHostnames.sorted().joined(separator: "、")) 已上线。"
+                infoBanner = mobileActionLabel("\(onlineHostnames.sorted().joined(separator: "、")) 已上线。", "\(onlineHostnames.sorted().joined(separator: ", ")) is online.")
             }
         }
     }

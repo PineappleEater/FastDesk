@@ -23,7 +23,9 @@ import java.io.File
 private enum class Phase { Idle, Checking, Current, Available, Downloading, Ready, Error }
 
 @Composable
-internal fun UpdateAction() {
+internal fun UpdateAction(button: @Composable (() -> Unit) -> Unit = { check ->
+    LensButton(onClick = check) { Icon(Icons.Outlined.ArrowCircleUp, stringResource(R.string.check_update)) }
+}) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -104,9 +106,7 @@ internal fun UpdateAction() {
         phase = Phase.Idle
     }
 
-    LensButton(onClick = { if (phase == Phase.Idle) check() }) {
-        Icon(Icons.Outlined.ArrowCircleUp, stringResource(R.string.check_update))
-    }
+    button { if (phase == Phase.Idle) check() }
 
     if (phase == Phase.Idle) return
     val busy = phase == Phase.Checking || phase == Phase.Downloading

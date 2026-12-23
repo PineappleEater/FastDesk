@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,9 +78,7 @@ fun DeviceListScreen(
     config: WorkspaceConfig,
     knownPeers: List<PeerDevice>,
     namespaceId: String,
-    themePreference: ThemePreference,
-    onThemeCycle: () -> Unit,
-    onEditWorkspace: () -> Unit,
+    onConnecting: (Boolean) -> Unit,
     onPeersDiscovered: (List<PeerDevice>) -> Unit,
     onConnectPeer: (PeerDevice, TunnelConnectResp, ConnectionTrace) -> Unit,
     onOpenTerminal: (PeerDevice, TunnelConnectResp) -> Unit
@@ -236,11 +233,11 @@ fun DeviceListScreen(
                     .filter { it.online }
                     .mapTo(hashSetOf(), PeerDevice::discoveryId)
                 discoveryError = when {
-                    !lanOk && !rvOk -> "局域网和云端扫描均失败。检查网络连接后重试。"
+                    !lanOk && !rvOk -> words("局域网和云端扫描均失败。检查网络连接后重试。", "Could not search the local network or online. Check the network and try again.")
                     advertisedOnline.isEmpty() && !rvOk ->
-                        "云端扫描失败。检查网络连接或工作区设置后重试。"
+                        words("云端扫描失败。检查网络连接或工作区设置后重试。", "Could not search online. Check the network or workspace settings and try again.")
                     advertisedOnline.isEmpty() && !lanOk ->
-                        "局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。"
+                        words("局域网扫描失败。检查手机和桌面端的 Wi-Fi 连接后重试。", "Could not search the local network. Check Wi-Fi on both devices and try again.")
                     else -> null
                 }
                 if (!lanOk && !rvOk) {
@@ -292,14 +289,14 @@ fun DeviceListScreen(
                         nextWakeMessages = nextWakeMessages - key
                     } else {
                         nextWakeMessages = nextWakeMessages + (
-                            key to "${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。"
+                            key to words("${check.sentSummary}。主机可能需要 10–30 秒启动，稍后下拉刷新。", "${check.sentSummary}. It may take 10–30 seconds to start. Pull down to refresh.")
                         )
                     }
                 }
                 wakeMessages = nextWakeMessages
                 wakingIds = wakingIds - checks.keys
                 if (onlineHostnames.isNotEmpty()) {
-                    infoMsg = "${onlineHostnames.joinToString("、")} 已上线。"
+                    infoMsg = words("${onlineHostnames.joinToString("、")} 已上线。", "${onlineHostnames.joinToString(", ")} is online.")
                 }
             } finally {
                 if (discoveryScope.wakeCheckJob === coroutineContext[Job]) {
@@ -385,26 +382,12 @@ fun DeviceListScreen(
         contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             val compact = screen.screenWidthDp < 600
-            val themeIcon = when (themePreference) {
-                ThemePreference.LIGHT -> Icons.Outlined.LightMode
-                ThemePreference.DARK -> Icons.Outlined.DarkMode
-                ThemePreference.SYSTEM -> Icons.Outlined.Brightness6
-            }
-            val browser = LocalUriHandler.current
-            val actions = listOfNotNull(
-                DeviceAction(R.string.manage_personal_devices, Icons.Outlined.Devices) { personal.visible = true },
-                DeviceAction(R.string.mobile_appearance, themeIcon, onThemeCycle),
-                if (config.groupId.isBlank()) DeviceAction(R.string.mobile_settings, Icons.Outlined.Settings, onEditWorkspace) else null,
-                DeviceAction(R.string.open_website, Icons.Outlined.Language) {
-                    runCatching { browser.openUri("https://fastdesk.pages.dev") }
-                }
-            )
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = { Box(Modifier.padding(start = 16.dp, end = 8.dp)) { BrandTile(30.dp) } },
                 title = {
                     Column {
-                        Text(stringResource(R.string.mobile_devices), style = MaterialTheme.typography.titleLarge,
+                        Text(stringResource(R.string.home_devices), style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (LocalDensity.current.fontScale < 1.5f) {
                             Text(if (refreshing && peers.isEmpty()) stringResource(R.string.device_searching)
@@ -419,37 +402,8 @@ fun DeviceListScreen(
                             Icon(Icons.Outlined.Refresh, stringResource(R.string.mobile_scan))
                         }
                     }
-                    UpdateAction()
-                    if (compact) {
-                        var open by remember { mutableStateOf(false) }
-                        LensButton(onClick = { open = true }) {
-                            Icon(Icons.Outlined.MoreVert, stringResource(R.string.mobile_shortcuts_more))
-                        }
-                        DropdownMenu(expanded = open, onDismissRequest = { open = false },
-                            shape = RoundedCornerShape(10.dp), containerColor = MaterialTheme.colorScheme.surface) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.mobile_scan)) },
-                                leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
-                                enabled = !refreshing,
-                                onClick = { open = false; rescan() }
-                            )
-                            actions.forEach { action ->
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(action.label)) },
-                                    leadingIcon = { Icon(action.icon, null) },
-                                    onClick = {
-                                        open = false
-                                        action.run()
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        actions.forEach { action ->
-                            LensButton(onClick = action.run) {
-                                Icon(action.icon, stringResource(action.label))
-                            }
-                        }
+                    LensButton(onClick = { personal.visible = true }) {
+                        Icon(Icons.Outlined.Add, stringResource(R.string.home_add_device))
                     }
                 }
             )
@@ -458,7 +412,6 @@ fun DeviceListScreen(
         BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
             val layout = MobileLayout(maxWidth.value.toInt(), maxHeight.value.toInt(),
                 peers.singleOrNull()?.online == true, LocalDensity.current.fontScale >= 1.5f)
-            val singleWide = layout.split
             val listContent: LazyGridScope.() -> Unit = {
                 if (infoMsg != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -482,7 +435,7 @@ fun DeviceListScreen(
                                     onClick = { infoMsg = null },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -511,7 +464,7 @@ fun DeviceListScreen(
                                     onClick = { errorMsg = null },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -543,20 +496,20 @@ fun DeviceListScreen(
                                     )
                                 }
                                 Text(
-                                    if (discoveryError != null) "设备扫描遇到问题" else "暂未发现在线桌面",
+                                    if (discoveryError != null) words("设备扫描遇到问题", "Could not search for devices") else words("暂未发现在线桌面", "No computers online"),
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     discoveryError ?: if (peers.isEmpty()) {
-                                        "请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。"
+                                        words("请打开桌面端并确认已加入同一工作区。同一 Wi-Fi 下可自动发现。", "Open FastDesk on your computer and join the same workspace. Computers on the same Wi-Fi are found automatically.")
                                     } else {
-                                        "可以唤醒支持网络唤醒的离线桌面，或重新扫描。"
+                                        words("可以唤醒支持网络唤醒的离线桌面，或重新扫描。", "Wake an offline computer that supports it, or search again.")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 FilledTonalButton(onClick = { refreshPeers() }) {
-                                    Text("重新扫描")
+                                    Text(words("重新扫描", "Search again"))
                                 }
                             }
                         }
@@ -573,7 +526,7 @@ fun DeviceListScreen(
                         }
                     }
                     PeerCard(
-                        peer = peer, maxPreviewHeight = layout.previewHeight, separateActions = singleWide,
+                        peer = peer, maxPreviewHeight = layout.previewHeight, 
                         previewBitmap = previews[peerKey],
                         connecting = connectingId == peer.discoveryId,
                         waking = peerKey in wakingIds,
@@ -662,14 +615,14 @@ fun DeviceListScreen(
                                         scheduleWakeCheck()
                                     } else {
                                         wakeMessages = wakeMessages + (
-                                            peerKey to "唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。"
+                                            peerKey to words("唤醒请求发送失败。检查 Wi-Fi 连接后再次唤醒。", "Could not send the wake request. Check Wi-Fi and try again.")
                                         )
                                     }
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
                                     if (!discoveryScope.disposed) {
-                                        wakeMessages = wakeMessages + (peerKey to "唤醒请求发送失败，请重试。")
+                                        wakeMessages = wakeMessages + (peerKey to words("唤醒请求发送失败，请重试。", "Could not send the wake request. Try again."))
                                     }
                                 } finally {
                                     if (discoveryScope.wakeSendJobs[peerKey] === coroutineContext[Job]) {
@@ -691,19 +644,6 @@ fun DeviceListScreen(
                         onRefreshPreview = { scope.launch { loadPreview(peer, true, previewEpoch) } }
                     )
                 }
-                item(span = { GridItemSpan(if (singleWide) 1 else maxLineSpan) }) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (layout.short) 6.dp else 12.dp)) {
-                        if (singleWide) {
-                            val peer = peers.singleOrNull() ?: return@item
-                            PeerActions(peer, connectingId != null,
-                                { openPeer(peer, PeerTarget.FILES) }, { openPeer(peer, PeerTarget.TERMINAL) },
-                                { openPeer(peer, PeerTarget.CLIPBOARD) }, { unlockTargetPeer = peer })
-                        }
-                        HorizontalDivider()
-                        HomePreferences()
-                    }
-                }
             }
             PullToRefreshBox(
                 isRefreshing = refreshing,
@@ -711,11 +651,11 @@ fun DeviceListScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 LazyVerticalGrid(
-                    columns = if (singleWide && !layout.short) PreviewColumns else GridCells.Fixed(layout.columns),
+                    columns = GridCells.Fixed(layout.columns),
                     modifier = Modifier.align(Alignment.TopCenter).widthIn(max = layout.contentWidth.dp)
                         .fillMaxSize().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(vertical = if (layout.short) 2.dp else 12.dp),
+                    contentPadding = PaddingValues(top = if (layout.short) 2.dp else 12.dp, bottom = HOME_BAR_SPACE),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     content = listContent
                 )
@@ -747,7 +687,7 @@ fun DeviceListScreen(
                                 runCatching {
                                     NativeCore.json.decodeFromString(TunnelConnectResp.serializer(), connRaw)
                                 }.getOrNull()?.takeIf { it.ok }
-                            } ?: return@withContext UnlockDesktopResp(ok = false, error = "侧通道连接失败")
+                            } ?: return@withContext UnlockDesktopResp(ok = false, error = words("侧通道连接失败", "Could not connect"))
                             try {
                                 val raw = NativeCore.sidecarUnlockDesktop(
                                     tun.sidecarBaseUrl(),
@@ -756,7 +696,7 @@ fun DeviceListScreen(
                                 )
                                 runCatching {
                                     NativeCore.json.decodeFromString(UnlockDesktopResp.serializer(), raw)
-                                }.getOrElse { UnlockDesktopResp(ok = false, error = "解锁响应解析失败") }
+                                }.getOrElse { UnlockDesktopResp(ok = false, error = words("解锁响应解析失败", "Unexpected answer")) }
                             } finally {
                                 if (reused == null) {
                                     NativeCore.disconnectPeer(tun.session_id)
@@ -766,9 +706,9 @@ fun DeviceListScreen(
                         if (res.ok) {
                             if (rememberLocally) SecurePasswordStore.savePassword(context, peerKey, password)
                             unlockTargetPeer = null
-                            infoMsg = "${target.hostname}：${res.message?.ifBlank { "已发送解锁指令" } ?: "已发送解锁指令"}"
+                            infoMsg = "${target.hostname}: " + (res.message?.ifBlank { null } ?: words("已发送解锁指令", "Unlock request sent"))
                         } else {
-                            unlockError = res.error ?: res.message ?: "解锁失败"
+                            unlockError = res.error ?: res.message ?: words("解锁失败", "Could not unlock")
                         }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
@@ -782,6 +722,8 @@ fun DeviceListScreen(
         )
     }
 
+    val connecting = pendingConnection != null
+    LaunchedEffect(connecting) { onConnecting(connecting) }
     pendingConnection?.let { trace ->
         // Shield the device list without introducing a modal window or changing activity focus.
         val entering = remember(trace) {
@@ -963,27 +905,27 @@ fun UnlockDesktopDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Outlined.LockOpen, contentDescription = null)
-                Text("解锁 $hostName")
+                Text(words("解锁 $hostName", "Unlock $hostName"))
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "通过加密连接发送 Windows 登录密码并解锁桌面。",
+                    words("通过加密连接发送 Windows 登录密码并解锁桌面。", "Sends the Windows password over the encrypted connection."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("系统登录密码 / PIN") },
+                    label = { Text(words("系统登录密码 / PIN", "Password or PIN")) },
                     singleLine = true,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { reveal = !reveal }) {
                             Icon(
                                 if (reveal) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = "显示密码"
+                                contentDescription = words("显示密码", "Show password")
                             )
                         }
                     },
@@ -1000,7 +942,7 @@ fun UnlockDesktopDialog(
                         onCheckedChange = { rememberPw = it }
                     )
                     Text(
-                        "仅在本机加密保存，用于解锁",
+                        words("仅在本机加密保存，用于解锁", "Stored encrypted on this device only"),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -1013,7 +955,7 @@ fun UnlockDesktopDialog(
                         },
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                     ) {
-                        Text("清除已保存的本机密码", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        Text(words("清除已保存的本机密码", "Remove saved password"), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -1030,24 +972,16 @@ fun UnlockDesktopDialog(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                 } else {
-                    Text("立即解锁")
+                    Text(words("立即解锁", "Unlock"))
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !unlocking) {
-                Text("取消")
+                Text(words("取消", "Cancel"))
             }
         }
     )
-}
-
-private object PreviewColumns : GridCells {
-    override fun androidx.compose.ui.unit.Density.calculateCrossAxisCellSizes(availableSize: Int, spacing: Int): List<Int> {
-        val usable = (availableSize - spacing).coerceAtLeast(0)
-        val settings = (usable * 0.38f).toInt().coerceIn(320.dp.roundToPx(), 440.dp.roundToPx()).coerceAtMost(usable / 2)
-        return listOf(usable - settings, settings)
-    }
 }
 
 private enum class PeerTarget { DESKTOP, TERMINAL, FILES, CLIPBOARD }
@@ -1069,8 +1003,7 @@ private fun PeerCard(
     onOpenUnlock: () -> Unit,
     onWakeWol: () -> Unit,
     onRefreshPreview: () -> Unit,
-    maxPreviewHeight: Int = 640,
-    separateActions: Boolean = false
+    maxPreviewHeight: Int = 640
 ) {
     Surface(
         color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1184,7 +1117,7 @@ private fun PeerCard(
                 }
             }
 
-            if (peer.online && !separateActions) {
+            if (peer.online) {
                 PeerActions(peer, busy, onOpenFiles, onOpenTerminal, onOpenClipboard, onOpenUnlock)
             }
         }

@@ -9,9 +9,9 @@ enum ThemePreference: String, CaseIterable, Codable {
 
     var label: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return mobileActionLabel("跟随系统", "System")
+        case .light: return mobileActionLabel("浅色", "Light")
+        case .dark: return mobileActionLabel("深色", "Dark")
         }
     }
 
@@ -72,19 +72,19 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .superScreen: return "虚拟屏"
-        case .physical: return "物理屏"
-        case .physicalPrivacy: return "物理屏防窥"
-        case .virtualExtended: return "虚拟扩展屏"
+        case .superScreen: return mobileActionLabel("虚拟屏", "Virtual display")
+        case .physical: return mobileActionLabel("物理屏", "Physical display")
+        case .physicalPrivacy: return mobileActionLabel("物理屏防窥", "Physical display, private")
+        case .virtualExtended: return mobileActionLabel("虚拟扩展屏", "Extended virtual display")
         }
     }
 
     var subtitle: String {
         switch self {
-        case .superScreen: return "在远端新增一块屏幕，物理屏熄灭"
-        case .physical: return "使用远端现有屏幕"
-        case .physicalPrivacy: return "使用远端现有屏幕，远端显示器熄灭"
-        case .virtualExtended: return "物理屏保持点亮，另加一块虚拟屏"
+        case .superScreen: return mobileActionLabel("在远端新增一块屏幕，物理屏熄灭", "Adds a display on the remote computer and turns its own off")
+        case .physical: return mobileActionLabel("使用远端现有屏幕", "Uses the remote computer’s own display")
+        case .physicalPrivacy: return mobileActionLabel("使用远端现有屏幕，远端显示器熄灭", "Uses the remote computer’s own display and keeps it dark")
+        case .virtualExtended: return mobileActionLabel("物理屏保持点亮，另加一块虚拟屏", "Keeps the computer’s display on and adds a virtual one")
         }
     }
 
@@ -336,7 +336,7 @@ struct RemoteFileEntry: Codable, Identifiable {
     var id: String { path }
 
     var formattedSize: String {
-        if is_dir { return "文件夹" }
+        if is_dir { return mobileActionLabel("文件夹", "Folder") }
         if size < 1024 { return "\(size) B" }
         if size < 1024 * 1024 { return String(format: "%.1f KB", Double(size) / 1024.0) }
         return String(format: "%.1f MB", Double(size) / (1024.0 * 1024.0))

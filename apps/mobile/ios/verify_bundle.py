@@ -24,8 +24,6 @@ if missing:
     sys.exit(f"Built app is missing Info.plist keys {sorted(missing)}")
 
 for key in (
-    "NSMicrophoneUsageDescription",
-    "NSSpeechRecognitionUsageDescription",
     "NSCameraUsageDescription",
     "NSLocalNetworkUsageDescription",
     "NSPhotoLibraryUsageDescription",

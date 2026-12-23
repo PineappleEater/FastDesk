@@ -6,9 +6,11 @@ All notable changes to FastDesk are documented in this file.
 
 ### Changed
 
+- The home screen on iPhone and iPad has a floating bar with Devices, Files, Tools and Settings. Browse files, open a terminal, sync the clipboard, or lock, sleep and restart a computer without opening its desktop. On Android the bar has Devices and Settings. Input mode, quality and other defaults no longer slide down as the device list grows.
+- Choose the language of the interface in Settings on every client: System, 简体中文 or English. The phone apps are now fully available in both.
 - On phones and tablets, the picture works like a tablet: tap to click there, slide one finger to scroll. The pad works like a laptop's: slide to move the pointer, tap to click, tap with two fingers to right-click. On both, tap and then hold to drag. All three touch layouts follow the same rules.
 - Left and right mouse keys below the pad in portrait, and a left key at the left edge in landscape, replace Hold left. Hold one with your thumb while another finger moves.
-- The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× on the home screen or under Input in the control center. It applies to the strip, two fingers and slides on the picture.
+- The scroll strip moves the page twice as far and no longer loses slow movement. Set the scroll speed from 0.5× to 3× in Settings or under Input in the control center. It applies to the strip, two fingers and slides on the picture.
 - The portrait pad is more compact and leaves more room around the picture to pinch with both hands.
 - The floating shortcut and the control panel rest at the nearest edge after you drag them. The shortcut goes around the other buttons instead of pushing them away.
 - A warmer multicolor FastDesk mark replaces the blue version across desktop, mobile and the website.
@@ -17,6 +19,11 @@ All notable changes to FastDesk are documented in this file.
 - AI apps can run commands on an allowed computer and copy single files in both directions, without opening its desktop. The host needs this version too. Pausing AI or turning it off also stops the commands it started.
 - Using the remote desktop no longer ends AI access. AI stops while you click or type, then looks at the screen again and continues. The toolbar button pauses and resumes it.
 - Explanations moved into small question marks next to the label. They fade in when you hover over them, in smaller text.
+- On iPhone and iPad, zooming in while you work is under More → Zoom while working.
+
+### Removed
+
+- Voice control on iPhone and iPad, along with its microphone and speech permissions. To dictate text, use the microphone on the system keyboard. Voice control on Mac stays.
 
 ## [0.3.20] - 2026-12-22
 

@@ -49,7 +49,7 @@ struct FastDeskMobileApp: App {
                         }
                     )
                 } else if let nsId = activeNamespaceId, workspaceDraft == nil {
-                    DeviceListView(
+                    HomeView(
                         config: config,
                         knownPeers: knownPeers,
                         namespaceId: nsId,

@@ -52,7 +52,6 @@ struct StreamControls {
     let typing: Bool
     let separatePad: Bool
     let topBar: Bool
-    let voiceBar: Bool
     let leading: CGFloat
     let bottom: CGFloat
     let phone: Bool
@@ -79,9 +78,6 @@ struct StreamControls {
         dock.others = [CGRect(x: shown.x - half, y: shown.y - half, width: button, height: button)]
         if hudHeight > 0 {
             dock.others.append(CGRect(x: 0, y: 0, width: size.width, height: hudHeight))
-        }
-        if voiceBar {
-            dock.others.append(CGRect(x: 0, y: size.height - 66, width: size.width, height: 66))
         }
         let full = CGSize(width: max(1, size.width - (landscape ? TrackpadLayout.rail : 0)),
                           height: size.height + (landscape ? 0 : bottom))

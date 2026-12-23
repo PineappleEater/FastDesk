@@ -349,7 +349,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var explicitHold = false
     private var rightKeyDown = false
     private var currentZoom: CGFloat = 1.0
-    private var focus = VoiceFocus()
+    private var focus = AutoFocus()
     private var focusTimer: Timer?
     private var focusActive = false
     private var typingView: TypingViewport?
@@ -832,13 +832,6 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    func containsVideo(_ point: CGPoint) -> Bool {
-        let size = effectiveCanvasSize
-        let fit = fittedVideoSize(in: size)
-        return abs(point.x - size.width / 2 - currentPan.x) <= fit.width * currentZoom / 2
-            && abs(point.y - size.height / 2 - currentPan.y) <= fit.height * currentZoom / 2
-    }
-
     // Track source coordinates so a resize or a previous pan cannot be
     // applied twice. Relative trackpads supply deltas, not host cursor positions.
     func trackActivity(_ events: [DecodedInputEvent]) {
@@ -878,7 +871,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 changeFocus(event)
             }
         }
-        let deadline = Date(timeIntervalSinceNow: VoiceFocus.delay)
+        let deadline = Date(timeIntervalSinceNow: AutoFocus.delay)
         if let focusTimer {
             focusTimer.fireDate = deadline
         } else {
@@ -925,14 +918,6 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         focusActive = false
-    }
-
-    func voiceZoom(_ scale: CGFloat, around point: CGPoint?) {
-        let viewport = VoiceViewport(size: effectiveCanvasSize, zoom: currentZoom, pan: currentPan)
-        let change = viewport.adjustment(scale: scale, point: point)
-        if let event = translator.pinch(scale: change.scale, dx: change.dx, dy: change.dy) {
-            dispatchEvents([event])
-        }
     }
 
     func fillVideoArea() {

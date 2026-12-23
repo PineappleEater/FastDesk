@@ -51,12 +51,12 @@ struct QRScannerSheet: View {
                         Section {
                             Text(cameraError)
                             Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
-                            Button("打开应用设置") {
+                            Button(mobileActionLabel("打开应用设置", "Open app settings")) {
                                 if let url = URL(string: UIApplication.openSettingsURLString) {
                                     openURL(url)
                                 }
                             }
-                            Button("重试相机") {
+                            Button(mobileActionLabel("重试相机", "Try the camera again")) {
                                 self.cameraError = nil
                                 torchOn = false
                             }
@@ -95,11 +95,11 @@ struct QRScannerSheet: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) {
-                Text(importError ?? "将 FastDesk 桌面端生成的配对二维码放入取景框。")
+                Text(importError ?? mobileActionLabel("将 FastDesk 桌面端生成的配对二维码放入取景框。", "Point the camera at the code FastDesk shows on your computer."))
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                 if importError != nil {
-                    Button("重新扫码") {
+                    Button(mobileActionLabel("重新扫码", "Scan again")) {
                         importError = nil
                         scanAttempt += 1
                     }
@@ -108,7 +108,7 @@ struct QRScannerSheet: View {
                     Button {
                         torchOn.toggle()
                     } label: {
-                        Label(torchOn ? "关闭照明" : "打开照明", systemImage: "flashlight.on.fill")
+                        Label(torchOn ? mobileActionLabel("关闭照明", "Light off") : mobileActionLabel("打开照明", "Light on"), systemImage: "flashlight.on.fill")
                     }
                 }
                 Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
@@ -179,13 +179,13 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                     if granted {
                         self.configureSession()
                     } else {
-                        self.onError?("未获得相机权限，请在系统设置中开启或粘贴连接码。")
+                        self.onError?(mobileActionLabel("未获得相机权限，请在系统设置中开启或粘贴连接码。", "No camera access. Allow it in Settings or paste the link."))
                     }
                 }
             }
         default:
             DispatchQueue.main.async { [weak self] in
-                self?.onError?("请在系统设置中允许使用相机，或粘贴连接码。")
+                self?.onError?(mobileActionLabel("请在系统设置中允许使用相机，或粘贴连接码。", "Allow the camera in Settings, or paste the link."))
             }
         }
     }
@@ -195,7 +195,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
             guard let self else { return }
             guard let device = AVCaptureDevice.default(for: .video) else {
                 DispatchQueue.main.async {
-                    self.onError?("相机不可用，请粘贴连接码。")
+                    self.onError?(mobileActionLabel("相机不可用，请粘贴连接码。", "The camera is not available. Paste the link."))
                 }
                 return
             }
@@ -206,7 +206,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                 guard self.session.canAddInput(input), self.session.canAddOutput(output) else {
                     self.session.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onError?("相机不可用。请重试或粘贴连接码。")
+                        self.onError?(mobileActionLabel("相机不可用。请重试或粘贴连接码。", "The camera is not available. Try again or paste the link."))
                     }
                     return
                 }
@@ -215,7 +215,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
                 guard output.availableMetadataObjectTypes.contains(.qr) else {
                     self.session.commitConfiguration()
                     DispatchQueue.main.async {
-                        self.onError?("相机无法读取二维码。请粘贴连接码。")
+                        self.onError?(mobileActionLabel("相机无法读取二维码。请粘贴连接码。", "The camera cannot read codes. Paste the link."))
                     }
                     return
                 }
@@ -234,7 +234,7 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
             } catch {
                 self.session.commitConfiguration()
                 DispatchQueue.main.async {
-                    self.onError?("相机初始化失败: \(error.localizedDescription)")
+                    self.onError?(mobileActionLabel("相机初始化失败: \(error.localizedDescription)", "The camera did not start: \(error.localizedDescription)"))
                 }
             }
         }
