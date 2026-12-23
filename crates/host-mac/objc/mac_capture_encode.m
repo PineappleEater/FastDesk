@@ -664,7 +664,7 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
 }
 
 - (void)setBitrateKbps:(int)kbps {
-    int clamped = kbps < 2000 ? 2000 : (kbps > 250000 ? 250000 : kbps);
+    int clamped = kbps < 300 ? 300 : (kbps > 250000 ? 250000 : kbps);
     dispatch_async(_captureQueue, ^{
         if (!self->_vt || !atomic_load(&self->_running)) return;
         self->_bitrateKbps = clamped;

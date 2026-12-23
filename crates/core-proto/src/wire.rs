@@ -584,6 +584,7 @@ pub struct VideoReassembler {
     max_in_flight: usize,
     nack_delay: Duration,
     nack_retry_interval: Duration,
+    path_rtt: Duration,
     nack_recovered_total: u64,
     idr_requested_total: u64,
     #[cfg(test)]
@@ -611,6 +612,7 @@ impl VideoReassembler {
             max_in_flight: max_in_flight.max(6),
             nack_delay: Duration::from_millis(2),
             nack_retry_interval: Duration::from_millis(8),
+            path_rtt: Duration::ZERO,
             nack_recovered_total: 0,
             idr_requested_total: 0,
             #[cfg(test)]
@@ -632,6 +634,47 @@ impl VideoReassembler {
         self.test_time = Some(self.now() + Duration::from_millis(ms));
     }
 
+    /// A resent shard needs a round trip to arrive. On a long path the short limits meant
+    /// for a LAN give up on every frame before that, and no picture ever completes.
+    pub fn set_path_rtt(&mut self, rtt: Duration) {
+        self.path_rtt = rtt.min(Duration::from_millis(300));
+    }
+
+    fn reorder_wait(&self) -> Duration {
+        self.max_reorder_wait.max(self.path_rtt * 5 / 4)
+    }
+
+    fn frame_age_limit(&self) -> Duration {
+        self.max_frame_age.max(self.path_rtt * 3 / 2 + Duration::from_millis(20))
+    }
+
+    /// How many frames can wait for a missing one, at up to 120 frames a second.
+    fn waiting_limit(&self, short: usize) -> usize {
+        short.max(self.reorder_wait().as_millis() as usize / 8 + 2)
+    }
+
+    /// A slow link needs many round trips for a keyframe. Keep one that still makes
+    /// progress, because replacing it would start the same transfer over.
+    fn expired(&self, f: &InFlightFrame, now: Instant) -> bool {
+        let age = now.saturating_duration_since(f.first_seen);
+        if f.meta.is_keyframe() {
+            let idle = now.saturating_duration_since(f.last_seen);
+            idle > self.frame_age_limit() || age > Duration::from_millis(1500)
+        } else {
+            age > self.frame_age_limit()
+        }
+    }
+
+    fn keyframe_arriving(&self) -> bool {
+        let now = self.now();
+        self.in_flight.values().any(|f| f.meta.is_keyframe() && !self.expired(f, now))
+    }
+
+    /// The least time between two keyframe requests. An earlier one cannot have been answered.
+    pub fn keyframe_request_gap(&self) -> Duration {
+        Duration::from_millis(65).max(self.path_rtt * 5 / 4 + Duration::from_millis(20))
+    }
+
     pub fn smoothness_stats(&self) -> (u64, u64) {
         (self.nack_recovered_total, self.idr_requested_total)
     }
@@ -639,6 +682,7 @@ impl VideoReassembler {
     fn collect_pending_nacks(&mut self, ev: &mut ReassembleEvent) {
         const MAX_PER_NACK: usize = 16;
         let now = self.now();
+        let retry = self.nack_retry_interval.max(self.path_rtt * 9 / 8);
         let max_seen_id = self
             .in_flight
             .keys()
@@ -677,7 +721,7 @@ impl VideoReassembler {
                 continue;
             }
             if let Some(prev) = f.last_nack_sent {
-                if now.saturating_duration_since(prev) < self.nack_retry_interval {
+                if now.saturating_duration_since(prev) < retry {
                     continue;
                 }
             }
@@ -777,7 +821,7 @@ impl VideoReassembler {
             .map(|(_, ts)| now.duration_since(*ts))
             .max()
             .unwrap_or_default();
-        if oldest_age >= self.max_reorder_wait || self.ready.len() >= 5 {
+        if oldest_age >= self.reorder_wait() || self.ready.len() >= self.waiting_limit(5) {
             #[cfg(test)]
             eprintln!(
                 "reorder limit: last={:?} age={oldest_age:?} ready={:?}",
@@ -788,11 +832,11 @@ impl VideoReassembler {
             // prune dead older in-flight/ready frames and request a clean IDR.
             let drop_cnt = self.ready.len().max(1) as u32;
             self.ready.clear();
-            self.in_flight.clear();
+            self.in_flight.retain(|_, f| f.meta.is_keyframe());
             ev.dropped_frames += drop_cnt;
             self.interval_dropped += drop_cnt as u64;
             self.awaiting_keyframe = true;
-            ev.request_idr = true;
+            ev.request_idr = !self.keyframe_arriving();
         }
     }
 
@@ -825,6 +869,13 @@ impl VideoReassembler {
             for k in stale_r {
                 self.ready.remove(&k);
             }
+            // Frames the host skipped to catch up are lost as well.
+            if let Some(last) = self.last_emitted_frame_id {
+                let skipped = completed_id.wrapping_sub(last).wrapping_sub(1);
+                if skipped < 1_000 {
+                    self.interval_dropped += u64::from(skipped);
+                }
+            }
             self.awaiting_keyframe = false;
             self.last_keyframe_id = Some(completed_id);
             self.last_emitted_frame_id = Some(completed_id);
@@ -842,7 +893,7 @@ impl VideoReassembler {
 
         if self.awaiting_keyframe {
             // Never feed broken P-frames into VideoToolbox / D3D11!
-            ev.request_idr = true;
+            ev.request_idr = !self.keyframe_arriving();
             return;
         }
 
@@ -970,7 +1021,7 @@ impl VideoReassembler {
         let expired: Vec<u32> = self
             .in_flight
             .iter()
-            .filter(|(_, f)| now.duration_since(f.first_seen) > self.max_frame_age)
+            .filter(|(_, f)| self.expired(f, now))
             .map(|(&k, _)| k)
             .collect();
         for k in expired {
@@ -992,16 +1043,17 @@ impl VideoReassembler {
             self.interval_dropped += 1;
             self.awaiting_keyframe = true;
             self.ready.clear();
-            ev.request_idr = true;
+            ev.request_idr |= !self.keyframe_arriving();
         }
-        while self.in_flight.len() > self.max_in_flight {
-            if let Some(&oldest) = self.in_flight.keys().next() {
+        while self.in_flight.len() > self.waiting_limit(self.max_in_flight) {
+            let oldest = self.in_flight.iter().find(|(_, f)| !f.meta.is_keyframe()).map(|(&k, _)| k);
+            if let Some(oldest) = oldest.or_else(|| self.in_flight.keys().next().copied()) {
                 self.in_flight.remove(&oldest);
                 ev.dropped_frames += 1;
                 self.interval_dropped += 1;
                 self.awaiting_keyframe = true;
                 self.ready.clear();
-                ev.request_idr = true;
+                ev.request_idr |= !self.keyframe_arriving();
             } else {
                 break;
             }
@@ -1039,6 +1091,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn shards(id: u32, key: bool, len: usize) -> Vec<(VideoShardHeader, Bytes)> {
+        let flags = if key { VIDEO_FLAG_KEYFRAME } else { 0 };
+        let meta = VideoFrameMeta { frame_id: id, codec: VideoCodec::Hevc, flags, capture_ts_us: 0 };
+        packetize_video_frame(meta, &vec![7; len], 1000, 0)
+            .into_iter()
+            .map(|p| match parse_media_datagram(p) {
+                Some(ParsedMediaDatagram::VideoShard { header, payload }) => (header, payload),
+                _ => panic!("expected video shard"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_slow_keyframe_completes_while_it_makes_progress() {
+        let mut r = VideoReassembler::default();
+        r.test_time = Some(Instant::now());
+        r.set_path_rtt(Duration::from_millis(80));
+        let key = shards(1, true, 20_000);
+        let last = key.len() - 1;
+        for (i, (header, payload)) in key.into_iter().enumerate() {
+            let ev = r.push_shard(header, payload);
+            assert!(!ev.request_idr, "asked again at shard {i}");
+            assert_eq!(ev.frames.len(), usize::from(i == last));
+            r.advance_ms(40);
+            assert!(!r.poll_nacks().request_idr);
+        }
+        // One that stopped arriving is given up on.
+        let (header, payload) = shards(2, true, 20_000).remove(0);
+        r.push_shard(header, payload);
+        r.advance_ms(300);
+        assert!(r.poll_nacks().request_idr);
+    }
+
+    #[test]
+    fn a_resent_shard_has_a_round_trip_to_arrive() {
+        for (rtt, survives) in [(0, false), (100, true)] {
+            let mut r = VideoReassembler::default();
+            r.test_time = Some(Instant::now());
+            r.set_path_rtt(Duration::from_millis(rtt));
+            for (h, p) in shards(1, true, 900) {
+                r.push_shard(h, p);
+            }
+            let mut missing = shards(2, false, 1_900);
+            let late = missing.pop().unwrap();
+            for (h, p) in missing {
+                r.push_shard(h, p);
+            }
+            let mut nacks = 0;
+            for id in 3..9 {
+                r.advance_ms(16);
+                for (h, p) in shards(id, false, 900) {
+                    r.push_shard(h, p);
+                }
+                nacks += r.poll_nacks().nacks.len();
+            }
+            assert_eq!(r.push_shard(late.0, late.1).frames.len(), if survives { 7 } else { 0 });
+            if survives {
+                assert_eq!(nacks, 1, "one request per round trip");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_the_host_skipped_count_as_lost() {
+        let mut r = VideoReassembler::default();
+        for id in [1, 11] {
+            for (h, p) in shards(id, true, 900) {
+                r.push_shard(h, p);
+            }
+        }
+        assert_eq!(r.take_loss_ppm(), 9 * 1_000_000 / 11);
     }
 
     #[test]
@@ -1494,4 +1619,5 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "wire/weak_network.rs"]
 mod weak_network;

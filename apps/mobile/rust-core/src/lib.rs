@@ -1,3 +1,10 @@
+// One receiver and one bitrate controller for phones and computers.
+#[allow(dead_code)]
+#[path = "../../../../crates/core-proto/src/abr.rs"]
+mod abr;
+#[allow(dead_code)]
+#[path = "../../../../crates/core-proto/src/wire.rs"]
+pub mod wire;
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;

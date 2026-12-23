@@ -1395,6 +1395,16 @@ pub(crate) fn update_core_metrics(my_gen: u64, metric: CoreMetric<'_>) {
     }
 }
 
+/// The round trip a frame sees now, including the time a late answer has been missing.
+pub(crate) fn core_rtt(my_gen: u64, path_ms: u32) -> Option<u32> {
+    let eng = engine();
+    let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if eng.session_gen.load(Ordering::SeqCst) != my_gen {
+        return None;
+    }
+    st.network.felt_rtt(path_ms, Instant::now())
+}
+
 pub(crate) fn set_core_error(my_gen: u64, msg: String, fallback_recommended: bool) {
     let eng = engine();
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {

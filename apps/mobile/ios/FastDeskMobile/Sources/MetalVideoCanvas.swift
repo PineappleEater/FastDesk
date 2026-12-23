@@ -465,15 +465,13 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         )
     }
 
-    func resetVideoDecoder() {
+    /// While reconnecting, the last picture stays on screen instead of a black one.
+    func resetVideoDecoder(keepPicture: Bool = false) {
         decoder.reset()
-        if Thread.isMainThread {
-            displayLayer.flushAndRemoveImage()
-        } else {
-            DispatchQueue.main.async { [weak self] in
-                self?.displayLayer.flushAndRemoveImage()
-            }
+        let clear = { [displayLayer] in
+            keepPicture ? displayLayer.flush() : displayLayer.flushAndRemoveImage()
         }
+        if Thread.isMainThread { clear() } else { DispatchQueue.main.async(execute: clear) }
     }
 
     override func didMoveToWindow() {

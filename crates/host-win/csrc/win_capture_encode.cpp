@@ -906,7 +906,7 @@ struct MfEncoder {
 
     bool reconfigure_bitrate(int new_bitrate_kbps) {
         if (!codec_api) return false;
-        if (new_bitrate_kbps < 1000) new_bitrate_kbps = 1000;
+        if (new_bitrate_kbps < 300) new_bitrate_kbps = 300;
         if (new_bitrate_kbps > 80000) new_bitrate_kbps = 80000;
         uint64_t max_bps = (uint64_t)new_bitrate_kbps * 1000ULL;
         uint64_t mean_bps = (max_bps * 2ULL) / 3ULL;
@@ -2272,7 +2272,7 @@ struct NvencEncoder {
 
     bool reconfigure_bitrate(int new_bitrate_kbps) {
         if (!active || !encoder || !fn.nvEncReconfigureEncoder) return false;
-        if (new_bitrate_kbps < 1000) new_bitrate_kbps = 1000;
+        if (new_bitrate_kbps < 300) new_bitrate_kbps = 300;
         if (new_bitrate_kbps > 250000) new_bitrate_kbps = 250000;
         uint64_t max_bps = (uint64_t)new_bitrate_kbps * 1000ULL;
         uint64_t avg_bps = max_bps;
@@ -3983,7 +3983,7 @@ struct WinCaptureSession {
                     }
 
                     int req_br = pending_bitrate_kbps.exchange(0, std::memory_order_acq_rel);
-                    if (req_br >= 1000) {
+                    if (req_br >= 300) {
                         while (q_count > 0) emit_oldest_slot();
                         nvenc.reconfigure_bitrate(req_br);
                     }
@@ -4339,7 +4339,7 @@ struct WinCaptureSession {
             }
             if (!async_nvenc) {
                 int req_br = pending_bitrate_kbps.exchange(0, std::memory_order_acq_rel);
-                if (req_br >= 1000) {
+                if (req_br >= 300) {
                     active_bitrate_kbps = req_br;
                     if (use_nvenc) {
                         while (sg_q_count > 0) sg_emit_oldest();
@@ -4349,7 +4349,7 @@ struct WinCaptureSession {
                             !fallback_mf_surface("live bitrate change", E_FAIL, true)) break;
                     }
                 }
-            } else if (pending_bitrate_kbps.load(std::memory_order_relaxed) >= 1000 ||
+            } else if (pending_bitrate_kbps.load(std::memory_order_relaxed) >= 300 ||
                        force_idr.load(std::memory_order_relaxed)) {
                 mailbox.cv.notify_one();
             }
@@ -5037,7 +5037,7 @@ void fd_host_win_capture_force_idr(void *handle) {
 void fd_host_win_capture_set_bitrate(void *handle, int bitrate_kbps) {
     if (!handle) return;
     auto *sess = (WinCaptureSession *)handle;
-    if (bitrate_kbps < 1000) bitrate_kbps = 1000;
+    if (bitrate_kbps < 300) bitrate_kbps = 300;
     if (bitrate_kbps > 250000) bitrate_kbps = 250000;
     sess->pending_bitrate_kbps.store(bitrate_kbps, std::memory_order_release);
 }

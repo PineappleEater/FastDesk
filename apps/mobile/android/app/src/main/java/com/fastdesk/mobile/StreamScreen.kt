@@ -2258,8 +2258,9 @@ fun StreamScreen(
                 color = Color.Transparent,
                 contentColor = Color.White,
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp)
+                    // Leave the last picture readable while the connection returns.
+                    .align(if (reconnecting) Alignment.TopCenter else Alignment.Center)
+                    .padding(horizontal = 32.dp, vertical = 12.dp)
                     .glass(overVideo = true)
             ) {
                 Column(

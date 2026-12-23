@@ -63,6 +63,15 @@ impl NetworkStats {
         }
     }
 
+    pub fn felt_rtt(&self, path_ms: u32, now: Instant) -> Option<u32> {
+        let ping = self.ping.filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(2));
+        let late = self.pending.front().map(|(_, at)| now.duration_since(*at).as_millis() as u32);
+        [(path_ms > 0).then_some(path_ms), ping.map(|(ms, _)| ms), late.filter(|ms| *ms >= 1_100)]
+            .into_iter()
+            .flatten()
+            .max()
+    }
+
     pub fn readings(&self, now: Instant) -> Readings<'_> {
         let (mode, path_ms) = match &self.path {
             Some((mode, ms, at)) if now.duration_since(*at) < TTL => {
@@ -135,5 +144,19 @@ mod tests {
         assert_eq!(s.pending.len(), 3);
         s.pong(99, t + TTL);
         assert_eq!(s.readings(t + TTL).ping_ms, None);
+    }
+
+    #[test]
+    fn felt_rtt_grows_while_an_answer_is_missing() {
+        let mut s = NetworkStats::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        assert_eq!(s.felt_rtt(0, t), None);
+        s.probe(1, "relay".into(), 60, t);
+        s.pong(1, at(90));
+        assert_eq!(s.felt_rtt(60, at(100)), Some(90));
+        s.probe(2, "relay".into(), 60, at(1_000));
+        assert_eq!(s.felt_rtt(60, at(2_000)), Some(90));
+        assert_eq!(s.felt_rtt(60, at(3_000)), Some(2_000));
     }
 }
