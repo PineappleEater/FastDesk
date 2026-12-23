@@ -321,6 +321,14 @@ enum RustCoreBridge {
         }.value
     }
 
+    /// Types text on the computer. Nil when it arrived.
+    static func inputTextError(_ base: UnsafePointer<CChar>, _ token: UnsafePointer<CChar>,
+                               _ text: UnsafePointer<CChar>) -> String? {
+        let raw = consumeString(fastdesk_mobile_sidecar_input_text(base, token, text))
+        guard let reply = try? decodeJSON(raw, as: GenericOkResp.self) else { return nil }
+        return reply.ok ? nil : reply.error ?? ""
+    }
+
     /// What was copied on the computer since the last call, once.
     static func takeCopied(generation: UInt64) async -> ClipboardPayloadItem? {
         await Task.detached(priority: .utility) {

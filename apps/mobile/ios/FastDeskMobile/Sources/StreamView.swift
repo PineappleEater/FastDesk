@@ -403,6 +403,7 @@ private final class RemoteAccessoryToolbarView: UIInputView {
     private let stackView = UIStackView()
     private let fnStackView = UIStackView()
     private let dismissButton = UIButton(type: .system)
+    private let composingLabel = UILabel()
 
     private var modifierButtons: [StickyModifierKind: UIButton] = [:]
     private var modifierLockBars: [StickyModifierKind: UIView] = [:]
@@ -416,6 +417,7 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 42), inputViewStyle: .keyboard)
         allowsSelfSizing = true
         autoresizingMask = [.flexibleWidth]
+        overrideUserInterfaceStyle = .dark // the keyboard below is always dark
         buildUI()
     }
 
@@ -443,6 +445,14 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         refreshModifierVisuals()
     }
 
+    /// Letters of an unfinished Chinese or Japanese word. The text field itself is invisible,
+    /// and the keys have no use until the word is chosen, so the letters take their place.
+    func showComposing(_ text: String?) {
+        composingLabel.text = text
+        composingLabel.isHidden = text == nil
+        scrollView.isHidden = text != nil
+    }
+
     private func buildUI() {
         let topHairline = UIView()
         topHairline.backgroundColor = UIColor.white.withAlphaComponent(0.12)
@@ -461,6 +471,13 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         stackView.spacing = 5
         stackView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stackView)
+
+        composingLabel.font = .preferredFont(forTextStyle: .body)
+        composingLabel.textColor = .label
+        composingLabel.lineBreakMode = .byTruncatingHead
+        composingLabel.isHidden = true
+        composingLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(composingLabel)
 
         let divider = UIView()
         divider.backgroundColor = UIColor.white.withAlphaComponent(0.16)
@@ -501,6 +518,10 @@ private final class RemoteAccessoryToolbarView: UIInputView {
             scrollView.trailingAnchor.constraint(equalTo: divider.leadingAnchor, constant: -4),
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            composingLabel.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            composingLabel.trailingAnchor.constraint(equalTo: divider.leadingAnchor, constant: -8),
+            composingLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 6),
             stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -6),
@@ -832,6 +853,7 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
     var onSoftReturn: (() -> Void)?
     var onHardwareEvents: (([DecodedInputEvent]) -> Void)?
     var onDidResign: (() -> Void)?
+    var onComposing: ((String?) -> Void)?
 
     private var isResettingSentinel: Bool = false
     private var interceptedKeys: [UIKeyboardHIDUsage: HardwareKeyMapper.MappedKey] = [:]
@@ -867,6 +889,7 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
         text = " "
         moveCaretToEnd()
         isResettingSentinel = false
+        onComposing?(nil)
     }
 
     private func moveCaretToEnd() {
@@ -916,6 +939,8 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
     @objc private func editingDidChange() {
         guard !isResettingSentinel else { return }
         // CRITICAL: Never commit partial Pinyin / Shuangpin / Japanese composition!
+        let composing = markedTextRange.flatMap { self.text(in: $0) }
+        onComposing?(composing?.isEmpty == false ? composing : nil)
         if markedTextRange != nil {
             return
         }
@@ -1132,6 +1157,7 @@ private final class RemoteKeyboardHostView: UIView {
         super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        textField.onComposing = { [weak accessoryBar] in accessoryBar?.showComposing($0) }
 
         hardwareCatcher.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(hardwareCatcher)
@@ -1430,7 +1456,7 @@ private final class StreamInputSession {
         }
     }
 
-    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String) {
+    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String, failed: @escaping @MainActor (String) -> Void) {
         guard acceptsInput, !text.isEmpty else { return }
         canvas?.focusActivity()
         let expectedGen = textOrder.beginText()
@@ -1441,8 +1467,8 @@ private final class StreamInputSession {
             baseURL.withCString { cBase in
                 trustToken.withCString { cTok in
                     text.withCString { cText in
-                        if let ptr = fastdesk_mobile_sidecar_input_text(cBase, cTok, cText) {
-                            fastdesk_mobile_free_string(ptr)
+                        if let error = RustCoreBridge.inputTextError(cBase, cTok, cText) {
+                            Task { @MainActor in failed(error) }
                         }
                     }
                 }
@@ -2537,7 +2563,8 @@ struct StreamView: View {
         inputSession.sendUnicodeText(
             text,
             baseURL: tunnel.sidecarBaseURL,
-            trustToken: config.trustToken
+            trustToken: config.trustToken,
+            failed: { flash(mobileActionLabel("文字没有送达：\($0)", "The text did not arrive: \($0)")) }
         )
     }
 
