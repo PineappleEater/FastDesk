@@ -23,6 +23,8 @@ All notable changes to FastDesk are documented in this file.
 - Phones and tablets notice a dead connection in 5 to 7 seconds instead of up to 30, and keep trying to reconnect for several minutes instead of three times. They try again right away when the network returns or you come back to the app, and stop when the computer turns the device away.
 - When another device takes over a computer, the first one says which device it was instead of showing a frozen picture. It stays disconnected until you choose Take back. Automatic reconnects no longer take a computer from the device that is using it. The computer and both devices need this version.
 - A computer that just started, woke up or was updated lets your devices in as soon as it has checked the list in My devices, instead of turning them away. Mac and Windows look it up again and retry for 20 seconds, and phones try three times. FastDesk no longer switches to the old compatible engine unless the computer needs it.
+- Connecting right after a computer restarts, updates or changes networks no longer follows its old address for up to 18 seconds.
+- Unlocking a Windows computer while connecting no longer waits for the lock screen process to exit, which took most of a second.
 - A small `connection.log` on each computer records when connections start, fail and end. It stays on the computer and contains no addresses, keys or passwords.
 - In full screen on Mac and Windows, the top bar stays visible while the connection is lost.
 

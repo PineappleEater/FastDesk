@@ -406,9 +406,17 @@ static bool is_session_locked_fast(void) {
     return false;
 }
 
+// When unlock_worker_thread last saw the desktop come back, in GetTickCount64 time.
+static volatile LONG64 g_unlocked_at = 0;
+
 static bool is_windows_session_locked(void) {
     if (is_session_locked_fast()) {
         return true;
+    }
+    // LogonUI.exe takes most of a second to exit after an unlock. The desktop is already usable.
+    LONG64 unlocked_at = InterlockedCompareExchange64(&g_unlocked_at, 0, 0);
+    if (unlocked_at != 0 && GetTickCount64() - (ULONGLONG)unlocked_at < 3000) {
+        return false;
     }
     // Fallback: LogonUI.exe only exists while Windows is locked / awaiting credentials
     return logonui_running_in_active_session();
@@ -631,8 +639,16 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
             Sleep(18);
             send_key_raw(VK_SPACE, false);
             if (!was_cred) {
+                ULONGLONG wait0 = GetTickCount64();
+                char fg_seen[96] = "";
                 for (int w = 0; w < 28; w++) {
                     Sleep(25);
+                    char fg_now[96];
+                    query_foreground_info(fg_now, sizeof(fg_now));
+                    if (strcmp(fg_now, fg_seen) != 0) {
+                        unlock_diag_log("foreground %s %llums after the curtain key", fg_now, GetTickCount64() - wait0);
+                        strcpy(fg_seen, fg_now);
+                    }
                     if (!is_session_locked_fast()) {
                         unlock_diag_log("unlocked right after curtain dismissal (%llums)", GetTickCount64() - t0);
                         args->result = true;
@@ -703,6 +719,7 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
             for (int w = 0; w < 7; w++) {
                 Sleep(30);
                 if (!is_session_locked_fast()) {
+                    InterlockedExchange64(&g_unlocked_at, (LONG64)GetTickCount64());
                     unlock_diag_log("unlocked via PIN auto-submit attempt=%d fg=%s typed=%llums total=%llums",
                                     attempt, fg_before, t_typed, GetTickCount64() - t0);
                     args->result = true;
@@ -725,6 +742,7 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
         for (int i = 0; i < poll_iters; i++) {
             Sleep(25);
             if (!is_session_locked_fast()) {
+                InterlockedExchange64(&g_unlocked_at, (LONG64)GetTickCount64());
                 unlock_diag_log("unlocked after Return attempt=%d fg=%s typed=%llums total=%llums",
                                 attempt, fg_before, t_typed, GetTickCount64() - t0);
                 args->result = true;

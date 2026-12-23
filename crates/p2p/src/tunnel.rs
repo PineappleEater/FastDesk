@@ -2031,6 +2031,7 @@ pub fn spawn_host_acceptor_full(
                 else {
                     return;
                 };
+                crate::stale::track(&conn);
                 if conn.alpn() == PUNCH_ALPN {
                     let pctx = punch_clone.lock().ok().and_then(|g| g.clone());
                     if let Some(ctx) = pctx {
@@ -2642,7 +2643,7 @@ impl P2pNode {
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
-                    self.endpoint.connect(target_addr, CORE_ALPN),
+                    crate::stale::connect(&self.endpoint, target_addr, CORE_ALPN),
                 )
                 .await
                 .map_err(|_| "Core QUIC 连接超时".to_string())?
@@ -3000,7 +3001,7 @@ impl TunnelBridge {
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
-                    node.endpoint.connect(target_addr, TUNNEL_ALPN),
+                    crate::stale::connect(&node.endpoint, target_addr, TUNNEL_ALPN),
                 )
                 .await
                 .map_err(|_| "iroh connect timed out".to_string())?
