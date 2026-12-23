@@ -1044,12 +1044,12 @@ final class TouchTranslatorWrapper {
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
-    func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat, secondTap: Bool,
+    func configureGesture(hold: TimeInterval, slop: CGFloat, edge: CGFloat, wheel: CGFloat,
                           displayScale: CGFloat, inputSize: CGSize) {
         guard let handle else { return }
         fastdesk_mobile_touch_set_input_size(handle, Float(inputSize.width), Float(inputSize.height))
         fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel),
-                                           secondTap, Float(displayScale), Float(inputSize.height))
+                                           Float(displayScale), Float(inputSize.height))
     }
 
     var needsReleaseTick: Bool {
@@ -1071,6 +1071,16 @@ final class TouchTranslatorWrapper {
         var out = Array(repeating: FdInputEvent(), count: 4)
         let count = out.withUnsafeMutableBufferPointer { outBuf in
             fastdesk_mobile_touch_set_drag_lock(handle, enabled, outBuf.baseAddress, outBuf.count)
+        }
+        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    /// Continues a one-finger slide on the picture after the finger lifts.
+    func slidePicture(by delta: CGPoint) -> [DecodedInputEvent] {
+        guard let handle else { return [] }
+        var out = Array(repeating: FdInputEvent(), count: 4)
+        let count = out.withUnsafeMutableBufferPointer { outBuf in
+            fastdesk_mobile_touch_slide_picture(handle, Float(delta.x), Float(delta.y), outBuf.baseAddress, outBuf.count)
         }
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }

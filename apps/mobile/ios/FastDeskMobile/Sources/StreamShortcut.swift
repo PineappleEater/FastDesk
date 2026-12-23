@@ -22,8 +22,9 @@ struct StreamShortcut: UIViewRepresentable {
     func updateUIView(_ host: ShortcutHost, context: Context) {
         let button = host.button
         button.bounds.size = CGSize(width: size, height: size)
+        let sameWindow = button.travel == travel
         button.travel = travel
-        if !button.hasContact { button.center = home }
+        if !button.hasContact { button.settle(at: home, animated: sameWindow) }
         button.accessibilityLabel = label
         button.accessibilityValue = value
         button.onTouch = onTouch
@@ -58,6 +59,8 @@ final class ShortcutButton: UIControl {
     private var start: CGPoint?
     private var originalCenter = CGPoint.zero
     private var dragging = false
+    private var last: (point: CGPoint, time: TimeInterval)?
+    private var speed = CGPoint.zero
     private let tapSlop = UILongPressGestureRecognizer().allowableMovement
     var hasContact: Bool { start != nil }
     var travel = CGRect.zero
@@ -133,8 +136,22 @@ final class ShortcutButton: UIControl {
         }
     }
 
+    func settle(at home: CGPoint, animated: Bool) {
+        guard center != home else { return }
+        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled else { center = home; return }
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) { self.center = home }
+    }
+
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard let superview else { return false }
+        // Catch it where it is while it still moves to its edge.
+        if let shown = layer.presentation()?.position, shown != center {
+            layer.removeAnimation(forKey: "position")
+            center = shown
+        }
+        last = nil
+        speed = .zero
         start = touch.location(in: superview)
         originalCenter = center
         dragging = false
@@ -145,6 +162,12 @@ final class ShortcutButton: UIControl {
     private func move(to touch: UITouch) {
         guard let start, let superview else { return }
         let current = touch.location(in: superview)
+        if let last, touch.timestamp > last.time {
+            let seconds = CGFloat(touch.timestamp - last.time)
+            speed = CGPoint(x: speed.x * 0.4 + (current.x - last.point.x) / seconds * 0.6,
+                            y: speed.y * 0.4 + (current.y - last.point.y) / seconds * 0.6)
+        }
+        last = (current, touch.timestamp)
         let dx = current.x - start.x
         let dy = current.y - start.y
         if !dragging && hypot(dx, dy) > tapSlop {
@@ -167,7 +190,8 @@ final class ShortcutButton: UIControl {
         if let touch { move(to: touch) }
         start = nil
         if dragging {
-            onDrop?(center)
+            // A flick goes to the edge it was thrown at.
+            onDrop?(CGPoint(x: center.x + speed.x * 0.12, y: center.y + speed.y * 0.12))
         } else {
             center = originalCenter
             onTap?()

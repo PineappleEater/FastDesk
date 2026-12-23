@@ -26,6 +26,13 @@ struct ControlPanelPlacement {
                 y: margin + min(room.height, max(0, room.height * position.y + delta.height)))
     }
 
+    /// The panel always rests at a side, and at the top or bottom when it is close to it.
+    func snapped(_ position: CGPoint) -> CGPoint {
+        let near = room.height > 0 ? 40 / room.height : 0
+        return CGPoint(x: position.x < 0.5 ? 0 : 1,
+                       y: position.y < near ? 0 : position.y > 1 - near ? 1 : position.y)
+    }
+
     func moved(_ position: CGPoint, by delta: CGSize) -> CGPoint {
         let p = origin(position, moving: delta)
         return CGPoint(x: room.width > 0 ? (p.x - margin) / room.width : position.x,

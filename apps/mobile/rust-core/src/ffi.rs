@@ -869,6 +869,21 @@ pub extern "C" fn fastdesk_mobile_touch_process(
     write_c_events(events, out_events_ptr, out_capacity)
 }
 
+/// Continues a one-finger slide on the picture after the finger lifts.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_slide_picture(
+    ptr: *mut FdTouchTranslator,
+    dx: f32,
+    dy: f32,
+    out_events_ptr: *mut FdInputEvent,
+    out_capacity: usize,
+) -> usize {
+    let Some(t) = (unsafe { ptr.as_mut() }) else {
+        return 0;
+    };
+    write_c_events(t.0.slide_picture(dx, dy), out_events_ptr, out_capacity)
+}
+
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_set_input_size(
     ptr: *mut FdTouchTranslator,
@@ -888,7 +903,6 @@ pub extern "C" fn fastdesk_mobile_touch_configure_ios(
     slop: f32,
     edge: f32,
     wheel_per_point: f32,
-    is_second_tap: bool,
     display_scale: f32,
     input_height: f32,
 ) {
@@ -896,7 +910,6 @@ pub extern "C" fn fastdesk_mobile_touch_configure_ios(
         // UIKit supplies tap count, so the time window here is only used
         // for a finger handoff and limiting the duration of a single tap.
         t.0.set_gesture_metrics(hold_ms, slop, edge, hold_ms, slop, wheel_per_point);
-        t.0.set_system_second_tap(is_second_tap);
         t.0.set_display_scale(display_scale);
         t.0.input_height = input_height;
     }

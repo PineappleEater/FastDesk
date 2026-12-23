@@ -306,7 +306,7 @@ mod tests {
         );
         assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx: 20, dy: 10 }));
 
-        // Quick single tap -> left press + release
+        // Quick single tap -> left press, released shortly after unless another touch holds it
         let _ = tr.process_touches(
             &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Cancelled }],
             1040,
@@ -321,13 +321,10 @@ mod tests {
         );
         assert_eq!(
             tap_evs,
-            vec![
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT },
-                MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_LEFT },
-            ]
+            vec![MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT }]
         );
 
-        // Double tap & drag -> Drag-lock (PRESS on move, REL moves, RELEASE on lift without MouseMoveAbs)
+        // Tap, then hold & drag -> the same press continues (REL moves, RELEASE on lift without MouseMoveAbs)
         let _ = tr.process_touches(
             &[TouchPoint { id: 3, x: 50.0, y: 50.0, phase: TouchPhase::Began }],
             2180,
@@ -336,11 +333,7 @@ mod tests {
             &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Moved }],
             2720,
         );
-        assert_eq!(
-            drag_evs[0],
-            MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_LEFT }
-        );
-        assert!(matches!(drag_evs[1], MoonlightInputEvent::MouseMoveRel { .. }));
+        assert!(matches!(drag_evs.as_slice(), [MoonlightInputEvent::MouseMoveRel { .. }]));
         let up_evs = tr.process_touches(
             &[TouchPoint { id: 3, x: 80.0, y: 50.0, phase: TouchPhase::Ended }],
             2800,
@@ -925,7 +918,8 @@ mod tests {
             f_c: 0.0,
         }; 8];
         let count = ffi::fastdesk_mobile_touch_process(tr, pts.as_ptr(), pts.len(), 100, out.as_mut_ptr(), 8);
-        assert_eq!(count, 3);
+        assert_eq!(count, 2); // The tap's button is released by a later tick.
+        assert!(ffi::fastdesk_mobile_touch_pending_release(tr));
         assert_eq!(out[0].kind, 1); // MouseMoveAbs
         assert_eq!((out[0].a, out[0].b), (1000, 500));
 

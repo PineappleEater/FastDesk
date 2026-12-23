@@ -22,7 +22,8 @@ struct ControlCenterSheet: View {
 
     let dismiss: () -> Void
     @Binding var position: CGPoint
-    @GestureState private var translation: CGSize = .zero
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.34, dampingFraction: 0.82)))
+    private var translation: CGSize = .zero
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dpiAvailable: [UInt32] = [100, 125, 150, 175, 200]
@@ -170,7 +171,10 @@ struct ControlCenterSheet: View {
                     transaction.animation = nil
                     drag = value.translation
                 }
-                .onEnded { value in position = placement.moved(position, by: value.translation) })
+                .onEnded { value in
+                    let target = placement.snapped(placement.moved(position, by: value.predictedEndTranslation))
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.82)) { position = target }
+                })
             .accessibilityElement(children: .combine)
             .accessibilityHint(mobileActionLabel("拖动标题移动控制中心", "Drag the title to move the controls"))
             if canExpand && !typeSize.isAccessibilitySize {
@@ -211,6 +215,7 @@ struct ControlCenterSheet: View {
                             Text(mode.title).tag(mode)
                         }
                     }
+                    ScrollSpeedRow()
                 }
                 peripheralsAndInteractionSection
             default:
@@ -862,5 +867,30 @@ struct ControlCenterSheet: View {
         } catch {
             statusNotice = "电源指令失败: \(error.localizedDescription)"
         }
+    }
+}
+
+/// The same setting on the home screen and in the control center.
+struct ScrollSpeedRow: View {
+    @AppStorage(ScrollSpeed.key) private var speed = 1.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(mobileActionLabel("滚动速度", "Scroll speed"))
+                Spacer()
+                Text(verbatim: speed.formatted(.number.precision(.fractionLength(0...2))) + "×")
+                    .monospacedDigit().foregroundStyle(.secondary)
+            }
+            .accessibilityHidden(true)
+            Slider(value: $speed, in: ScrollSpeed.range, step: 0.25) {
+                Text(mobileActionLabel("滚动速度", "Scroll speed"))
+            } minimumValueLabel: {
+                Image(systemName: "tortoise").foregroundStyle(.secondary)
+            } maximumValueLabel: {
+                Image(systemName: "hare").foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

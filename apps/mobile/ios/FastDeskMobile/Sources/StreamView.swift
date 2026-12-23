@@ -1643,7 +1643,6 @@ struct StreamView: View {
                 typingWindow: typingWindow.map { CGSize(width: $0.width - leading, height: $0.height) },
                 touchMode: options.touchMode,
                 streamSize: videoSize,
-                dragLock: options.dragLock,
                 focusScale: voice.focusEnabled ? voice.focusScale : nil,
                 onInputEvents: { events in
                     handleCanvasInputEvents(events)
@@ -1754,16 +1753,16 @@ struct StreamView: View {
             }
 
             if streamHasVideo && !voice.visible {
-                TrackpadControls(mode: options.touchMode, holding: options.dragLock, videoSize: videoSize, zoom: currentZoom,
+                TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
                     landscape: landscape, typing: typingWindow != nil, topBar: options.showTopHUD, edges: edges,
                     toggleOrientation: { rotateStream(landscape: landscape) },
                     toggleKeyboard: toggleNativeKeyboard,
                     toggleFit: {
                         if currentZoom > 1.02 { resetViewport() }
                         else { inputSession.canvas?.fillVideoArea() }
-                    }) {
-                    cancelVoice()
-                    options.dragLock.toggle()
+                    }) { button, down in
+                    if down { cancelVoice() }
+                    inputSession.canvas?.mouseKey(button, down: down)
                 } stopScroll: {
                     inputSession.canvas?.stopScrolling()
                 } coast: { distance in
@@ -1795,7 +1794,7 @@ struct StreamView: View {
             }
 
             // Draggable shortcuts above the input surface
-            floatingOrbOverlay(landscape: landscape)
+            floatingOrbOverlay(landscape: landscape, typing: typingWindow != nil, edges: edges)
                 .padding(.bottom, landscape ? 0 : edges.bottom)
                 .padding(.horizontal, landscape && typingWindow != nil ? edges.leading : 0)
         }
@@ -2020,29 +2019,33 @@ struct StreamView: View {
         }
     }
 
-    private func floatingOrbOverlay(landscape: Bool) -> some View {
+    private func floatingOrbOverlay(landscape: Bool, typing: Bool, edges: EdgeInsets) -> some View {
         GeometryReader { geo in
-            let safeTop = min(landscape ? 44 : 30, geo.size.height * 0.5)
-            let safeBottom = geo.size.height - safeTop
             let leftSafe = min(10, geo.size.width * 0.5)
             let rightSafe = geo.size.width - leftSafe
-            let minX = min(leftSafe + orbSize * 0.5, geo.size.width * 0.5)
-            let maxX = geo.size.width - minX
-
-            let separate = options.touchMode == .trackpadRelative
-            let onPad = separate && (landscape ? geo.size.height >= 116 : geo.size.height >= 230)
-            let initialX = onPad && !landscape ? max(minX, maxX - 60) : maxX
-            let initialY = landscape
-                ? safeBottom
-                : (onPad ? max(safeTop, safeBottom - 6) : safeTop + (safeBottom - safeTop) * 0.62)
-            let liveX = shortcutPosition.map { minX + (maxX - minX) * $0.x } ?? initialX
-            let liveY = shortcutPosition.map { safeTop + (safeBottom - safeTop) * $0.y } ?? initialY
+            let controls = StreamControls(size: geo.size, landscape: landscape, typing: typing, separatePad: options.touchMode == .trackpadRelative,
+                                          topBar: options.showTopHUD, voiceBar: voice.visible, leading: edges.leading,
+                                          bottom: edges.bottom, phone: UIDevice.current.userInterfaceIdiom == .phone,
+                                          video: videoSize, zoom: currentZoom)
+            let displayAt = controls.display(orbSize)
+            let dock = controls.dock(orbSize)
+            let travel = dock.travel
+            let wanted = shortcutPosition.map {
+                CGPoint(x: travel.minX + travel.width * $0.x, y: travel.minY + travel.height * $0.y)
+            } ?? dock.slots.first ?? CGPoint(x: travel.maxX, y: landscape ? travel.maxY : travel.minY + travel.height * 0.62)
+            let home = dock.rest(near: wanted)
+            let liveX = home.x
+            let liveY = home.y
             let orbEdgeRight = liveX >= geo.size.width / 2
             let maxMenuWidth = max(1, rightSafe - leftSafe - orbSize - 10)
             let barWidth = min(maxMenuWidth, 360)
             let menuEdgeX = liveX + (orbEdgeRight ? -1 : 1) * (orbSize * 0.5 + 8)
 
             ZStack(alignment: .topLeading) {
+                if streamHasVideo && !voice.visible {
+                    displayMenu.position(displayAt)
+                }
+
                 if isFloatingMenuOpen {
                     QuickMenuDismissBackdrop {
                         collapseFloatingMenuIfOpen()
@@ -2059,15 +2062,9 @@ struct StreamView: View {
                     )
                 }
 
-                if streamHasVideo && !isFloatingMenuOpen && !voice.visible {
-                    let y = min(safeBottom, safeTop + (options.showTopHUD && !landscape ? 58 : 0))
-                    let nearOrb = abs(liveY - y) < 54 && abs(liveX - maxX) < 54
-                    displayMenu.position(x: nearOrb ? maxX - 60 : maxX, y: y)
-                }
-
                 StreamShortcut(
-                    home: CGPoint(x: liveX, y: liveY),
-                    travel: CGRect(x: minX, y: safeTop, width: maxX - minX, height: safeBottom - safeTop),
+                    home: home,
+                    travel: travel,
                     size: orbSize, open: isFloatingMenuOpen, dimmed: shouldDimOrb,
                     color: UIColor(liveLinkBadgeColor),
                     label: isFloatingMenuOpen ? mobileActionLabel("关闭快捷菜单", "Close Shortcuts")
@@ -2084,8 +2081,8 @@ struct StreamView: View {
                     },
                     onDrop: { center in
                         shortcutPosition = CGPoint(
-                            x: min(max((center.x - minX) / max(maxX - minX, 1), 0), 1),
-                            y: min(max((center.y - safeTop) / max(safeBottom - safeTop, 1), 0), 1)
+                            x: min(max((center.x - travel.minX) / max(travel.width, 1), 0), 1),
+                            y: min(max((center.y - travel.minY) / max(travel.height, 1), 0), 1)
                         )
                         isDraggingOrb = false
                         scheduleOrbIdleDim()
@@ -2304,24 +2301,17 @@ struct StreamView: View {
     private var gestureGuide: some View {
         NavigationStack {
             List {
-                Section(TouchControlMode.trackpadRelative.title) {
-                    Text(mobileActionLabel("轻点触控板单击，双指滚页。在画面上捏合缩放，双指平移。点旋转按钮切换横竖屏。横屏时左侧是操作按钮，右侧是触控板和滚动条。",
-                                           "Tap the pad to click and scroll with two fingers. Pinch the video to zoom, then pan with two fingers. Tap Rotate to switch orientation. In landscape, controls are on the left and the pad and scroll strip are on the right."))
+                Section(mobileActionLabel("画面：像平板", "Picture: like a tablet")) {
+                    Text(mobileActionLabel("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
+                                           "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
                 }
-                Section(TouchControlMode.fullTrackpad.title) {
-                    Text(mobileActionLabel("滑动移动指针，轻点两下单击。第二下不抬手，直接滑动即可拖选。到边缘时可快速抬手续拖，也可先落下另一指再换手。",
-                                           "Slide to move. Tap twice to click. Slide on the second tap to drag or select. At an edge, lift and quickly resume, or put another finger down before lifting."))
+                Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
+                    Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
+                                           "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."))
                 }
-                Section(mobileActionLabel("跨页拖选", "Long selections")) {
-                    Text(mobileActionLabel("指向起点，点「按住左键」。可以抬手继续拖动，或双指滚页。选好后点「松开左键」。",
-                                           "Point to the start and tap Hold left. Lift and continue dragging or scroll with two fingers. Tap Release to finish."))
-                }
-                Section(TouchControlMode.directTouch.title) {
-                    Text(mobileActionLabel("轻点单击，滑动只移动指针。长按再滑动即可拖拽，长按后松手右击。", "Tap to click. Slide to move the pointer. Pause before sliding to drag. A long press and release right-clicks."))
-                }
-                Section(mobileActionLabel("通用手势", "All layouts")) {
-                    Text(mobileActionLabel("双指轻点右击，双指滑动滚动，三指轻点切换键盘。",
-                                           "Tap with two fingers to right-click, slide both to scroll, or tap with three for the keyboard."))
+                Section(mobileActionLabel("画面和触控板都可以", "On both")) {
+                    Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
+                                           "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."))
                 }
             }
             .navigationTitle(mobileActionLabel("手势指南", "Gestures"))
@@ -2644,7 +2634,6 @@ struct StreamView: View {
         heldMouseStickyMask = 0
         stickyModifiers.clearAll()
         inputSession.keyboard?.accessoryBar.syncStickyStates(stickyModifiers)
-        options.dragLock = false
     }
 
     private func handleCommittedNativeText(_ text: String) {

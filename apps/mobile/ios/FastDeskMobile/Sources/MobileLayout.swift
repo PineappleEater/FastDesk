@@ -39,6 +39,8 @@ func isWindowsDesktop(_ os: String) -> Bool {
 /// never decides which edge the controls use.
 struct TrackpadLayout {
     static let rail: CGFloat = 60
+    static let row: CGFloat = 44
+    static let gap: CGFloat = 8
     let viewport: CGSize
     let maximumViewport: CGSize
     let right: CGFloat
@@ -66,12 +68,26 @@ struct TrackpadLayout {
             right = aspect > 0 && !typing ? max(minimum, w - h * aspect * max(1, zoom)) : minimum
             bottom = 0
         } else {
-            let minimum = min(360, h * 0.39)
-            maximumViewport = CGSize(width: w, height: h - minimum)
-            bottom = aspect > 0 && !typing ? max(minimum, h - w * max(1, zoom) / aspect) : minimum
+            // One thumb's reach. The rest stays with the picture, whose empty
+            // border is room for a second hand to zoom.
+            bottom = min(340, h * 0.37)
+            maximumViewport = CGSize(width: w, height: h - bottom)
             right = 0
         }
         viewport = CGSize(width: w - right, height: h - bottom)
+    }
+
+    static func lift(_ safeBottom: CGFloat) -> CGFloat { max(12, safeBottom) }
+
+    /// Height of the portrait pad with its two mouse keys, above the button row.
+    func surface(safeBottom: CGFloat) -> CGFloat {
+        max(0, bottom - Self.lift(safeBottom) - Self.row - 2 * Self.gap)
+    }
+
+    /// Zero while the window is too short for keys, for example above the keyboard.
+    func keys(safeBottom: CGFloat) -> CGFloat {
+        let height = surface(safeBottom: safeBottom)
+        return height < 150 ? 0 : min(56, max(44, height * 0.22))
     }
 }
 
