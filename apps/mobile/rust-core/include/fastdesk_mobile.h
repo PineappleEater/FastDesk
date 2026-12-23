@@ -126,6 +126,10 @@ char *fastdesk_mobile_stream_push_clipboard_text(
     const char *text
 );
 
+/* Take what was copied on the computer during this Core generation, once.
+ * Same shape as the sidecar clipboard; "changed" is false when nothing waits. */
+char *fastdesk_mobile_stream_take_clipboard(uint64_t session_gen);
+
 char *fastdesk_mobile_sidecar_push_clipboard_text(
     const char *base_url,
     const char *trust_token,

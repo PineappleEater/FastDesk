@@ -390,6 +390,7 @@ private enum HardwareKeyMapper {
 
 private final class RemoteAccessoryToolbarView: UIInputView {
     var onTapSpecialKey: ((_ vk: Int16, _ extended: Bool) -> Void)?
+    var onCopy: (() -> Void)?
     var onStickyStatesChanged: ((StickyModifierStates) -> Void)?
     var onDismissKeyboard: (() -> Void)?
 
@@ -402,6 +403,7 @@ private final class RemoteAccessoryToolbarView: UIInputView {
     private let stackView = UIStackView()
     private let fnStackView = UIStackView()
     private let dismissButton = UIButton(type: .system)
+    private let composingLabel = UILabel()
 
     private var modifierButtons: [StickyModifierKind: UIButton] = [:]
     private var modifierLockBars: [StickyModifierKind: UIView] = [:]
@@ -415,6 +417,7 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 42), inputViewStyle: .keyboard)
         allowsSelfSizing = true
         autoresizingMask = [.flexibleWidth]
+        overrideUserInterfaceStyle = .dark // the keyboard below is always dark
         buildUI()
     }
 
@@ -442,6 +445,14 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         refreshModifierVisuals()
     }
 
+    /// Letters of an unfinished Chinese or Japanese word. The text field itself is invisible,
+    /// and the keys have no use until the word is chosen, so the letters take their place.
+    func showComposing(_ text: String?) {
+        composingLabel.text = text
+        composingLabel.isHidden = text == nil
+        scrollView.isHidden = text != nil
+    }
+
     private func buildUI() {
         let topHairline = UIView()
         topHairline.backgroundColor = UIColor.white.withAlphaComponent(0.12)
@@ -460,6 +471,13 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         stackView.spacing = 5
         stackView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(stackView)
+
+        composingLabel.font = .preferredFont(forTextStyle: .body)
+        composingLabel.textColor = .label
+        composingLabel.lineBreakMode = .byTruncatingHead
+        composingLabel.isHidden = true
+        composingLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(composingLabel)
 
         let divider = UIView()
         divider.backgroundColor = UIColor.white.withAlphaComponent(0.16)
@@ -501,6 +519,10 @@ private final class RemoteAccessoryToolbarView: UIInputView {
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
+            composingLabel.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            composingLabel.trailingAnchor.constraint(equalTo: divider.leadingAnchor, constant: -8),
+            composingLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+
             stackView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 6),
             stackView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -6),
             stackView.centerYAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerYAnchor),
@@ -509,6 +531,12 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         // Primary PC keys: Esc, Tab
         stackView.addArrangedSubview(makeActionButton(title: "Esc", vk: 0x1B, extended: false))
         stackView.addArrangedSubview(makeActionButton(title: "Tab", vk: 0x09, extended: false))
+        let copy = makePillButton(title: mobileActionLabel("复制", "Copy"))
+        copy.addAction(UIAction { [weak self] _ in
+            self?.lightHaptic.impactOccurred()
+            self?.onCopy?()
+        }, for: .touchUpInside)
+        stackView.addArrangedSubview(copy)
 
         // Sticky modifiers: Ctrl, Alt, Win/⌘, Shift
         stackView.addArrangedSubview(makeStickyButton(kind: .ctrl, title: "Ctrl"))
@@ -825,6 +853,7 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
     var onSoftReturn: (() -> Void)?
     var onHardwareEvents: (([DecodedInputEvent]) -> Void)?
     var onDidResign: (() -> Void)?
+    var onComposing: ((String?) -> Void)?
 
     private var isResettingSentinel: Bool = false
     private var interceptedKeys: [UIKeyboardHIDUsage: HardwareKeyMapper.MappedKey] = [:]
@@ -860,6 +889,7 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
         text = " "
         moveCaretToEnd()
         isResettingSentinel = false
+        onComposing?(nil)
     }
 
     private func moveCaretToEnd() {
@@ -909,6 +939,8 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
     @objc private func editingDidChange() {
         guard !isResettingSentinel else { return }
         // CRITICAL: Never commit partial Pinyin / Shuangpin / Japanese composition!
+        let composing = markedTextRange.flatMap { self.text(in: $0) }
+        onComposing?(composing?.isEmpty == false ? composing : nil)
         if markedTextRange != nil {
             return
         }
@@ -1125,6 +1157,7 @@ private final class RemoteKeyboardHostView: UIView {
         super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        textField.onComposing = { [weak accessoryBar] in accessoryBar?.showComposing($0) }
 
         hardwareCatcher.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(hardwareCatcher)
@@ -1182,6 +1215,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
 
     var onCommittedText: (String) -> Void
     var onSoftKey: (_ vk: Int16, _ extended: Bool) -> Void
+    var onCopy: () -> Void
     var onHardwareEvents: ([DecodedInputEvent]) -> Void
 
     final class Coordinator {
@@ -1246,6 +1280,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
         host.accessoryBar.onTapSpecialKey = { vk, extended in
             onSoftKey(vk, extended)
         }
+        host.accessoryBar.onCopy = onCopy
         host.accessoryBar.onStickyStatesChanged = { next in
             stickyModifiers = next
         }
@@ -1421,7 +1456,7 @@ private final class StreamInputSession {
         }
     }
 
-    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String) {
+    func sendUnicodeText(_ text: String, baseURL: String, trustToken: String, failed: @escaping @MainActor (String) -> Void) {
         guard acceptsInput, !text.isEmpty else { return }
         canvas?.focusActivity()
         let expectedGen = textOrder.beginText()
@@ -1432,8 +1467,8 @@ private final class StreamInputSession {
             baseURL.withCString { cBase in
                 trustToken.withCString { cTok in
                     text.withCString { cText in
-                        if let ptr = fastdesk_mobile_sidecar_input_text(cBase, cTok, cText) {
-                            fastdesk_mobile_free_string(ptr)
+                        if let error = RustCoreBridge.inputTextError(cBase, cTok, cText) {
+                            Task { @MainActor in failed(error) }
                         }
                     }
                 }
@@ -1581,6 +1616,7 @@ struct StreamView: View {
                 onSoftKey: { vk, extended in
                     sendSoftKey(vk: vk, extended: extended)
                 },
+                onCopy: copySelection,
                 onHardwareEvents: { events in
                     inputSession.send(events)
                 }
@@ -2506,11 +2542,29 @@ struct StreamView: View {
         }
     }
 
+    /// Ctrl+C would stop the running program in a terminal without a selection.
+    /// Ctrl+Insert only ever copies.
+    private func copySelection() {
+        guard inputSession.acceptsInput else { return }
+        inputSession.sendTextOrdered(peer.isMacOS
+            ? HardwareKeyMapper.wrapKeyPress(vk: 0x43, extended: false, modifiers: HardwareKeyMapper.modMeta)
+            : HardwareKeyMapper.wrapKeyPress(vk: 0x2D, extended: true, modifiers: HardwareKeyMapper.modCtrl))
+    }
+
+    /// Text or an image copied on the computer is ready to paste on this device.
+    private func receiveCopied() async {
+        guard scenePhase == .active,
+              let copied = await RustCoreBridge.takeCopied(generation: streamGeneration),
+              copied.putOnPasteboard(localOnly: true) else { return }
+        flash(mobileActionLabel("已复制到这台设备", "Copied to this device"))
+    }
+
     private func sendUnicodeText(_ text: String) {
         inputSession.sendUnicodeText(
             text,
             baseURL: tunnel.sidecarBaseURL,
-            trustToken: config.trustToken
+            trustToken: config.trustToken,
+            failed: { flash(mobileActionLabel("文字没有送达：\($0)", "The text did not arrive: \($0)")) }
         )
     }
 
@@ -2646,6 +2700,7 @@ struct StreamView: View {
             guard canContinue() else { return }
             if let status {
                 trace.observe(status)
+                if status.clipboard_waiting == true { await receiveCopied() }
                 let hud = options.showTopHUD && !showControlCenter
                 let route = hud || (isFloatingMenuOpen && !showControlCenter) || (status.frames_received ?? 0) == 0
                 let next = status.presentation(hud: hud, route: route)

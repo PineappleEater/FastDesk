@@ -8,6 +8,7 @@ pub mod lan_mdns;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
+mod host_clipboard;
 mod liveness;
 #[cfg(any(target_os = "android", test))]
 mod route_watch;
@@ -1592,6 +1593,17 @@ mod tests {
                         ))
                         .unwrap();
 
+                        // Text copied on the host while the phone is connected
+                        let copied = "从电脑复制 \u{1f680}".as_bytes();
+                        let mut clip = vec![0xfc, 1, 0, 0];
+                        clip.extend(1u64.to_be_bytes());
+                        clip.extend(hex::decode(crate::sidecar::sha256_hex(copied)).unwrap());
+                        clip.extend((copied.len() as u32).to_be_bytes());
+                        clip.extend(copied);
+                        let mut uni = conn.open_uni().await.unwrap();
+                        uni.write_all(&clip).await.unwrap();
+                        uni.finish().unwrap();
+
                         // Pump control messages
                         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
                             if matches!(&msg, ControlMessage::ForceIdr { reason } if reason == "mobile_video_quiet") {
@@ -1798,6 +1810,17 @@ mod tests {
             assert!(core_client::resize_virtual_display(session_gen, 984, 1920).await.is_err());
             assert_eq!(disp.width, 2560);
             assert_eq!(disp.height, 1600);
+
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !stream_status().clipboard_waiting {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("text copied on the host reaches the phone");
+            let copied = host_clipboard::take(session_gen).unwrap();
+            assert_eq!(copied.text.as_deref(), Some("从电脑复制 \u{1f680}"));
+            assert!(!stream_status().clipboard_waiting);
 
             // Keep the QUIC session alive while the host sends no new pictures.
             tokio::time::timeout(Duration::from_secs(25), async {

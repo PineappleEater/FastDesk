@@ -151,6 +151,11 @@ enum StreamPreset: String, CaseIterable, Identifiable {
         self == .trueColorOffice
     }
 
+    /// Windows scaling. On a phone, a sharper picture must not make the buttons smaller.
+    @MainActor var scaling: UInt32 {
+        resolution.width > 1920 && UIDevice.current.userInterfaceIdiom == .phone ? 200 : 150
+    }
+
     var bitrateKbps: UInt32 {
         switch self {
         case .balanced: return 20000
@@ -400,7 +405,7 @@ struct StreamSessionOptions: Equatable {
 
     var bitrateKbps: UInt32 { preset.bitrateKbps }
 
-    static func homeDefaults() -> Self {
+    @MainActor static func homeDefaults() -> Self {
         let saved = UserDefaults.standard.string(forKey: "remote.quality") ?? ""
         let preset = StreamPreset(rawValue: saved) ?? .balanced
         var options = Self()
@@ -409,6 +414,7 @@ struct StreamSessionOptions: Equatable {
         options.chroma444 = preset.defaultChroma444
         options.resolutionWidth = preset.resolution.width
         options.resolutionHeight = preset.resolution.height
+        options.dpiPercent = preset.scaling
         return options
     }
 }

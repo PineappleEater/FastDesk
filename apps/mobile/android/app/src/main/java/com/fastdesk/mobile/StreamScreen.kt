@@ -350,7 +350,8 @@ fun StreamScreen(
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
             ?: StreamPreset.BALANCED
         mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.values()
-            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH).withPreset(preset))
+            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH)
+            .withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
     }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
@@ -889,12 +890,26 @@ fun StreamScreen(
                     }
                     if (st != null) {
                         trace.observe(st)
+                        if (st.clipboardWaiting) {
+                            // Text copied on the computer is ready to paste on this device.
+                            val copied = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    NativeCore.json.decodeFromString(
+                                        ClipboardGetResp.serializer(), NativeCore.streamTakeClipboard(sessionGen)
+                                    ).payload?.text
+                                }.getOrNull()
+                            }
+                            if (copied != null && runCatching {
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("FastDesk", copied))
+                            }.isSuccess) toastMsg = words("已复制到这台设备", "Copied to this device")
+                        }
                         // Keep the complete sample for readiness and reconnect decisions.
                         // Publish counts only as a first-frame flag and stats only to visible UI.
                         val hud = options.showTopHud && !showControlCenter
                         val route = hud || showQuickMenu || showTerminal || st.frames_received == 0L
                         streamStatus = st.copy(
-                            connection_events = emptyList(),
+                            connection_events = emptyList(), clipboardWaiting = false,
                             frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
                             live_fps = if (hud) st.live_fps else 0f,
                             bitrate_mbps = if (hud) st.bitrate_mbps else 0f,
@@ -2522,6 +2537,11 @@ fun StreamScreen(
                             ) {
                                 AccessoryKeyButton("Esc") { sendKeyTap(0x1B) }
                                 AccessoryKeyButton("Tab") { sendKeyTap(0x09) }
+                                // Ctrl+C would stop the running program in a terminal without a selection.
+                                AccessoryKeyButton(words("复制", "Copy")) {
+                                    if (peer.isMacOs()) sendKeyTap(0x43, MOD_META)
+                                    else sendKeyTap(0x2D, MOD_CTRL or MOD_EXTENDED)
+                                }
                                 StickyModifierKeyButton(
                                     label = "Ctrl",
                                     state = stickyCtrl,

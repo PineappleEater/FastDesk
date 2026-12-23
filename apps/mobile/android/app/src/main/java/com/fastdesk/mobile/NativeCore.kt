@@ -61,6 +61,8 @@ object NativeCore {
         sinceSha: String
     ): String
 
+    external fun streamTakeClipboard(sessionGen: Long): String
+
     external fun streamPushClipboardText(
         sessionGen: Long,
         baseUrl: String,

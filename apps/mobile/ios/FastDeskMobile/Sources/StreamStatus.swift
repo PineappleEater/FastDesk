@@ -33,6 +33,7 @@ struct StreamStatusModel: Codable, Equatable {
     var core_fallback_recommended: Bool?
     var host_refused: Bool?
     var taken_over_by: String?
+    var clipboard_waiting: Bool?
     var error: String?
 
     /// The stream loop still sees every sample. Publish only changes that
@@ -40,6 +41,7 @@ struct StreamStatusModel: Codable, Equatable {
     func presentation(hud: Bool, route: Bool) -> Self {
         var visible = self
         visible.connection_events = nil
+        visible.clipboard_waiting = nil
         visible.frames_received = (frames_received ?? 0) > 0 ? 1 : 0
         visible.idr_frames = nil
         if connected == true && stage != "error" && stage != "stopped" {

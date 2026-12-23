@@ -199,6 +199,9 @@ pub struct StreamStatusSnapshot {
     /// Another device controls the host now. This is its name, which may be empty.
     #[serde(default)]
     pub taken_over_by: Option<String>,
+    /// Something was copied on the computer and can be taken for this device.
+    #[serde(default)]
+    pub clipboard_waiting: bool,
     /// Core video ingress only. Decoder presentation is outside this layer.
     #[serde(default)]
     pub video_health: String,
@@ -1110,6 +1113,7 @@ pub fn stream_status() -> StreamStatusSnapshot {
         core_fallback_recommended: st.core_fallback_recommended,
         host_refused: st.host_refused,
         taken_over_by: st.taken_over_by.clone(),
+        clipboard_waiting: crate::host_clipboard::has(eng.session_gen.load(Ordering::SeqCst)),
         video_health: st
             .active_video(running, connected, backend)
             .map_or("inactive", |v| v.state(Instant::now()))
@@ -1803,6 +1807,7 @@ pub fn stop_stream() {
     eng.connected.store(false, Ordering::SeqCst);
     eng.reset_queue(my_gen, true);
     eng.set_stage("stopped", "已断开", None);
+    crate::host_clipboard::clear();
     unsafe { fd_mob_ml_interrupt() };
 
     shared_runtime().spawn_blocking(move || {
