@@ -93,7 +93,7 @@
 /* Downloads */
 .downloads { background: var(--bg-subtle); padding-block: clamp(80px, 10vw, 136px); }
 .downloads ul { list-style: none; margin-top: 44px; }
-.downloads li { display: grid; grid-template-columns: 4fr 6fr auto; gap: 12px 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--border-strong); }
+.downloads li { display: grid; grid-template-columns: 4fr 6fr 164px; gap: 12px 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--border-strong); }
 .downloads li:last-child { border-bottom: 1px solid var(--border-strong); }
 .downloads h3 { font-size: 22px; }
 .downloads h3 span { margin-left: 12px; font: 400 14px/1 var(--font-sans); color: var(--text-2); }
