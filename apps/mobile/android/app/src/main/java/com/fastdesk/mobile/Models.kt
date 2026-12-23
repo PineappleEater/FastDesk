@@ -506,13 +506,15 @@ data class StreamSessionOptions(
 ) {
     fun videoCodec(): String = if (chroma444 || preset == StreamPreset.LOW_LATENCY_GAMING) "hevc" else "h264"
 
-    fun withPreset(value: StreamPreset): StreamSessionOptions {
+    fun withPreset(value: StreamPreset, phone: Boolean = false): StreamSessionOptions {
         val (w, h) = when (value) {
             StreamPreset.TRUE_COLOR_OFFICE -> 2560 to 1600
             StreamPreset.SMOOTH_LOW_BANDWIDTH -> 1280 to 720
             else -> 1920 to 1080
         }
-        return copy(preset = value, width = w, height = h, fps = value.fps, chroma444 = value.chroma444)
+        // On a phone, a sharper picture must not make the buttons smaller.
+        return copy(preset = value, width = w, height = h, fps = value.fps, chroma444 = value.chroma444,
+            dpiPercent = if (w > 1920 && phone) 200 else 150)
     }
 
     fun bitrateKbps(): Int = when (preset) {

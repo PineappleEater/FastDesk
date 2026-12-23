@@ -350,7 +350,8 @@ fun StreamScreen(
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
             ?: StreamPreset.BALANCED
         mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.values()
-            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH).withPreset(preset))
+            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH)
+            .withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
     }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }

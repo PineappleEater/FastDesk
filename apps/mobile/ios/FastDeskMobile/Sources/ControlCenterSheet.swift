@@ -365,6 +365,7 @@ struct ControlCenterSheet: View {
                 options.fps = next.defaultFps
                 options.resolutionWidth = next.resolution.width
                 options.resolutionHeight = next.resolution.height
+                options.dpiPercent = next.scaling
                 let chromaChanged = (options.chroma444 != next.defaultChroma444)
                 options.chroma444 = next.defaultChroma444
                 if isCoreEngine {

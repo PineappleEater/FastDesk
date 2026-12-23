@@ -70,6 +70,7 @@ internal fun ControlCenterSheet(
     val isWindowsHost = isWindowsDesktop(hostOs)
     val currentOptions by rememberUpdatedState(options)
     val short = LocalConfiguration.current.screenHeightDp < 480
+    val phone = LocalConfiguration.current.smallestScreenWidthDp < 600
     val largeText = LocalDensity.current.fontScale >= 1.5f
 
     suspend fun refreshCoreDisplays() {
@@ -161,7 +162,7 @@ internal fun ControlCenterSheet(
                                     Row(Modifier.fillMaxWidth()) {
                                         row.forEach { preset ->
                                             val selected = options.preset == preset
-                                            val next = options.withPreset(preset)
+                                            val next = options.withPreset(preset, phone)
                                             Row(Modifier.weight(1f).heightIn(min = 48.dp)
                                                 .selectable(selected, role = Role.RadioButton) { onOptionsChange(next) }
                                                 .padding(horizontal = 8.dp, vertical = if (short) 6.dp else 12.dp),
