@@ -394,6 +394,25 @@ private struct ShareFileActivityView: UIViewControllerRepresentable {
 }
 
 @MainActor
+extension ClipboardPayloadItem {
+    var png: Data? { png_base64.flatMap { Data(base64Encoded: $0) } }
+
+    /// With `localOnly`, the content does not travel on to the user's other Apple devices,
+    /// where it could replace what they just copied.
+    func putOnPasteboard(localOnly: Bool = false) -> Bool {
+        let item: [String: Any]
+        if kind == "text", let text {
+            item = [UTType.utf8PlainText.identifier: text]
+        } else if kind == "image", let png {
+            item = [UTType.png.identifier: png]
+        } else {
+            return false
+        }
+        UIPasteboard.general.setItems([item], options: [.localOnly: localOnly])
+        return true
+    }
+}
+
 struct ClipboardSyncSheet: View {
     let hostName: String
     let baseURL: String
@@ -545,20 +564,17 @@ struct ClipboardSyncSheet: View {
                 statusText = mobileActionLabel("远端剪贴板无更新", "Nothing new on the remote clipboard")
                 return
             }
-            if payload.kind == "text", let txt = payload.text {
-                UIPasteboard.general.string = txt
+            guard payload.putOnPasteboard() else {
+                statusText = mobileActionLabel("远端剪贴板内容无法解析或暂不支持", "This clipboard content is not supported")
+                return
+            }
+            if let txt = payload.text {
                 record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "text", preview: txt)
                 statusText = mobileActionLabel("已拉取文本到本机剪贴板", "Text copied to this device")
-            } else if payload.kind == "image",
-                      let b64 = payload.png_base64,
-                      let data = Data(base64Encoded: b64),
-                      let img = UIImage(data: data)
-            {
-                UIPasteboard.general.image = img
+            } else {
+                let data = payload.png ?? Data()
                 record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "image", preview: mobileActionLabel("[截图 · \(data.count / 1024) KB]", "[Image · \(data.count / 1024) KB]"))
                 statusText = mobileActionLabel("已拉取图片到本机剪贴板", "Image copied to this device")
-            } else {
-                statusText = mobileActionLabel("远端剪贴板内容无法解析或暂不支持", "This clipboard content is not supported")
             }
         } catch {
             statusText = error.localizedDescription

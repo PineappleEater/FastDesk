@@ -399,6 +399,16 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamPushClipboardTe
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_streamTakeClipboard(
+    mut env: JNIEnv,
+    _cls: JClass,
+    session_gen: jlong,
+) -> jstring {
+    let copied = crate::host_clipboard::take(session_gen as u64);
+    json_ok(&mut env, json!({ "ok": true, "changed": copied.is_some(), "payload": copied }))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_sidecarPushClipboardText(
     mut env: JNIEnv,
     _cls: JClass,

@@ -476,6 +476,12 @@ pub extern "C" fn fastdesk_mobile_stream_push_clipboard_text(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_stream_take_clipboard(session_gen: u64) -> *mut c_char {
+    let copied = crate::host_clipboard::take(session_gen);
+    json_ok(json!({ "ok": true, "changed": copied.is_some(), "payload": copied }))
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_sidecar_push_clipboard_text(
     base_url: *const c_char,
     trust_token: *const c_char,

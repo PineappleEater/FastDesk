@@ -1728,6 +1728,11 @@ impl CoreClientSession {
                                 fire_idr_throttled(&ctrl_c, &idr_c, reason, Duration::from_millis(65));
                             }
                         }
+                    } else if magic[0] == MAGIC_CLIPBOARD_STREAM {
+                        match crate::host_clipboard::read(&mut recv).await {
+                            Ok(copied) => crate::host_clipboard::put(generation, copied),
+                            Err(e) => eprintln!("[FastDesk Core] host clipboard: {e}"),
+                        }
                     } else if magic[0] == MAGIC_UNI_VIDEO {
                         if let Ok(rest) = recv.read_to_end(16 * 1024 * 1024).await {
                             let mut full = Vec::with_capacity(1 + rest.len());

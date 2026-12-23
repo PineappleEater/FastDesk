@@ -390,6 +390,7 @@ private enum HardwareKeyMapper {
 
 private final class RemoteAccessoryToolbarView: UIInputView {
     var onTapSpecialKey: ((_ vk: Int16, _ extended: Bool) -> Void)?
+    var onCopy: (() -> Void)?
     var onStickyStatesChanged: ((StickyModifierStates) -> Void)?
     var onDismissKeyboard: (() -> Void)?
 
@@ -509,6 +510,12 @@ private final class RemoteAccessoryToolbarView: UIInputView {
         // Primary PC keys: Esc, Tab
         stackView.addArrangedSubview(makeActionButton(title: "Esc", vk: 0x1B, extended: false))
         stackView.addArrangedSubview(makeActionButton(title: "Tab", vk: 0x09, extended: false))
+        let copy = makePillButton(title: mobileActionLabel("复制", "Copy"))
+        copy.addAction(UIAction { [weak self] _ in
+            self?.lightHaptic.impactOccurred()
+            self?.onCopy?()
+        }, for: .touchUpInside)
+        stackView.addArrangedSubview(copy)
 
         // Sticky modifiers: Ctrl, Alt, Win/⌘, Shift
         stackView.addArrangedSubview(makeStickyButton(kind: .ctrl, title: "Ctrl"))
@@ -1182,6 +1189,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
 
     var onCommittedText: (String) -> Void
     var onSoftKey: (_ vk: Int16, _ extended: Bool) -> Void
+    var onCopy: () -> Void
     var onHardwareEvents: ([DecodedInputEvent]) -> Void
 
     final class Coordinator {
@@ -1246,6 +1254,7 @@ private struct RemoteNativeKeyboardBridge: UIViewRepresentable {
         host.accessoryBar.onTapSpecialKey = { vk, extended in
             onSoftKey(vk, extended)
         }
+        host.accessoryBar.onCopy = onCopy
         host.accessoryBar.onStickyStatesChanged = { next in
             stickyModifiers = next
         }
@@ -1581,6 +1590,7 @@ struct StreamView: View {
                 onSoftKey: { vk, extended in
                     sendSoftKey(vk: vk, extended: extended)
                 },
+                onCopy: copySelection,
                 onHardwareEvents: { events in
                     inputSession.send(events)
                 }
@@ -2506,6 +2516,23 @@ struct StreamView: View {
         }
     }
 
+    /// Ctrl+C would stop the running program in a terminal without a selection.
+    /// Ctrl+Insert only ever copies.
+    private func copySelection() {
+        guard inputSession.acceptsInput else { return }
+        inputSession.sendTextOrdered(peer.isMacOS
+            ? HardwareKeyMapper.wrapKeyPress(vk: 0x43, extended: false, modifiers: HardwareKeyMapper.modMeta)
+            : HardwareKeyMapper.wrapKeyPress(vk: 0x2D, extended: true, modifiers: HardwareKeyMapper.modCtrl))
+    }
+
+    /// Text or an image copied on the computer is ready to paste on this device.
+    private func receiveCopied() async {
+        guard scenePhase == .active,
+              let copied = await RustCoreBridge.takeCopied(generation: streamGeneration),
+              copied.putOnPasteboard(localOnly: true) else { return }
+        flash(mobileActionLabel("已复制到这台设备", "Copied to this device"))
+    }
+
     private func sendUnicodeText(_ text: String) {
         inputSession.sendUnicodeText(
             text,
@@ -2646,6 +2673,7 @@ struct StreamView: View {
             guard canContinue() else { return }
             if let status {
                 trace.observe(status)
+                if status.clipboard_waiting == true { await receiveCopied() }
                 let hud = options.showTopHUD && !showControlCenter
                 let route = hud || (isFloatingMenuOpen && !showControlCenter) || (status.frames_received ?? 0) == 0
                 let next = status.presentation(hud: hud, route: route)

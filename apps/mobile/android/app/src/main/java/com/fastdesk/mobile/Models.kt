@@ -615,6 +615,8 @@ data class StreamStatusResp(
     val hostRefused: Boolean = false,
     @SerialName("taken_over_by")
     val takenOverBy: String? = null,
+    @SerialName("clipboard_waiting")
+    val clipboardWaiting: Boolean = false,
     val error: String? = null
 ) {
     fun isCoreEngine(): Boolean = engine.equals("core", ignoreCase = true)

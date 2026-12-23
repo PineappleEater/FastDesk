@@ -321,6 +321,14 @@ enum RustCoreBridge {
         }.value
     }
 
+    /// What was copied on the computer since the last call, once.
+    static func takeCopied(generation: UInt64) async -> ClipboardPayloadItem? {
+        await Task.detached(priority: .utility) {
+            try? decodeJSON(consumeString(fastdesk_mobile_stream_take_clipboard(generation)),
+                            as: ClipboardFetchResponse.self).payload
+        }.value
+    }
+
     static func pushClipboardText(baseURL: String, trustToken: String, text: String, coreGeneration: UInt64? = nil) async throws {
         guard !text.isEmpty, !text.utf8.contains(0) else {
             throw RustBridgeError.message(mobileActionLabel("请提供有效的纯文本", "Enter plain text"))
