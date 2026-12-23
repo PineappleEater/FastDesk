@@ -30,19 +30,6 @@ struct WheelProjection {
     }
 }
 
-/// How far the page moves for a finger. Kept on this phone for every computer.
-enum ScrollSpeed {
-    static let key = "remote.scrollSpeed"
-    static let range = 0.5...3.0
-    /// The strip is short, so it covers more of the page than a finger on it would.
-    static let strip: CGFloat = 2
-
-    static var value: CGFloat {
-        let saved = UserDefaults.standard.double(forKey: key)
-        return saved == 0 ? 1 : CGFloat(min(range.upperBound, max(range.lowerBound, saved)))
-    }
-}
-
 /// Whole wheel steps for a drag. Slow movement adds up instead of rounding away.
 struct StripTravel {
     private var sent = 0
@@ -60,7 +47,7 @@ final class ScrollMomentum: NSObject {
     // Same wheel conversion as an iPad trackpad. Never apply inertia to
     // hardware wheel events: UIKit has already done that for indirect input.
     static let hardwareWheelPerPoint: CGFloat = 2.6
-    static var wheelPerPoint: CGFloat { hardwareWheelPerPoint * ScrollSpeed.value }
+    static func wheelPerPoint(_ mode: TouchControlMode) -> CGFloat { hardwareWheelPerPoint * ScrollSpeed.value(mode) }
     private var wheel: CGFloat = 0
     var emit: ((Int16, Int16) -> Void)?
     private var link: CADisplayLink?
@@ -80,13 +67,13 @@ final class ScrollMomentum: NSObject {
     }
 
     /// `slide` receives points instead of wheel steps, to move the picture before the page.
-    func start(_ projection: WheelProjection, slide: ((CGPoint) -> Void)? = nil) {
+    func start(_ projection: WheelProjection, wheel: CGFloat, slide: ((CGPoint) -> Void)? = nil) {
         stop()
         guard !UIAccessibility.isReduceMotionEnabled,
               projection.remaining.x.isFinite, projection.remaining.y.isFinite else { return }
         pending = projection
         self.slide = slide
-        wheel = Self.wheelPerPoint
+        self.wheel = wheel
         lastTime = CACurrentMediaTime()
         let next = CADisplayLink(target: self, selector: #selector(step(_:)))
         next.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)

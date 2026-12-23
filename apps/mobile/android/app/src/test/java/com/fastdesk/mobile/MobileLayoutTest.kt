@@ -24,6 +24,16 @@ class MobileLayoutTest {
         assertEquals(180f, pad.right, 0f)
     }
 
+    @Test fun typingFollowsThePointerOnlyWhenItLeavesTheMiddle() {
+        // The same numbers as LayoutTests.swift.
+        assertNull(TypingViewport.following(.5f, .5f, 400f, 300f, 1600f, 900f, 0f, 0f))
+        assertNull(TypingViewport.following(.57f, .59f, 400f, 300f, 1600f, 900f, 0f, 0f))
+        assertEquals(-400f to 0f, TypingViewport.following(.75f, .5f, 400f, 300f, 1600f, 900f, 0f, 0f))
+        assertEquals(600f to 300f, TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f))
+        assertNull(TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 600f, 300f))
+        assertNull(TypingViewport.following(0f, .5f, 400f, 300f, 400f, 900f, 0f, 0f))
+    }
+
     @Test fun oneDesktopKeepsOneReadableColumn() {
         for ((w, h) in listOf(320 to 540, 834 to 1090, 1194 to 760, 744 to 298)) {
             val layout = MobileLayout(w, h, true, false)

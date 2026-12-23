@@ -31,6 +31,11 @@ internal object NetworkChangeNotifications {
     var online by mutableStateOf(true)
         internal set
 
+    /** The network in use, without its name. */
+    @Volatile
+    var kind = ""
+        internal set
+
     /** Counts reasons for the reconnect loop to try again now. */
     val nudges = AtomicInteger()
 
@@ -67,6 +72,13 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
         )
         if (link != updated) {
             link = updated
+            val name = linkProperties.interfaceName.orEmpty()
+            NetworkChangeNotifications.kind = when {
+                name.startsWith("wlan") -> "wifi"
+                name.startsWith("eth") -> "wired"
+                name.startsWith("tun") -> "vpn"
+                else -> "cellular"
+            }
             NetworkChangeNotifications.signal()
         }
     }

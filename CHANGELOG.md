@@ -4,6 +4,17 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Phones and tablets now fit the computer's picture to their own shape by default, on one virtual display. Choosing one of the computer's own displays switches to it instead of adding it, and Fit phone switches back. Both together remain a choice under Display to use.
+- Each touch layout remembers its own scroll speed, from 0.25× to 3×. The full trackpad starts at 0.5×, and the page settles sooner after you let go.
+- The key that hides the keyboard on phones and tablets is blue, twice as tall and always at the right end. A swipe down on the keys hides the keyboard too. Del moved to the Fn page in portrait.
+- While you type, the enlarged picture follows the text cursor, or the mouse pointer where the computer cannot tell where the text cursor is. Both sides need this version for the exact position.
+- When a computer is still locked after you connect, phones and tablets ask for its password right away and offer to save it. They also unlock it after a reconnect, unless someone locked it while you were connected. A wrong password is tried only once.
+- All displays opens and closes with a transition: the picture shrinks into its place among the displays, and the one you choose grows to full size.
+- With the full trackpad, an enlarged picture stops at the edge of the screen instead of leaving an empty strip beside it.
+- When a connection goes silent for about two seconds, phones and tablets open a second one beside it and move over if that gets through first. The computer notes in its log how the previous connection was lost.
+
 ## [0.3.21] - 2026-12-24
 
 ### Changed

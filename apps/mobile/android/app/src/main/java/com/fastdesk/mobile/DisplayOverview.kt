@@ -5,6 +5,9 @@ import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
 import android.widget.ImageView
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,18 +25,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -43,11 +51,38 @@ import kotlin.math.roundToInt
 internal val CoreDisplaysSnapshotResp.visibleDisplays: List<RemoteDisplayInfo>
     get() = displays.filter { it.enabled && it.id.isNotEmpty() && it.width > 0 && it.height > 0 }
 
+/** Moves between one display and the board of all displays. The picture on screen shrinks into its
+ * place on the board, and the chosen one grows back out of it. */
+internal class OverviewStage(val snapshot: CoreDisplaysSnapshotResp) {
+    /** 0 is one picture in full size, 1 the board. */
+    val progress = Animatable(0f)
+    val fade = Animatable(1f)
+    /** The display that grows. */
+    var shown by mutableStateOf(snapshot.active_display_id)
+        private set
+    var leaving by mutableStateOf(false)
+        private set
+
+    suspend fun open() { progress.animateTo(1f, spring(dampingRatio = 0.92f, stiffness = 260f, visibilityThreshold = 0.001f)) }
+
+    suspend fun close(display: String = snapshot.active_display_id) {
+        if (leaving) return
+        leaving = true
+        shown = display
+        progress.animateTo(0f, spring(dampingRatio = 1f, stiffness = 320f, visibilityThreshold = 0.001f))
+    }
+
+    /** After the computer sends the chosen display as the main picture. */
+    suspend fun finish() { fade.animateTo(0f, tween(160)) }
+}
+
+/** [picture] is where a display lies in the stream below, in pixels of the same window. */
 @Composable
 internal fun DisplayOverview(
-    snapshot: CoreDisplaysSnapshotResp, generation: Long, primary: TextureView?,
+    stage: OverviewStage, generation: Long, primary: TextureView?, picture: (RemoteDisplayInfo) -> Rect,
     dismiss: () -> Unit, select: (RemoteDisplayInfo) -> Unit
 ) {
+    val snapshot = stage.snapshot
     val screens = remember(snapshot) { snapshot.visibleDisplays }
     val left = screens.minOf { it.left.toFloat() }
     val top = screens.minOf { it.top.toFloat() }
@@ -55,10 +90,17 @@ internal fun DisplayOverview(
     val height = screens.maxOf { it.top.toFloat() + it.height } - top
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+    var windowAt by remember { mutableStateOf(Offset.Zero) }
+    var boardAt by remember { mutableStateOf<Offset?>(null) }
+    val open = stage.progress
+    val surface = MaterialTheme.colorScheme.surface
+    LaunchedEffect(stage) { stage.open() }
+    Column(Modifier.fillMaxSize().onGloballyPositioned { windowAt = it.positionInRoot() }
+        .graphicsLayer { alpha = stage.fade.value }
+        .drawBehind { drawRect(surface, alpha = open.value.coerceIn(0f, 1f)) }
         .displayCutoutPadding().navigationBarsPadding()
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp),
+        Row(Modifier.fillMaxWidth().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.padding(start = 18.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.mobile_all_displays), Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium)
@@ -69,7 +111,9 @@ internal fun DisplayOverview(
                 Icon(Icons.Outlined.Close, stringResource(R.string.mobile_close_overview))
             }
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp).clipToBounds()) {
+        val moving by remember(stage) { derivedStateOf { stage.leaving || open.value < 1f } }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp)
+            .onGloballyPositioned { boardAt = it.positionInRoot() }.then(if (moving) Modifier else Modifier.clipToBounds())) {
             val density = LocalDensity.current
             val w = constraints.maxWidth.toFloat()
             val h = constraints.maxHeight.toFloat()
@@ -99,10 +143,26 @@ internal fun DisplayOverview(
                 }
             }.graphicsLayer {
                 transformOrigin = TransformOrigin.Center
-                scaleX = zoom
-                scaleY = zoom
-                translationX = pan.x
-                translationY = pan.y
+                val p = open.value
+                val one = screens.firstOrNull { it.id == stage.shown }
+                val at = boardAt
+                var scale = zoom
+                var move = pan
+                if (p != 1f && one != null && at != null) {
+                    // Where the board has to be for this tile to lie exactly over the picture.
+                    val goal = picture(one).translate(windowAt - at)
+                    val full = goal.width / (one.width * fit)
+                    val tile = Offset((one.left - left + one.width / 2f - width / 2) * fit,
+                        (one.top - top + one.height / 2f - height / 2) * fit)
+                    val start = goal.center - center - tile * full
+                    scale = full + (zoom - full) * p
+                    move = start + (pan - start) * p
+                }
+                alpha = if (at == null) 0f else 1f
+                scaleX = scale
+                scaleY = scale
+                translationX = move.x
+                translationY = move.y
             }) {
                 for (screen in screens) key(screen.id) {
                     val active = screen.id == snapshot.active_display_id
@@ -110,16 +170,20 @@ internal fun DisplayOverview(
                     val y = (h - height * fit) / 2 + (screen.top - top) * fit
                     val tileWidth = with(density) { (screen.width * fit).toDp() }
                     val tileHeight = with(density) { (screen.height * fit).toDp() }
-                    Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                    val shown = stage.shown == screen.id
+                    Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
+                        .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
                         .size(tileWidth, tileHeight).clipToBounds()
                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(if (active) 2.dp else 1.dp,
-                            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
-                        .clickable { select(screen) }) {
-                        if (active) PrimaryMonitor(primary)
+                        .clickable(enabled = !stage.leaving) { select(screen) }) {
+                        if (active) PrimaryMonitor(primary, moving && shown)
                         else SecondaryMonitor(generation, screen.id)
+                        // The outline and the name only belong to the board.
+                        Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
+                            .border(if (active) 2.dp else 1.dp,
+                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
                         Text(screen.name.ifBlank { screen.id },
-                            Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha = .65f))
+                            Modifier.align(Alignment.BottomStart).graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = .65f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                             color = Color.White, style = MaterialTheme.typography.labelSmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -131,17 +195,23 @@ internal fun DisplayOverview(
 }
 
 @Composable
-private fun PrimaryMonitor(source: TextureView?) {
+private fun PrimaryMonitor(source: TextureView?, large: Boolean) {
     // Keep the original decoder and its session alive. Read only a tile-sized
     // texture, and only while the overview is on screen.
     var target by remember { mutableStateOf<ImageView?>(null) }
     AndroidView(factory = { ImageView(it).apply {
         scaleType = ImageView.ScaleType.FIT_XY
+        // One sharp picture for the way from and to full size.
+        runCatching { source?.takeIf { source.isAvailable }?.bitmap }.getOrNull()?.let { setImageBitmap(it) }
         target = this
     } }, modifier = Modifier.fillMaxSize())
-    LaunchedEffect(source, target) {
+    LaunchedEffect(source, target, large) {
         val view = target ?: return@LaunchedEffect
         val texture = source ?: return@LaunchedEffect
+        if (large) {
+            runCatching { texture.takeIf { it.isAvailable }?.bitmap }.getOrNull()?.let { view.setImageBitmap(it) }
+            return@LaunchedEffect
+        }
         var buffer: Bitmap? = null
         while (isActive) {
             if (texture.isAvailable && view.width > 0 && view.height > 0) {

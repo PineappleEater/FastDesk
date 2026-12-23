@@ -160,7 +160,7 @@ class MoonlightInputDispatcher {
         enqueueForGeneration(generation, block)
     }
 
-    // The host protocol does not send a caret. Follow the same events we
+    // A host with an older version does not say where the pointer is. Follow the same events we
     // send to it, using normalized desktop coordinates across orientation changes.
     var leftHeld = false
         private set
@@ -324,7 +324,7 @@ fun StreamScreen(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
 
-    var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", false)) }
+    var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
@@ -355,7 +355,7 @@ fun StreamScreen(
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
     var reconnecting by remember { mutableStateOf(false) }
     var reconnectCancelled by remember { mutableStateOf(false) }
-    var overview by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
+    var overview by remember { mutableStateOf<OverviewStage?>(null) }
     var primaryTexture by remember { mutableStateOf<TextureView?>(null) }
     var switchingDisplay by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
@@ -364,6 +364,11 @@ fun StreamScreen(
     var showUnlock by remember { mutableStateOf(false) }
     var unlocking by remember { mutableStateOf(false) }
     var unlockError by remember { mutableStateOf<String?>(null) }
+    // Asked once per visit. After that the button on the lock screen does it.
+    var askedPassword by remember { mutableStateOf(false) }
+    var sawDesktop by remember { mutableStateOf(false) }
+    // Someone locked the computer during this session, so a reconnect must not unlock it.
+    var lockedMeanwhile by remember { mutableStateOf(false) }
     val showInputModal = overview != null || showTerminal || showFiles || showClipboard ||
         showUnlock || showGestureHelp || pendingPower != null
     val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -371,6 +376,7 @@ fun StreamScreen(
     var copyAt by remember { mutableStateOf<Offset?>(null) }
     val selection = remember { SelectionGuess() }
     val lastFinger = remember { floatArrayOf(0f, 0f) }
+    val fingers = remember { intArrayOf(0) }
     val clipboard = remember { context.getSystemService(android.content.ClipboardManager::class.java) }
     /** The clipboard as this device last exchanged it with the computer. */
     var sharedClip by remember { mutableLongStateOf(-1L) }
@@ -408,7 +414,7 @@ fun StreamScreen(
             if (inputDispatcher.enabled) inputDispatcher.sendEvents(listOf(
                 MoonlightInputEventDto(kind = "high_res_scroll", delta_v = v, delta_h = h)
             ))
-        }.also { it.speed = prefs.getFloat(ScrollMomentum.PREFERENCE, 1f) }
+        }.also { it.speed = ScrollSpeed.get(prefs, options.touchMode) }
     }
     DisposableEffect(momentum) { onDispose { momentum.stop() } }
     val touchHandle = remember {
@@ -717,10 +723,8 @@ fun StreamScreen(
             virtual_display = useVirtualDisplay,
             wire_format = 1
         )
-        val savedUnlockPw = if (tunnel.link_mode == "guest") null else SecurePasswordStore.getPassword(
-            context,
-            peer.endpoint_id.ifBlank { peer.device_id }
-        )
+        fun savedPassword() = if (tunnel.link_mode == "guest" || !peer.isWindows()) null
+            else SecurePasswordStore.getPassword(context, peer.endpoint_id.ifBlank { peer.device_id })?.ifEmpty { null }
         val effectiveRelay = peer.relay_url.trim().ifEmpty {
             config.relayUrl.trim().ifEmpty { null }
         }
@@ -747,19 +751,20 @@ fun StreamScreen(
             target_display_id = if (size != null) null else options.activeDisplayId.ifBlank { null },
             vfr_enabled = true,
             fec_group_size = 4,
-            unlock_password = savedUnlockPw?.ifEmpty { null },
+            unlock_password = if (lockedMeanwhile) null else savedPassword(),
             wire_format = 1,
             fallback_moonlight = if (tunnel.link_mode == "guest") null else moonlightFallback
         )
-        // Each attempt owns its decoder reader. Never replay an unlock password
-        // or silently switch protocols after an established Core session drops.
+        // Each attempt owns its decoder reader. Never silently switch protocols after an
+        // established Core session drops.
         var established = false
         val reconnect = ReconnectPlan()
         usingCompatibleVideo = plan.startInCompatibility
         var compatibility = false
         while (isActive) {
             val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
-                unlock_password = null, fallback_moonlight = null, automatic = true
+                unlock_password = if (lockedMeanwhile) null else savedPassword(), fallback_moonlight = null, automatic = true,
+                network = NetworkChangeNotifications.kind
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -915,6 +920,8 @@ fun StreamScreen(
         releaseTouches()
         prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
         NativeCore.touchResetZoomJson(touchHandle)
+        momentum.speed = ScrollSpeed.get(prefs, options.touchMode)
+        NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -944,8 +951,13 @@ fun StreamScreen(
         // Mirror TouchInputTranslator::clamp_viewport after rotation or an IME resize.
         val (w, h) = surfaceSize
         val fit = minOf(w / effectiveStreamW, h / effectiveStreamH)
-        val limitX = if (zoom > 1f) effectiveStreamW * fit * zoom / 2f else 0f
-        val limitY = if (zoom > 1f) effectiveStreamH * fit * zoom / 2f else 0f
+        fun limit(picture: Float, view: Float) = when {
+            zoom <= 1f -> 0f
+            options.touchMode == TouchControlMode.FULL_TRACKPAD -> (picture * zoom - view).coerceAtLeast(0f) / 2f
+            else -> picture * zoom / 2f
+        }
+        val limitX = limit(effectiveStreamW * fit, w)
+        val limitY = limit(effectiveStreamH * fit, h)
         panX = panX.coerceIn(-limitX, limitX)
         panY = panY.coerceIn(-limitY, limitY)
     }
@@ -1252,19 +1264,22 @@ fun StreamScreen(
         if (unlocking) return
         unlocking = true
         unlockError = null
+        askedPassword = true
         scope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
                     fun answer(request: () -> String) = runCatching {
                         NativeCore.json.decodeFromString(UnlockDesktopResp.serializer(), request())
                     }.getOrNull()
-                    (if (isCoreEngine) answer { NativeCore.coreUnlockDesktop(password) }?.takeIf { it.ok } else null)
-                        ?: answer { NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password) }
+                    // A second try with the same wrong password could lock the account, so there is
+                    // only one. The helper service is for sessions without the core connection.
+                    if (isCoreEngine) answer { NativeCore.coreUnlockDesktop(password) }
+                    else answer { NativeCore.sidecarUnlockDesktop(tunnel.sidecarBaseUrl(), config.trustToken, password) }
                 }
                 if (res?.ok == true) {
                     if (save) SecurePasswordStore.savePassword(context, peerKey, password)
                     showUnlock = false
-                    toastMsg = res.message?.ifBlank { null } ?: words("正在解锁", "Unlocking")
+                    toastMsg = res.message?.ifBlank { null } ?: words("已解锁", "Unlocked")
                 } else {
                     unlockError = res?.error ?: res?.message ?: context.getString(R.string.unlock_failed)
                     showUnlock = true
@@ -1280,6 +1295,27 @@ fun StreamScreen(
         val saved = if (askAgain || tunnel.link_mode == "guest") null else SecurePasswordStore.getPassword(context, peerKey)
         unlockError = null
         if (saved.isNullOrEmpty()) showUnlock = true else sendUnlock(saved, save = false)
+    }
+
+    LaunchedEffect(streamStatus?.desktopState) {
+        val state = streamStatus?.desktopState
+        if (state.isNullOrEmpty()) return@LaunchedEffect
+        if (state == "lock_screen") lockedMeanwhile = sawDesktop
+        else {
+            sawDesktop = true
+            lockedMeanwhile = false
+        }
+    }
+    // The computer is still locked after connecting: ask for the password instead of leaving the
+    // user to find out how. A saved one was already sent and needs a moment to work.
+    LaunchedEffect(pictureReady && streamStatus?.desktopState == "lock_screen") {
+        if (!pictureReady || streamStatus?.desktopState != "lock_screen" || !peer.isWindows() || tunnel.link_mode == "guest") return@LaunchedEffect
+        val saved = !SecurePasswordStore.getPassword(context, peerKey).isNullOrEmpty()
+        delay(if (saved) 10_000L else 800L)
+        if (askedPassword || lockedMeanwhile || showInputModal || panel != null || systemKeyboardActive) return@LaunchedEffect
+        askedPassword = true
+        unlockError = if (saved) words("用保存的密码没能解锁，请重新输入。", "The saved password did not unlock the computer. Enter it again.") else null
+        showUnlock = true
     }
 
     /** Keeps the recovery stream alive when a change does not concern the picture. */
@@ -1349,10 +1385,34 @@ fun StreamScreen(
         }
     }
 
-    fun selectDisplay(display: RemoteDisplayInfo) {
-        overview = null
+    fun closeOverview() {
+        val stage = overview ?: return
         scope.launch {
-            if (!switchDisplay(display)) toastMsg = context.getString(R.string.mobile_switch_failed)
+            stage.close()
+            if (overview === stage) overview = null
+        }
+    }
+
+    fun selectDisplay(display: RemoteDisplayInfo) {
+        val stage = overview
+        if (stage != null && (stage.leaving || display.id == stage.snapshot.active_display_id)) return closeOverview()
+        scope.launch {
+            suspend fun keyframes() = withContext(Dispatchers.IO) {
+                runCatching { NativeCore.json.decodeFromString(StreamStatusResp.serializer(), NativeCore.streamStatusJson()).idr_frames }.getOrDefault(0L)
+            }
+            // The chosen picture grows to full size and stays there until the computer sends that
+            // display as the main picture.
+            val before = if (stage != null) keyframes() else 0L
+            val grown = stage?.let { launch { it.close(display.id) } }
+            val switched = switchDisplay(display)
+            grown?.join()
+            if (stage != null) {
+                var waits = 0
+                while (switched && waits++ < 15 && keyframes() == before) delay(100)
+                stage.finish()
+                if (overview === stage) overview = null
+            }
+            if (!switched) toastMsg = context.getString(R.string.mobile_switch_failed)
         }
     }
 
@@ -1381,11 +1441,17 @@ fun StreamScreen(
         effectiveStreamW, effectiveStreamH, zoom, separate && !keysBeside, landscape, typing)
 
     var savedView by remember(streamGeneration) { mutableStateOf<TypingViewport?>(null) }
+    // Where to look while typing: the caret, or the pointer where there is none.
+    val typingAnchor = remember { floatArrayOf(0.5f, 0.5f) }
     LaunchedEffect(typing, inputWidth, inputHeight, effectiveStreamW, effectiveStreamH, streamGeneration) {
         val saved = savedView
         if ((!typing && saved == null) || inputHeight <= 1 || inputWidth <= 1) return@LaunchedEffect
         val before = saved ?: TypingViewport(zoom, panX, panY)
         val target = if (typing) {
+            if (saved == null) {
+                typingAnchor[0] = inputDispatcher.pointerX
+                typingAnchor[1] = inputDispatcher.pointerY
+            }
             savedView = before
             // The picture had this much room before the keyboard came up.
             val area = dockFor(dockFolded).canvas
@@ -1394,7 +1460,7 @@ fun StreamScreen(
             val originalFit = minOf((area.width - oldPad.right) / effectiveStreamW,
                 (area.height - oldPad.bottom) / effectiveStreamH)
             before.focused(pad.maxVideoWidth, pad.maxVideoHeight, effectiveStreamW, effectiveStreamH,
-                originalFit, inputDispatcher.pointerX, inputDispatcher.pointerY)
+                originalFit, typingAnchor[0], typingAnchor[1])
                 .let { it.copy(x = it.x * density.density, y = it.y * density.density) }
         } else {
             savedView = null
@@ -1412,6 +1478,67 @@ fun StreamScreen(
         zoom = next.zoom
         panX = next.pan_x
         panY = next.pan_y
+    }
+
+    // While the keyboard covers half of the screen, keep the caret or the pointer in view. Whichever
+    // moved last wins. A computer with an older version does not report them; then the pointer is
+    // where this device last put it.
+    val typingArea by rememberUpdatedState((inputWidth - pad.right * density.density).coerceAtLeast(1f) to
+        (inputHeight - pad.bottom * density.density).coerceAtLeast(1f))
+    LaunchedEffect(typing, streamGeneration) {
+        if (!typing) return@LaunchedEffect
+        NativeCore.coreWatchPointer(true)
+        try {
+            var last: List<Float>? = null
+            var local = inputDispatcher.pointerX to inputDispatcher.pointerY
+            var pending = false
+            while (isActive) {
+                delay(100)
+                val now = NativeCore.corePointer()?.toList()
+                if (now != null && now.size == 4) {
+                    if (now != last) {
+                        if (now[2] >= 0 && now.drop(2) != last?.drop(2)) {
+                            typingAnchor[0] = now[2]
+                            typingAnchor[1] = now[3]
+                            pending = true
+                        } else if (now.take(2) != last?.take(2)) {
+                            typingAnchor[0] = now[0]
+                            typingAnchor[1] = now[1]
+                            pending = true
+                        }
+                        inputDispatcher.pointerX = now[0]
+                        inputDispatcher.pointerY = now[1]
+                        last = now
+                    }
+                } else if (local != (inputDispatcher.pointerX to inputDispatcher.pointerY)) {
+                    local = inputDispatcher.pointerX to inputDispatcher.pointerY
+                    typingAnchor[0] = local.first
+                    typingAnchor[1] = local.second
+                    pending = true
+                }
+                // Two fingers are placing the picture themselves. A finger on the picture must not
+                // have it move away underneath, so there it waits until the finger lifts.
+                val busy = fingers[0] > if (options.touchMode == TouchControlMode.DIRECT_TOUCH) 0 else 1
+                if (!pending || busy || savedView == null) continue
+                pending = false
+                val (w, h) = typingArea
+                val (streamW, streamH) = latestStreamSize
+                val scale = minOf(w / streamW, h / streamH) * zoom
+                val (x, y) = TypingViewport.following(typingAnchor[0], typingAnchor[1], w, h,
+                    streamW * scale, streamH * scale, panX, panY) ?: continue
+                val from = Offset(panX, panY)
+                val next = runCatching {
+                    NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
+                        NativeCore.touchApplyPinchPanJson(touchHandle, 1f, x - panX, y - panY))
+                }.getOrNull() ?: continue
+                androidx.compose.animation.core.animate(0f, 1f, animationSpec = tween(180)) { part, _ ->
+                    panX = from.x + (next.pan_x - from.x) * part
+                    panY = from.y + (next.pan_y - from.y) * part
+                }
+            }
+        } finally {
+            NativeCore.coreWatchPointer(false)
+        }
     }
 
     val fitTarget = if (autoFit) fittedSize else null
@@ -1809,6 +1936,7 @@ fun StreamScreen(
                     }
 
                     fun resetLocalTouchState(sendMouseReleases: Boolean) {
+                        fingers[0] = 0
                         if (sendMouseReleases && heldMouseButtons != 0) {
                             val trackedButtons = intArrayOf(
                                 MotionEvent.BUTTON_PRIMARY,
@@ -1969,6 +2097,7 @@ fun StreamScreen(
                             return@setOnTouchListener false
                         }
                         val touchAction = event.actionMasked
+                        fingers[0] = if (touchAction == MotionEvent.ACTION_UP || touchAction == MotionEvent.ACTION_CANCEL) 0 else event.pointerCount
                         if (touchAction == MotionEvent.ACTION_DOWN) momentum.beginTouch()
                         if (touchAction == MotionEvent.ACTION_DOWN) {
                             copyAt = null
@@ -2243,7 +2372,7 @@ fun StreamScreen(
                             val y = pad.maxVideoHeight / effectiveStreamH
                             applyViewport(maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE) / zoom, -panX, -panY)
                         },
-                        showAll = { releaseTouches(); panel = null; overview = it },
+                        showAll = { releaseTouches(); panel = null; overview = OverviewStage(it) },
                         select = { selectDisplay(it) }, notice = { toastMsg = it })
                     StreamPanel.CONTROLS -> ControlPanel(
                         peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge, options = options,
@@ -2279,14 +2408,21 @@ fun StreamScreen(
             }
         }
 
-        LaunchedEffect(streamGeneration, pictureReady, streamStatus?.activeDisplayId) {
-            overview = null
-        }
-        overview?.let { snapshot ->
-            BackHandler { overview = null }
-            DisplayOverview(snapshot, streamGeneration, primaryTexture, dismiss = { overview = null }) { display ->
-                if (display.id == snapshot.active_display_id) overview = null else selectDisplay(display)
-            }
+        LaunchedEffect(streamGeneration, pictureReady) { overview = null }
+        LaunchedEffect(streamStatus?.activeDisplayId) { if (overview?.leaving != true) overview = null }
+        overview?.let { stage ->
+            BackHandler { closeOverview() }
+            DisplayOverview(stage, streamGeneration, primaryTexture, picture = { display ->
+                val w = (inputWidth - pad.right * density.density).coerceAtLeast(1f)
+                val h = (inputHeight - pad.bottom * density.density).coerceAtLeast(1f)
+                // The one on screen keeps its zoom. Another one will appear whole.
+                val same = display.id == stage.snapshot.active_display_id
+                val (videoW, videoH) = if (same) effectiveStreamW to effectiveStreamH else display.width to display.height
+                val scale = minOf(w / videoW, h / videoH) * if (same) zoom else 1f
+                val x = canvas.left + (w - videoW * scale) / 2 + if (same) panX else 0f
+                val y = canvas.top + (h - videoH * scale) / 2 + if (same) panY else 0f
+                Rect(x, y, x + videoW * scale, y + videoH * scale)
+            }, dismiss = { closeOverview() }, select = { selectDisplay(it) })
         }
 
         // Full-screen embedded persistent terminal overlay (keeps desktop stream alive underneath)

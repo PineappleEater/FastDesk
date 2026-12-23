@@ -4,10 +4,12 @@ use iroh::endpoint::{Connection, ConnectionError};
 use std::time::Duration;
 
 /// A host is asked every second, which also paces the bitrate, and given up on
-/// after `LIMIT` unanswered probes in a row: 4 to 6 seconds.
+/// after `LIMIT` unanswered probes in a row: 5 to 6 seconds. A second connection
+/// is tried after `SUSPECT` of them, and settles the question sooner.
 const CALM: Duration = Duration::from_secs(1);
-const RETRY: Duration = Duration::from_secs(1);
-const LIMIT: u32 = 5;
+const RETRY: Duration = Duration::from_millis(500);
+const SUSPECT: u32 = 2;
+const LIMIT: u32 = 10;
 
 /// Counts probes, not wall time, so a phone that just woke up gives the host a
 /// fair chance to answer. Any datagram counts. QUIC acknowledges a probe even
@@ -31,6 +33,14 @@ impl Liveness {
         self.silent = if received == self.received { self.silent + 1 } else { 0 };
         self.received = received;
         self.silent >= LIMIT
+    }
+
+    pub fn suspect(&self) -> bool {
+        self.silent >= SUSPECT
+    }
+
+    pub fn silence(&self) -> Duration {
+        if self.silent == 0 { Duration::ZERO } else { CALM + RETRY * (self.silent - 1) }
     }
 }
 

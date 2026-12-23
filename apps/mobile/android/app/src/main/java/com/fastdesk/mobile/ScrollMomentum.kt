@@ -2,6 +2,7 @@ package com.fastdesk.mobile
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.SharedPreferences
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -14,7 +15,7 @@ import kotlin.math.roundToInt
 internal class ScrollMomentum(context: Context, private val emit: (Short, Short) -> Unit) :
     Choreographer.FrameCallback {
     val metrics = ViewConfiguration.get(context)
-    /** How far the page moves for a finger. Kept on this phone for every computer. */
+    /** How far the page moves for a finger, see [ScrollSpeed]. */
     var speed = 1f
     val wheelPerPixel get() = 120f / metrics.scaledVerticalScrollFactor * speed
     private var stripped = false
@@ -133,6 +134,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             lastX = 0f
             lastY = 0f
             stripped = strip
+            // The page settles sooner than in a phone app, because the remote picture follows a moment later.
+            scroller.setFriction(ViewConfiguration.getScrollFriction() * if (strip) 1f else 1.6f)
             scroller.fling(0, 0, vx, vy, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
             frames.postFrameCallback(this)
         } finally {
@@ -163,8 +166,25 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     }
 
     companion object {
-        const val PREFERENCE = "remote.scrollSpeed"
         // The strip is short, so it covers more of the page than a finger on it would.
         private const val STRIP = 2f
     }
+}
+
+/** Kept on this phone for every computer, and separately for each input mode: a finger on the full
+ * screen travels much further than one on a small pad. */
+internal object ScrollSpeed {
+    val range = 0.25f..3f
+
+    private fun key(mode: TouchControlMode) = when (mode) {
+        TouchControlMode.DIRECT_TOUCH -> "remote.scrollSpeed"
+        TouchControlMode.TRACKPAD_RELATIVE -> "remote.scrollSpeed.pad"
+        TouchControlMode.FULL_TRACKPAD -> "remote.scrollSpeed.full"
+    }
+
+    fun get(prefs: SharedPreferences, mode: TouchControlMode) =
+        prefs.getFloat(key(mode), if (mode == TouchControlMode.FULL_TRACKPAD) 0.5f else 1f).coerceIn(range)
+
+    fun set(prefs: SharedPreferences, mode: TouchControlMode, speed: Float) =
+        prefs.edit().putFloat(key(mode), speed).apply()
 }

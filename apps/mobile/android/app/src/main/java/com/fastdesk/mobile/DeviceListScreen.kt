@@ -893,7 +893,7 @@ fun UnlockDesktopDialog(
     val context = LocalContext.current
     val saved = remember(peerKey) { SecurePasswordStore.getPassword(context, peerKey).orEmpty() }
     var password by remember(peerKey) { mutableStateOf(saved) }
-    var rememberPw by remember(peerKey) { mutableStateOf(saved.isNotEmpty()) }
+    var rememberPw by remember(peerKey) { mutableStateOf(true) }
     var reveal by remember { mutableStateOf(false) }
 
     AlertDialog(

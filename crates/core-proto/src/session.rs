@@ -43,6 +43,8 @@ pub fn core_unsupported(error: &str) -> bool {
 pub const CLOSE_UNVERIFIED: u32 = 8;
 
 /// How long a new connection waits for that list, within the client's handshake timeout.
+/// Quick enough to follow a hand, slow enough to cost nothing next to the picture.
+const POINTER_INTERVAL: Duration = Duration::from_millis(100);
 const VERIFY_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Another device now controls the host. The close reason carries its name.
@@ -194,6 +196,24 @@ fn request_keyframe(
 }
 
 /// Platform-specific encoder session (implemented by `host-mac`, `host-win`, or test doubles).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerSpot {
+    pub at: (u16, u16),
+    pub caret: Option<(u16, u16)>,
+}
+
+impl PointerSpot {
+    /// `point` and `rect` (left, top, width, height) share one coordinate system.
+    /// None for a point on another display.
+    pub fn fraction(point: (f64, f64), rect: (f64, f64, f64, f64)) -> Option<(u16, u16)> {
+        let part = |v: f64, start: f64, length: f64| {
+            let f = (v - start) / length;
+            (length > 0.0 && (0.0..=1.0).contains(&f)).then(|| (f * 65535.0).round() as u16)
+        };
+        Some((part(point.0, rect.0, rect.2)?, part(point.1, rect.1, rect.3)?))
+    }
+}
+
 pub trait CoreEncoderSession: Send + Sync {
     /// Dynamically adjust target encoder bitrate in-place (0 stream restart!).
     fn set_bitrate(&self, bitrate_kbps: u32) -> Result<(), String>;
@@ -220,6 +240,12 @@ pub trait CoreEncoderSession: Send + Sync {
         _enabled: bool,
     ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
         Err("当前主机系统暂不支持开关单个显示器".into())
+    }
+
+    /// Where the pointer and, when the focused app tells, the text caret are, as fractions
+    /// of the streamed display from 0 to 65535.
+    fn pointer(&self) -> Option<PointerSpot> {
+        None
     }
 
     /// Currently active remote display ID for this session (e.g. `\\.\DISPLAY1`).
@@ -1331,6 +1357,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         } else {
             encoder.has_deferred_display()
         };
+        if let Some(drop) = hello.last_drop.as_deref() {
+            let drop: String = drop.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(160).collect();
+            fastdesk_p2p::diag::note(&format!("host session {session_id} follows a lost one: {drop}"));
+        }
         fastdesk_p2p::diag::note(&format!(
             "host {} session {session_id} ready {} ms after hello, resumed {resumed}, automatic {}, unlocked {pre_unlock_attempted}/{pre_unlock_ok}, aux {is_secondary}",
             remote_ep_str.chars().take(8).collect::<String>(),
@@ -1552,6 +1582,29 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         });
 
+        // 4c. While a phone types, tell it where the pointer and the caret are.
+        let watch_pointer = Arc::new(AtomicBool::new(false));
+        let pointer_task = {
+            let (on, encoder, ctrl) = (Arc::clone(&watch_pointer), Arc::clone(&encoder), Arc::clone(&ctrl_send_arc));
+            tokio::spawn(async move {
+                let mut last = None;
+                loop {
+                    tokio::time::sleep(POINTER_INTERVAL).await;
+                    if !on.load(Ordering::Relaxed) {
+                        last = None;
+                        continue;
+                    }
+                    let source = Arc::clone(&encoder);
+                    let Ok(spot) = tokio::task::spawn_blocking(move || source.pointer()).await else { break };
+                    if spot == last { continue; }
+                    last = spot;
+                    let Some(PointerSpot { at: (x, y), caret }) = spot else { continue };
+                    let mut w = ctrl.lock().await;
+                    if write_json_frame(&mut *w, &ControlMessage::PointerAt { x, y, caret }).await.is_err() { break; }
+                }
+            })
+        };
+
         // 5. Pump Stream 0 live control messages
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
@@ -1572,6 +1625,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         .await;
                     }
                 }
+                ControlMessage::WatchPointer { enabled } => watch_pointer.store(enabled, Ordering::Relaxed),
                 ControlMessage::ForceIdr { .. } => {
                     if !sink.keyframe_on_its_way() {
                         encoder.force_idr();
@@ -1917,6 +1971,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 | ControlMessage::BitrateApplied { .. }
                 | ControlMessage::DisplayChanged { .. }
                 | ControlMessage::DisplayList { .. }
+                | ControlMessage::PointerAt { .. }
                 | ControlMessage::EncoderStats { .. } => {}
             }
         }
@@ -1929,6 +1984,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         input_task.abort();
         input_ack_task.abort();
         nack_task.abort();
+        pointer_task.abort();
 
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
@@ -2313,6 +2369,7 @@ impl CoreClientSession {
             unlock_password,
             knows_takeover: true,
             automatic,
+            last_drop: None,
         };
         write_json_frame(&mut ctrl_send, &hello).await?;
         on_sent();
@@ -3067,6 +3124,7 @@ mod tests {
                 supports_vfr: true,
                 supports_input_seq: true,
                 supports_clipboard: false,
+                supports_pointer: true,
             }
         }
         fn start_session(
@@ -3210,6 +3268,9 @@ mod tests {
         fn set_privacy_screen(&self, _enabled: bool) -> Result<(), String> {
             Ok(())
         }
+        fn pointer(&self) -> Option<PointerSpot> {
+            Some(PointerSpot { at: (1, 2), caret: Some((3, 4)) })
+        }
         fn stop(&self) {
             self.log.lock().unwrap().push("stop");
         }
@@ -3236,6 +3297,7 @@ mod tests {
                 supports_vfr: false,
                 supports_input_seq: true,
                 supports_clipboard: false,
+                supports_pointer: true,
             }
         }
         fn start_session(
@@ -3398,6 +3460,44 @@ mod tests {
         let (waited, _) = attach([9; 32]).await;
         assert!(waited < Duration::from_secs(2), "{waited:?}");
         assert!(tokio::time::timeout(Duration::from_millis(50), policy.wanted()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_pointer_is_reported_once_and_only_when_asked() {
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let (host_ep, phone_ep) = (bind_local_endpoint(Some(crate::CORE_ALPN)).await, bind_local_endpoint(None).await);
+        let server = CoreHostServer::new(
+            Arc::new(DisplayLogBackend { log: Arc::default() }),
+            CoreHostConfig { membership: None, auth_key: keys.auth_key, allowed_clients: None },
+        );
+        let (host_id, ep) = (*host_ep.id().as_bytes(), host_ep.clone());
+        let host = tokio::spawn(async move {
+            let conn = ep.accept().await.unwrap().await.unwrap();
+            server.handle_connection(conn, host_id).await
+        });
+        let conn = phone_ep.connect(host_ep.addr(), crate::CORE_ALPN).await.unwrap();
+        let (phone, mut streams) = CoreClientSession::attach(
+            conn, *phone_ep.id().as_bytes(), keys.auth_key, "Phone".into(), OsKind::MacOS, StreamSpec::default(),
+        ).await.unwrap();
+        let mut seen = async |ms| {
+            let mut count = 0;
+            let until = Instant::now() + Duration::from_millis(ms);
+            while let Ok(Some(msg)) = tokio::time::timeout_at(until.into(), streams.control_rx.recv()).await {
+                if let ControlMessage::PointerAt { x, y, caret } = msg {
+                    assert_eq!((x, y, caret), (1, 2, Some((3, 4))));
+                    count += 1;
+                }
+            }
+            count
+        };
+        assert_eq!(seen(350).await, 0);
+        phone.send_control(ControlMessage::WatchPointer { enabled: true }).await.unwrap();
+        // It does not move, so it is sent once.
+        assert_eq!(seen(600).await, 1);
+        phone.send_control(ControlMessage::WatchPointer { enabled: false }).await.unwrap();
+        assert_eq!(seen(350).await, 0);
+        phone.close(false).await;
+        host.abort();
     }
 
     #[tokio::test]
@@ -4112,6 +4212,7 @@ mod tests {
                 HostCapabilities {
                     supports_input_seq: true,
                     supports_clipboard: true,
+                    supports_pointer: true,
                     ..Default::default()
                 }
             }
@@ -4289,6 +4390,7 @@ mod tests {
                 HostCapabilities {
                     supports_input_seq: true,
                     supports_clipboard: true,
+                    supports_pointer: true,
                     ..Default::default()
                 }
             }

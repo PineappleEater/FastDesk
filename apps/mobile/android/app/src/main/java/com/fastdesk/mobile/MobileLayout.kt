@@ -1,6 +1,7 @@
 package com.fastdesk.mobile
 
 import androidx.compose.ui.geometry.Rect
+import kotlin.math.abs
 
 /** Dimensions in dp of the available device list, after navigation and system bars. */
 internal data class MobileLayout(
@@ -95,11 +96,25 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         if (w <= 1 || h <= 1 || videoW <= 0 || videoH <= 0) return this
         val fit = minOf(w / videoW, h / videoH)
         val scale = (originalFit / fit * maxOf(1.5f, zoom)).coerceIn(1.5f, 5f)
-        fun pan(point: Float, span: Float, image: Float): Float {
+        return TypingViewport(scale, centered(pointerX, w, videoW * fit * scale),
+            centered(pointerY, h, videoH * fit * scale))
+    }
+
+    companion object {
+        /** The pan that brings a point to the middle, as far as the picture reaches the border. */
+        private fun centered(point: Float, span: Float, image: Float): Float {
             val bound = ((image - span) / 2f).coerceAtLeast(0f)
             return ((0.5f - point) * image).coerceIn(-bound, bound)
         }
-        return TypingViewport(scale, pan(pointerX, w, videoW * fit * scale),
-            pan(pointerY, h, videoH * fit * scale))
+
+        /** Where to move the picture after the pointer or the caret moved. Null while it is well in
+         * view, so the picture rests while someone types or moves the pointer a little. */
+        fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
+                      panX: Float, panY: Float): Pair<Float, Float>? {
+            fun near(point: Float, image: Float, pan: Float, span: Float) = abs((point - 0.5f) * image + pan) <= span * 0.3f
+            val x = if (near(pointX, imageW, panX, w)) panX else centered(pointX, w, imageW)
+            val y = if (near(pointY, imageH, panY, h)) panY else centered(pointY, h, imageH)
+            return if (abs(x - panX) < 1f && abs(y - panY) < 1f) null else x to y
+        }
     }
 }

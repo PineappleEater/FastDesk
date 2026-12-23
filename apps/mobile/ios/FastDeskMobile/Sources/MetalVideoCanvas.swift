@@ -9,6 +9,7 @@ import UIKit
 final class HardwareSampleVideoDecoder {
     private let stateLock = NSLock()
     private var _formatDescription: CMVideoFormatDescription?
+    private var _keyframes = 0
     private var lastConfigSignature: Int = 0
     private var resetGeneration: UInt64 = 0
     private var recovering = false
@@ -36,6 +37,13 @@ final class HardwareSampleVideoDecoder {
         } else {
             renderSample = nil
         }
+    }
+
+    /// Rises with every complete picture. A display switch starts with one.
+    var keyframes: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _keyframes
     }
 
     var formatDescription: CMVideoFormatDescription? {
@@ -123,6 +131,7 @@ final class HardwareSampleVideoDecoder {
         stateLock.lock()
         let fmt = _formatDescription
         let expectedGen = resetGeneration
+        if keyframe { _keyframes &+= 1 }
         stateLock.unlock()
         guard let fmt, length > 0 else { return }
 
@@ -358,6 +367,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var focusActive = false
     private var typingView: TypingViewport?
     private var savedForRestore: TypingViewport?
+    private var typingAnchor = CGPoint(x: 0.5, y: 0.5)
+    private var typingAnchorPending = false
+    private var pointerTimer: Timer?
     private var typingLayoutChanged = false
     private var applyingTypingView = false
     private var changingFocus = false
@@ -458,6 +470,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     deinit {
         RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
         stopLongPressTimer()
+        pointerTimer?.invalidate()
     }
 
     func receiveRustVideoFrame(dataPtr: UnsafePointer<UInt8>, length: Int, flags: UInt8) {
@@ -526,6 +539,22 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     // Keep the full input view alive across the edge of the video and pad.
     private var effectiveCanvasSize: CGSize { padLayout.viewport }
 
+    /// Where the whole picture lies in this view, also while the overview borrows the video.
+    var pictureFrame: CGRect {
+        let area = effectiveCanvasSize
+        let fit = fittedVideoSize(in: area)
+        let size = CGSize(width: fit.width * currentZoom, height: fit.height * currentZoom)
+        return CGRect(x: (area.width - size.width) / 2 + currentPan.x, y: (area.height - size.height) / 2 + currentPan.y,
+                      width: size.width, height: size.height)
+    }
+
+    /// Where a display of another shape will appear after switching to it.
+    func pictureFrame(for display: CGSize) -> CGRect {
+        let area = effectiveCanvasSize
+        guard display.width > 0, display.height > 0 else { return CGRect(origin: .zero, size: area) }
+        return AVMakeRect(aspectRatio: display, insideRect: CGRect(origin: .zero, size: area))
+    }
+
     func moveVideo(to target: UIView?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -566,19 +595,66 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             relinquishFocus()
             savedForRestore = nil
             typingView = view
+            followPointer()
         } else if size == nil, let view = typingView {
             typingView = nil
+            pointerTimer?.invalidate()
+            pointerTimer = nil
+            RustCoreBridge.watchPointer(false)
             savedForRestore = view
         } else { return }
         typingLayoutChanged = true
         setNeedsLayout()
     }
 
+    /// While the keyboard covers half of the screen, keep the caret in view, or the pointer where
+    /// there is none. Whichever moved last wins. A computer with an older version does not
+    /// report them; then the pointer is where this device last put it.
+    private func followPointer() {
+        RustCoreBridge.watchPointer(true)
+        var last: RustCoreBridge.RemotePointer?
+        var local = focus.pointer
+        typingAnchor = local
+        pointerTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let now = RustCoreBridge.remotePointer() {
+                    guard now != last || self.typingAnchorPending else { return }
+                    if let caret = now.caret, caret != last?.caret { self.typingAnchor = caret }
+                    else if now.mouse != last?.mouse { self.typingAnchor = now.mouse }
+                    self.focus.pointer = now.mouse
+                    last = now
+                } else {
+                    guard self.focus.pointer != local || self.typingAnchorPending else { return }
+                    local = self.focus.pointer
+                    self.typingAnchor = local
+                }
+                self.showTypingAnchor()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pointerTimer = timer
+    }
+
+    private func showTypingAnchor() {
+        // Two fingers are placing the picture themselves. A finger on the picture must not have it
+        // move away underneath, so there it waits until the finger lifts.
+        typingAnchorPending = touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1
+        guard typingView != nil, !typingAnchorPending else { return }
+        let area = effectiveCanvasSize
+        let fit = fittedVideoSize(in: area)
+        let picture = CGSize(width: fit.width * currentZoom, height: fit.height * currentZoom)
+        guard let pan = TypingViewport.following(typingAnchor, picture: picture, pan: currentPan, in: area),
+              let event = translator.pinch(scale: 1, dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) else { return }
+        changeFocus(event)
+    }
+
     private func adjustTypingView(in area: CGSize) {
         guard !applyingTypingView, area.width > 1, area.height > 1 else { return }
         let target: (zoom: CGFloat, pan: CGPoint)
         if let view = typingView {
-            target = view.focused(in: area, video: streamSize, anchor: focus.pointer)
+            target = view.focused(in: area, video: streamSize, anchor: typingAnchor)
         } else if let saved = savedForRestore {
             savedForRestore = nil
             target = (saved.zoom, saved.pan)
@@ -601,8 +677,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // The Rust translator clamps pan when the viewport changes. Use the
         // same limits for the layer and the indirect pointer's inverse transform.
         let fit = fittedVideoSize(in: eff)
-        let maxPanX = currentZoom > 1 ? fit.width * currentZoom * 0.5 : 0
-        let maxPanY = currentZoom > 1 ? fit.height * currentZoom * 0.5 : 0
+        func limit(_ picture: CGFloat, _ view: CGFloat) -> CGFloat {
+            guard currentZoom > 1 else { return 0 }
+            return touchMode == .fullTrackpad ? max(0, picture * currentZoom - view) / 2 : picture * currentZoom / 2
+        }
+        let maxPanX = limit(fit.width, eff.width)
+        let maxPanY = limit(fit.height, eff.height)
         currentPan.x = min(max(currentPan.x, -maxPanX), maxPanX)
         currentPan.y = min(max(currentPan.y, -maxPanY), maxPanY)
         adjustTypingView(in: eff)
@@ -658,7 +738,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     func coastStrip(_ distance: CGFloat) {
         guard !explicitHold else { return }
         momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance * ScrollSpeed.strip),
-                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+                                       rate: UIScrollView.DecelerationRate.normal.rawValue),
+                       wheel: ScrollMomentum.wheelPerPoint(touchMode))
     }
 
     // Both only observe the finger speed, so neither may block the other.
@@ -670,7 +751,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
         pictureSlid = false
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
-                                       rate: UIScrollView.DecelerationRate.normal.rawValue)) { [weak self] delta in
+                                       rate: ScrollSpeed.coast),
+                       wheel: ScrollMomentum.wheelPerPoint(touchMode)) { [weak self] delta in
             guard let self else { return }
             dispatchEvents(translator.slidePicture(by: delta))
         }
@@ -679,8 +761,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, touchScrolled, !pictureSlid, !blockCoast, !explicitHold else { return }
         touchScrolled = false
-        momentum.start(WheelProjection(velocity: pan.velocity(in: self),
-                                       rate: UIScrollView.DecelerationRate.normal.rawValue))
+        momentum.start(WheelProjection(velocity: pan.velocity(in: self), rate: ScrollSpeed.coast),
+                       wheel: ScrollMomentum.wheelPerPoint(touchMode))
     }
 
     @objc private func handleIndirectScroll(_ recognizer: UIPanGestureRecognizer) {
@@ -1043,7 +1125,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                     slop: touchDefaults.allowableMovement,
                     edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
                               safeAreaInsets.right, safeAreaInsets.bottom),
-                    wheel: ScrollMomentum.wheelPerPoint,
+                    wheel: ScrollMomentum.wheelPerPoint(touchMode),
                     displayScale: traitCollection.displayScale, inputSize: inputSize)
             } else if touchIds.count > 2 {
                 if explicitHold || heldButtons.contains(1) { suppressThreeFingerTap = true }

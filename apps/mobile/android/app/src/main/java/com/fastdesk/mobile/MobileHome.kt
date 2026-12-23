@@ -150,7 +150,7 @@ internal fun HomePreferences() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var touch by remember { mutableStateOf(prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)) }
-    var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", false)) }
+    var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
     var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
     val modes = TouchControlMode.entries
     val modeLabels = modes.map { it.name(landscape = false) }
@@ -173,7 +173,7 @@ internal fun HomePreferences() {
             fit = it
             prefs.edit().putBoolean("remote.fitWindow", it).apply()
         }
-        ScrollSpeedRow()
+        ScrollSpeedRow(modes.firstOrNull { it.code == touch } ?: TouchControlMode.DIRECT_TOUCH)
     }
 }
 

@@ -849,10 +849,8 @@ struct DeviceListView: View {
                 trustToken: config.trustToken,
                 password: password
             )
-            if saveToKeychain {
-                KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
-            }
-            errorBanner = nil
+            let kept = !saveToKeychain || KeychainPasswordStore.save(password: password, for: peer.endpoint_id)
+            errorBanner = kept ? nil : mobileActionLabel("密码没有保存", "The password was not saved")
             infoBanner = "\(peer.hostname)：\(res.message ?? mobileActionLabel("电脑已解锁", "Unlocked"))"
         } catch {
             guard isVisible, activeWorkspaceScope == workspaceScope else { return }

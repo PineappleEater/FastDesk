@@ -166,7 +166,7 @@ struct HomeSettings: View {
     let ownWorkspace: Bool
     let onEditWorkspace: () -> Void
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
-    @AppStorage("remote.fitWindow") private var fitWindow = false
+    @AppStorage("remote.fitWindow") private var fitWindow = true
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
@@ -185,7 +185,7 @@ struct HomeSettings: View {
                         Text(verbatim: resolution).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Toggle(mobileActionLabel("画面适应\(deviceWord)", "Fit the picture to the \(deviceWord)"), isOn: $fitWindow)
-                    ScrollSpeedRow()
+                    ScrollSpeedRow(mode: TouchControlMode(rawValue: touch) ?? .directTouch).id(touch)
                     TapMagnetRow()
                 }
                 Section(mobileActionLabel("我的设备", "My devices")) {

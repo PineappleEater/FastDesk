@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
-use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
+use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend, PointerSpot};
 use fastdesk_core_proto::wire::VideoCodec;
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::wire::{
@@ -86,6 +86,8 @@ extern "C" {
         audio_cb: Option<extern "C" fn(*mut c_void, *const u8, usize)>,
         ctx: *mut c_void,
     ) -> *mut c_void;
+    fn fd_host_win_capture_pointer(handle: *mut c_void, x: *mut i32, y: *mut i32, w: *mut i32, h: *mut i32) -> i32;
+    fn fd_host_win_caret(x: *mut i32, y: *mut i32) -> i32;
     fn fd_host_win_capture_reconfigure_display(
         handle: *mut c_void,
         width: i32,
@@ -1002,6 +1004,22 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         }
     }
 
+    fn pointer(&self) -> Option<PointerSpot> {
+        let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+        {
+            let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+            if g.is_null() || unsafe { fd_host_win_capture_pointer(*g, &mut x, &mut y, &mut w, &mut h) } == 0 {
+                return None;
+            }
+        }
+        let at = PointerSpot::fraction((x.into(), y.into()), (0.0, 0.0, w.into(), h.into()))?;
+        let (l, t, w, h) = self.input_rect.lock().map(|g| *g).unwrap_or_default();
+        let caret = (unsafe { fd_host_win_caret(&mut x, &mut y) } != 0)
+            .then(|| PointerSpot::fraction((x.into(), y.into()), (l.into(), t.into(), w.into(), h.into())))
+            .flatten();
+        Some(PointerSpot { at, caret })
+    }
+
     fn active_display_id(&self) -> String {
         self.active_display_id
             .lock()
@@ -1508,6 +1526,7 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_vfr: false,
             supports_input_seq: true,
             supports_clipboard: true,
+            supports_pointer: true,
         }
     }
 

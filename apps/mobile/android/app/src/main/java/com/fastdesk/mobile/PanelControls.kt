@@ -109,20 +109,20 @@ internal fun ValueSlider(title: String, value: String, modifier: Modifier = Modi
     }
 }
 
-/** The same setting on the home screen and while connected. */
+/** The speed of the input mode in use, on the home screen and while connected. The other modes keep theirs. */
 @Composable
-internal fun ScrollSpeedRow(modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) {
+internal fun ScrollSpeedRow(mode: TouchControlMode, modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
-    var speed by remember { mutableFloatStateOf(prefs.getFloat(ScrollMomentum.PREFERENCE, 1f)) }
+    var speed by remember(mode) { mutableFloatStateOf(ScrollSpeed.get(prefs, mode)) }
     ValueSlider(words("滚动速度", "Scroll speed"), java.text.DecimalFormat("0.##").format(speed) + "×", modifier) { spoken ->
-        Slider(value = speed, valueRange = 0.5f..3f, steps = 9,
+        Slider(value = speed, valueRange = ScrollSpeed.range, steps = 10,
             onValueChange = {
                 speed = it
                 onChange(it)
             },
             colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
-            onValueChangeFinished = { prefs.edit().putFloat(ScrollMomentum.PREFERENCE, speed).apply() },
+            onValueChangeFinished = { ScrollSpeed.set(prefs, mode, speed) },
             modifier = spoken)
     }
 }

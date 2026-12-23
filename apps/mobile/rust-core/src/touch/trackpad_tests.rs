@@ -250,7 +250,7 @@ fn tap_then_hold_drags_with_a_single_press_on_every_surface() {
 
 #[test]
 fn zoomed_desktop_edges_reach_the_centre_but_never_cross_it() {
-    let mut pad = TouchInputTranslator::new(FullTrackpad, 400., 800., 1600, 900);
+    let mut pad = TouchInputTranslator::new(TrackpadRelative, 400., 800., 1600, 900);
     pad.apply_pinch_pan(2., -1000., -1000.);
     assert_eq!((pad.pan_x, pad.pan_y), (-400., -225.));
     assert_eq!(pad.view_to_stream_coords(200., 400.), (1600, 900));
@@ -259,6 +259,18 @@ fn zoomed_desktop_edges_reach_the_centre_but_never_cross_it() {
     assert_eq!(pad.view_to_stream_coords(400., 200.), (0, 0));
     pad.apply_pinch_pan(0.5, 2000., 2000.);
     assert_eq!((pad.pan_x, pad.pan_y), (0., 0.));
+}
+
+#[test]
+fn full_trackpad_never_shows_an_empty_strip() {
+    // A picture lower than the view stays centred until it is tall enough to fill it.
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 400., 800., 1600, 900);
+    pad.apply_pinch_pan(2., -1000., -1000.);
+    assert_eq!((pad.pan_x, pad.pan_y), (-200., 0.));
+    pad.apply_pinch_pan(2., -1000., -1000.);
+    assert_eq!((pad.pan_x, pad.pan_y), (-600., -50.));
+    pad.apply_pinch_pan(0.5, 0., 0.);
+    assert_eq!((pad.pan_x, pad.pan_y), (-200., 0.));
 }
 
 #[test]

@@ -29,6 +29,14 @@ final class LinkWatch: ObservableObject {
 
     func nudge() { nudges += 1 }
 
+    /// The network in use, without its name.
+    var kind: String {
+        guard let path else { return "" }
+        if path.usesInterfaceType(.wifi) { return "wifi" }
+        if path.usesInterfaceType(.cellular) { return "cellular" }
+        return path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
+    }
+
     private func update(_ next: NWPath) {
         let up = next.status != .unsatisfied
         if online != up { online = up }

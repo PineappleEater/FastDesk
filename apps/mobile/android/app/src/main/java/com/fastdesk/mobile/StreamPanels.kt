@@ -199,7 +199,7 @@ internal fun InputPanel(
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
-    ScrollSpeedRow(onChange = onScrollSpeed)
+    ScrollSpeedRow(mode, onChange = onScrollSpeed)
     PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), onClick = showGestures)
 }
 
@@ -270,6 +270,26 @@ internal fun DisplayPanel(
         runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), request()) }.getOrNull()
     }
 
+    fun use(mode: DisplayModeOption, target: String = "", fit: Boolean = fitWindow, then: () -> Unit = {}) {
+        val before = options
+        val size = fittedSize?.takeIf { fit && mode.isVirtualMode() } ?: DesktopSize(options.width, options.height)
+        onOptions { it.copy(displayMode = mode, privacyScreen = mode.hidesPhysicalDisplays()) }
+        scope.launch {
+            val done = call {
+                NativeCore.coreSetDisplay(mode.wireValue, if (mode.isVirtualMode()) "" else target.ifEmpty { before.activeDisplayId },
+                    size.width, size.height, before.fps, before.dpiPercent)
+            }
+            if (done?.ok == true) {
+                delay(350)
+                refresh()
+                then()
+            } else {
+                onOptions { it.copy(displayMode = before.displayMode, privacyScreen = before.privacyScreen) }
+                notice(done?.error ?: words("显示器没有切换", "Could not change the display"))
+            }
+        }
+    }
+
     LaunchedEffect(core, activeDisplay) { refresh() }
     LaunchedEffect(core) {
         if (!peer.isWindows()) return@LaunchedEffect
@@ -283,7 +303,17 @@ internal fun DisplayPanel(
     }
 
     snapshot?.takeIf { it.displays.isNotEmpty() }?.let { shown ->
-        DisplayCards(shown, guest, core, switching, showAll, select) { display, enabled ->
+        DisplayCards(shown, guest, core, switching, showAll, select,
+            virtual = if (core && !guest && !options.displayMode.isVirtualMode()) ({ use(DisplayModeOption.SUPER_SCREEN) }) else null,
+            useOwn = { display ->
+                // In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
+                use(DisplayModeOption.PHYSICAL, display.id) {
+                    // Windows may number the displays anew.
+                    val now = snapshot
+                    val same = now?.visibleDisplays?.let { all -> all.firstOrNull { it.id == display.id } ?: all.firstOrNull { it.name == display.name } }
+                    if (same != null && same.id != now.active_display_id) select(same)
+                }
+            }) { display, enabled ->
             scope.launch {
                 val done = call { NativeCore.coreSetDisplayEnabled(display.id, enabled) }
                 if (done?.ok == true) {
@@ -295,7 +325,12 @@ internal fun DisplayPanel(
     }
     val phone = deviceWord()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (canFit) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (fitWindow) 0 else 1) { onFitWindow(it == 0) }
+        // The picture can only take the shape of this device on the virtual display, and that one is
+        // then the only display: the computer's own are dark until the session ends.
+        if (core) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (canFit && fitWindow) 0 else 1) {
+            onFitWindow(it == 0)
+            if (it == 0 && options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
+        }
         val small = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600
         Segments(StreamPreset.entries.map { it.title }, StreamPreset.entries.indexOf(options.preset)) { index ->
             onOptions { it.withPreset(StreamPreset.entries[index], small) }
@@ -313,23 +348,7 @@ internal fun DisplayPanel(
         if (core) {
             val modes = DisplayModeOption.entries
             PanelMenu(words("使用的显示器", "Display to use"), modes.map { it.title }, modes.indexOf(options.displayMode)) { index ->
-                val mode = modes[index]
-                val before = options
-                val size = fittedSize?.takeIf { fitWindow && mode.isVirtualMode() } ?: DesktopSize(options.width, options.height)
-                onOptions { it.copy(displayMode = mode, privacyScreen = mode.hidesPhysicalDisplays()) }
-                scope.launch {
-                    val done = call {
-                        NativeCore.coreSetDisplay(mode.wireValue, if (mode.isVirtualMode()) "" else before.activeDisplayId,
-                            size.width, size.height, before.fps, before.dpiPercent)
-                    }
-                    if (done?.ok == true) {
-                        delay(350)
-                        refresh()
-                    } else {
-                        onOptions { it.copy(displayMode = before.displayMode, privacyScreen = before.privacyScreen) }
-                        notice(done?.error ?: words("显示器没有切换", "Could not change the display"))
-                    }
-                }
+                use(modes[index])
             }
         }
         if (!(canFit && fitWindow)) {
@@ -378,7 +397,8 @@ internal fun DisplayPanel(
 @Composable
 private fun DisplayCards(
     snapshot: CoreDisplaysSnapshotResp, guest: Boolean, core: Boolean, switching: Boolean,
-    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, enable: (RemoteDisplayInfo, Boolean) -> Unit
+    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit,
+    virtual: (() -> Unit)?, useOwn: (RemoteDisplayInfo) -> Unit, enable: (RemoteDisplayInfo, Boolean) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().alpha(if (switching) .5f else 1f)) {
         val span = maxWidth
@@ -394,7 +414,9 @@ private fun DisplayCards(
                         if (display.enabled) "${display.width} × ${display.height}" else words("已停用", "Off"), active,
                         Modifier.combinedClickable(enabled = !switching && display.id.isNotEmpty(), role = Role.Button,
                             onLongClick = if (optional) ({ menu = true }) else null) {
-                            if (!display.enabled) enable(display, true) else if (!active) select(display)
+                            if (!display.enabled) {
+                                if (core && !display.is_virtual) useOwn(display) else enable(display, true)
+                            } else if (!active) select(display)
                         })
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = {
@@ -402,6 +424,10 @@ private fun DisplayCards(
                         }, onClick = { menu = false; enable(display, !display.enabled) })
                     }
                 }
+            }
+            if (virtual != null) Box(Modifier.alpha(.5f)) {
+                DisplayCard(Icons.Outlined.ScreenshotMonitor, words("虚拟显示器", "Virtual"), words("已停用", "Off"), false,
+                    Modifier.clickable(!switching, role = Role.Button, onClick = virtual))
             }
             val count = snapshot.visibleDisplays.size
             if (!guest && count > 1) DisplayCard(Icons.Outlined.GridView, words("全部", "All"),

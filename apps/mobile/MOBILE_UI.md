@@ -53,8 +53,10 @@ swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout}.swift 
 
 ## Display size and typing
 
-**Fit phone** is an opt-in preference in Settings
-and in the display panel. It follows the usable window and reserves space for the bar and a separate
+**Fit phone** is on by default, in Settings
+and in the display panel. It always means one virtual display: choosing it leaves any other display mode,
+and choosing one of the computer's own displays switches to that one instead of adding it. Both together
+stay a deliberate choice under Display to use. The size follows the usable window and reserves space for the bar and a separate
 pad. Folding the bar away does not change the resolution. The preset supplies a long-edge limit. Dimensions are aligned to eight
 pixels, subject to host minimums. Portrait and landscape can use different
 resolutions. The host can reject a size or choose the nearest supported mode.
@@ -63,9 +65,17 @@ compatibility stream do not get live resize commands.
 
 Opening the keyboard changes only the local crop. Keep the previous reading
 size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
-pan on dismissal. The focus point comes from absolute touches or accumulated
-relative movement starting at the centre. The protocol has no host caret or
-cursor telemetry, so a mouse used directly at the host can move independently.
+pan on dismissal. While the keyboard is open, the host reports its pointer and, where
+the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
+`supports_pointer`). The picture follows whichever moved last, and rests while that point stays
+in the middle 60%. It never moves under a finger that touches it. With an older host, the
+point comes from absolute touches or accumulated relative movement starting at the centre.
+
+## Unlocking
+
+A saved Windows password goes out with every connection, also an automatic one, unless someone locked
+the computer during this visit. Without a saved password, or when the computer is still locked
+10 seconds later, ask once per visit with saving switched on. Never send the same password twice.
 
 ## Touch layouts
 
@@ -96,7 +106,8 @@ panels and photos do not attract taps. Double taps, drags and the pads are never
 corrected. The rules are in `rust-core/src/touch/magnet.rs`.
 
 The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
-The full-screen trackpad accelerates longer strokes. Lifting a finger stops
+The full-screen trackpad accelerates longer strokes. Each layout keeps its own scroll speed, and
+the full-screen trackpad starts at half, because a finger travels much further there. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.
 
@@ -105,7 +116,8 @@ moves the pointer or scrolls. On Android they are sibling views of the pad,
 because Compose hands every finger of a gesture to an embedded view.
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the
-viewport. Any edge can reach the centre. Returning to fit recentres the image.
+viewport. Any edge can reach the centre, so that a finger can touch what lies there. The
+full-screen trackpad has no need for that: its picture stops at the border. Returning to fit recentres the image.
 Two fingers on the separate pad and its scroll strip continue to
 scroll the remote document. Touch again to stop scroll momentum. A quick
 two-finger tap right-clicks. Fit the complete desktop without stretching it.
@@ -141,13 +153,15 @@ The two on the left change what you see, the two on the right change how you wor
   ask first, because they affect the computer.
 - Everything is mirrored around the middle: five equal buttons, four equal tiles, equal keys.
 - The bar works before the first picture arrives, so that leaving never needs a second way.
-- While the keyboard is open the bar is gone. Its keys fill two rows of eight, one row of
-  sixteen in landscape, and never scroll. Fn shows F1 to F12, Home and End in the same places.
+- While the keyboard is open the bar is gone. Its keys fill two rows, one row of
+  sixteen in landscape, and never scroll. Fn shows F1 to F12, Home, End, Ins and Del, and stays in place.
+- The key that hides the keyboard is the only one that is always blue. It fills the right end over
+  both rows. A swipe down anywhere on the keys does the same.
 - After a drag or a double tap, Copy appears beside the finger for four seconds. Paste brings
   over what was copied on the phone first.
 - In landscape, the column moves inwards when the camera housing is on its side.
 - A landscape keyboard can leave a small Android phone less than 190 dp. Its keys then stand
-  beside the picture in two rows of eight, and the pad is hidden until the keyboard closes.
+  beside the picture in two rows, and the pad is hidden until the keyboard closes.
 - Back on Android closes the keyboard or the panel, and otherwise opens the control center. An
   accidental edge swipe never ends the session.
 
@@ -173,6 +187,8 @@ on both platforms check that nothing overlaps.
   out over the first picture. Keep the decoder mounted during the transition.
 - Keep the last picture while reconnecting, slightly dimmed, with the status in a
   small bar at the top. Never replace it with a black screen.
+- All displays grows out of the picture on screen and shrinks back into it. The chosen display stays
+  in full size until its first picture arrives. With Reduce Motion it fades.
 - Switch only to enabled displays in the same Core session. Wait for the host
   to confirm the requested ID before resetting zoom. This leaves the host's
   privacy mode and monitor power settings unchanged.

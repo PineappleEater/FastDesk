@@ -347,23 +347,32 @@ enum StreamTool: Int, Identifiable {
 }
 
 struct UnlockSheet: View {
+    /// The saved password was sent and the computer stayed locked.
+    var refused = false
     let submit: (_ password: String, _ save: Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     @State private var save = true
+    @FocusState private var typing: Bool
 
     var body: some View {
         NavigationStack {
             Form {
-                Section(mobileActionLabel("Windows 登录密码", "Windows password")) {
+                Section {
                     SecureField(mobileActionLabel("密码或 PIN", "Password or PIN"), text: $password)
                         .textContentType(.password)
+                        .focused($typing)
+                        .submitLabel(.go)
+                        .onSubmit(send)
                     Toggle(mobileActionLabel("保存在这台设备上，下次自动解锁", "Save on this device and unlock automatically"), isOn: $save)
+                } header: {
+                    Text(mobileActionLabel("Windows 登录密码", "Windows password"))
+                } footer: {
+                    if refused {
+                        Text(mobileActionLabel("用保存的密码没能解锁，请重新输入。", "The saved password did not unlock the computer. Enter it again."))
+                    }
                 }
-                Button {
-                    dismiss()
-                    submit(password, save)
-                } label: {
+                Button(action: send) {
                     Text(mobileActionLabel("解锁", "Unlock")).font(.headline).frame(maxWidth: .infinity)
                 }
                 .disabled(password.isEmpty)
@@ -377,6 +386,13 @@ struct UnlockSheet: View {
             }
         }
         .presentationDetents([.medium])
+        .onAppear { typing = true }
+    }
+
+    private func send() {
+        guard !password.isEmpty else { return }
+        dismiss()
+        submit(password, save)
     }
 }
 
@@ -398,7 +414,7 @@ struct InputPanel: View {
                 }
             }
             .pickerStyle(.segmented)
-            ScrollSpeedRow()
+            ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
             HStack(spacing: 8) {
                 PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
@@ -448,8 +464,13 @@ struct TapMagnetRow: View {
     }
 }
 
+/// The speed of the input mode in use. The other modes keep theirs.
 struct ScrollSpeedRow: View {
-    @AppStorage(ScrollSpeed.key) private var speed = 1.0
+    @AppStorage private var speed: Double
+
+    init(mode: TouchControlMode) {
+        _speed = AppStorage(wrappedValue: ScrollSpeed.standard(mode), ScrollSpeed.key(mode))
+    }
 
     var body: some View {
         let title = mobileActionLabel("滚动速度", "Scroll speed")
@@ -491,8 +512,8 @@ struct DisplayPanel: View {
         VStack(spacing: 14) {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
             VStack(spacing: 8) {
-                if canFit {
-                    Picker(mobileActionLabel("画面比例", "Picture shape"), selection: $fitWindow) {
+                if core {
+                    Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
@@ -519,6 +540,26 @@ struct DisplayPanel: View {
 
     // MARK: Displays
 
+    /// The picture can only take the shape of this device on the virtual display, and that one is
+    /// then the only display: the computer's own are dark until the session ends.
+    private func fit(_ on: Bool) {
+        fitWindow = on
+        if on, options.displayMode != .superScreen { apply(.superScreen) }
+    }
+
+    /// In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
+    private func useOwn(_ display: RemoteDisplayInfo) {
+        guard core, !display.is_virtual else { return setEnabled(display, true) }
+        options.targetDisplayId = display.id
+        apply(.physical) {
+            // Windows may number the displays anew.
+            guard let shown = snapshot?.visibleDisplays,
+                  let same = shown.first(where: { $0.id == display.id }) ?? shown.first(where: { $0.name == display.name }),
+                  same.id != snapshot?.active_display_id else { return }
+            select(same)
+        }
+    }
+
     private func cards(_ displays: [RemoteDisplayInfo]) -> some View {
         let all = !guest && (snapshot?.visibleDisplays.count ?? 0) > 1
         return ViewThatFits(in: .horizontal) {
@@ -536,7 +577,7 @@ struct DisplayPanel: View {
     private func cardRow(_ displays: [RemoteDisplayInfo], all: Bool) -> some View {
         ForEach(displays) { display in
             let active = snapshot?.active_display_id == display.id
-            Button { display.isEnabled ? select(display) : setEnabled(display, true) } label: {
+            Button { display.isEnabled ? select(display) : useOwn(display) } label: {
                 card(display.name.isEmpty ? display.id : display.name,
                      display.isEnabled ? "\(display.width) × \(display.height)" : mobileActionLabel("已停用", "Off"),
                      active: active) {
@@ -555,6 +596,17 @@ struct DisplayPanel: View {
                     }
                 }
             }
+        }
+        if core, !guest, !options.displayMode.usesVirtualDisplay {
+            Button { apply(.superScreen) } label: {
+                card(mobileActionLabel("虚拟显示器", "Virtual"),
+                     fitWindow ? mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)") : mobileActionLabel("已停用", "Off"),
+                     active: false) {
+                    Image(systemName: "rectangle.dashed")
+                }
+            }
+            .opacity(0.5)
+            .accessibilityIdentifier("display.virtual")
         }
         if all {
             Button(action: showAll) {
@@ -695,7 +747,9 @@ struct DisplayPanel: View {
         if sharpnessChanged { restart() }
     }
 
-    private func apply(_ mode: DisplayModeOption) {
+    private func apply(_ mode: DisplayModeOption) { apply(mode, then: {}) }
+
+    private func apply(_ mode: DisplayModeOption, then done: @escaping () -> Void) {
         let previous = options.displayMode
         options.displayMode = mode
         options.privacyScreen = mode.hidesPhysicalDisplays
@@ -704,6 +758,7 @@ struct DisplayPanel: View {
                 try await sendDisplay()
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 refresh()
+                done()
             } catch {
                 options.displayMode = previous
                 notice(mobileActionLabel("显示器没有切换：\(error.localizedDescription)", "Could not change the display: \(error.localizedDescription)"))
