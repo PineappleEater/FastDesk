@@ -97,6 +97,7 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
                 os,
                 spec,
                 None,
+                false,
             )
             .await;
             if pair.is_err() {

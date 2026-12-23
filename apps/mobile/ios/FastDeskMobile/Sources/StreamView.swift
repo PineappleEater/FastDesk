@@ -1511,10 +1511,9 @@ struct StreamView: View {
     @State private var streamGeneration: UInt64 = 0
     @State private var audioGeneration: UInt64?
     @State private var isLeaving = false
-    @State private var reconnectAttempt: Int?
+    @State private var reconnecting = false
+    @StateObject private var link = LinkWatch()
     @State private var streamStartError: String?
-
-    private static let reconnectDelays: [UInt64] = [1, 2, 4]
 
     private let orbSize: CGFloat = 44
 
@@ -1700,7 +1699,7 @@ struct StreamView: View {
             // Fade the timeline above both the video and its controls so the pad
             // cannot flash into view first. Keep the shortcut reachable while connecting.
             ZStack {
-                if reconnectAttempt != nil || streamEnded {
+                if reconnecting || streamEnded {
                     streamLoadingOverlay
                 } else if !streamHasVideo {
                     ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
@@ -1788,7 +1787,7 @@ struct StreamView: View {
             stopLiveStream()
             if !isLeaving {
                 streamStatus = nil
-                reconnectAttempt = nil
+                reconnecting = false
                 streamStartError = streamStartError ?? mobileActionLabel("视频流已停止", "The picture stopped")
             }
         }
@@ -2379,15 +2378,23 @@ struct StreamView: View {
         return "\(w)×\(h) · \(options.fps)Hz · \(codec)"
     }
 
+    private var takenOver: String? {
+        streamStatus?.taken_over_by.map { name in
+            name.isEmpty ? mobileActionLabel("已被另一台设备接手", "Taken over by another device")
+                         : mobileActionLabel("已被 \(name) 接手", "Taken over by \(name)")
+        }
+    }
+
     private var streamLoadingOverlay: some View {
         VStack(spacing: 12) {
-            if let reconnectAttempt {
+            if reconnecting {
                 ProgressView().tint(.primary)
-                Text(mobileActionLabel("正在重新连接（\(reconnectAttempt)/\(Self.reconnectDelays.count)）", "Reconnecting (\(reconnectAttempt)/\(Self.reconnectDelays.count))"))
+                Text(link.online ? mobileActionLabel("正在重新连接", "Reconnecting")
+                                 : mobileActionLabel("没有网络，恢复后自动重连", "No network. Reconnects when it returns"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                 HStack(spacing: 12) {
-                    Button(mobileActionLabel("立即重试", "Try now"), action: retryManually)
+                    Button(mobileActionLabel("立即重试", "Try now"), action: link.nudge)
                         .mobileButton(prominent: true)
                     Button(mobileActionLabel("取消重连", "Stop reconnecting"), action: cancelReconnect)
                         .mobileButton()
@@ -2395,15 +2402,16 @@ struct StreamView: View {
                 }
                 .controlSize(.small)
             } else if streamEnded {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
                     .font(.title2)
                     .foregroundColor(.orange)
-                Text(streamStartError ?? streamStatus?.status_text ?? mobileActionLabel("视频流连接失败", "Could not connect"))
+                Text(streamStartError ?? takenOver ?? streamStatus?.status_text ?? mobileActionLabel("视频流连接失败", "Could not connect"))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
-                    Button(mobileActionLabel("重试连接", "Try again"), action: retryManually)
+                    Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                           action: retryManually)
                     .mobileButton(prominent: true)
                     .controlSize(.small)
 
@@ -2554,7 +2562,7 @@ struct StreamView: View {
         guard !isLeaving else { return }
         stopLiveStream()
         streamStatus = nil
-        reconnectAttempt = nil
+        reconnecting = false
         streamStartError = nil
         streamRequested = true
         streamRetryToken &+= 1
@@ -2564,7 +2572,7 @@ struct StreamView: View {
         streamRequested = false
         streamRetryToken &+= 1
         stopLiveStream()
-        reconnectAttempt = nil
+        reconnecting = false
         streamStartError = mobileActionLabel("已取消自动重连", "Reconnecting was stopped")
     }
 
@@ -2628,7 +2636,7 @@ struct StreamView: View {
         let clock = ContinuousClock()
         var healthySince: ContinuousClock.Instant?
         var sawCoreVideo = false
-        var attempts = 0
+        var plan = ReconnectPlan()
         var launchFailed = !startLiveStream(automatic: false)
 
         while canContinue() {
@@ -2658,11 +2666,11 @@ struct StreamView: View {
                     releaseInputState()
                     inputSession.acceptsInput = true
                 }
-                if reconnectAttempt != nil { reconnectAttempt = nil }
+                if reconnecting { reconnecting = false }
             }
             if healthy && isCore {
                 if let since = healthySince {
-                    if since.duration(to: clock.now) >= .seconds(5) { attempts = 0 }
+                    if since.duration(to: clock.now) >= .seconds(5) { plan.reset() }
                 } else {
                     healthySince = clock.now
                 }
@@ -2672,17 +2680,16 @@ struct StreamView: View {
 
             if terminal {
                 stopLiveStream()
-                guard sawCoreVideo, launchFailed || isCore,
-                      attempts < Self.reconnectDelays.count else {
-                    reconnectAttempt = nil
+                guard sawCoreVideo, launchFailed || isCore, status?.host_refused != true,
+                      status?.taken_over_by == nil,
+                      let delay = plan.next() else {
+                    reconnecting = false
                     return
                 }
 
-                let delay = Self.reconnectDelays[attempts]
-                attempts += 1
-                reconnectAttempt = attempts
+                reconnecting = true
                 do {
-                    try await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    if try await link.wait(delay) { plan.reset() }
                 } catch {
                     return
                 }
@@ -2804,6 +2811,7 @@ struct StreamView: View {
             fec_group_size: 4,
             unlock_password: savedUnlockPw,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC),
+            automatic: automatic,
             fallback_moonlight: fallbackMoonlight
         )
 

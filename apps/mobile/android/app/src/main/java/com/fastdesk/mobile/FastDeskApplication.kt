@@ -6,6 +6,10 @@ import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
 import android.net.RouteInfo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicInteger
 
 class FastDeskApplication : Application() {
     override fun onCreate() {
@@ -24,7 +28,14 @@ internal object NetworkChangeNotifications {
     @Volatile
     var notifyNativeCore: (() -> Unit)? = null
 
+    var online by mutableStateOf(true)
+        internal set
+
+    /** Counts reasons for the reconnect loop to try again now. */
+    val nudges = AtomicInteger()
+
     fun signal() {
+        nudges.incrementAndGet()
         try {
             notifyNativeCore?.invoke()
         } catch (_: UnsatisfiedLinkError) {
@@ -39,6 +50,7 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
     private var link: RouteProperties? = null
 
     override fun onAvailable(network: Network) {
+        NetworkChangeNotifications.online = true
         if (defaultNetwork != network) {
             defaultNetwork = network
             link = null
@@ -63,6 +75,7 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
         if (defaultNetwork == network) {
             defaultNetwork = null
             link = null
+            NetworkChangeNotifications.online = false
             NetworkChangeNotifications.signal()
         }
     }

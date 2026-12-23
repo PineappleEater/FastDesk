@@ -417,9 +417,10 @@ export interface ConnectStageEvent {
 }
 
 export interface StreamHealthEvent {
-  status: "connected" | "reconnecting" | "disconnected";
+  status: "connected" | "reconnecting" | "disconnected" | "taken_over";
   attempt: number;
   max_attempts: number;
+  /** For "taken_over", the name of the device now in control. */
   message: string;
 }
 

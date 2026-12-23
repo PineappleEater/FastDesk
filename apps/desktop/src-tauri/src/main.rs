@@ -6687,6 +6687,7 @@ async fn reconnect_active_core_session(
     app: &AppHandle,
     state: &AppState,
     expected_session_id: u64,
+    automatic: bool,
 ) -> Result<(), String> {
     struct ReconnectFlagReset<'a>(&'a AtomicBool);
     impl Drop for ReconnectFlagReset<'_> {
@@ -6840,7 +6841,7 @@ async fn reconnect_active_core_session(
 
             match core_sess
                 .client
-                .reconnect_connection(new_conn, next_spec.clone(), unlock_pw.clone())
+                .reconnect_connection(new_conn.clone(), next_spec.clone(), unlock_pw.clone(), automatic)
                 .await
             {
                 Ok(new_hello) => {
@@ -6982,8 +6983,13 @@ async fn reconnect_active_core_session(
                     return Ok(());
                 }
                 Err(_) => {
+                    let by = fastdesk_core_proto::session::turned_away_by(&new_conn).await;
                     if let Some(ep) = new_relay_ep {
                         ep.close().await;
+                    }
+                    if let Some(by) = by {
+                        report_taken_over(app, state, by).await;
+                        return Err("另一台设备正在控制这台电脑".into());
                     }
                 }
             }
@@ -7022,7 +7028,7 @@ async fn reconnect_active_stream(app: AppHandle, state: State<'_, AppState>) -> 
             .as_ref()
             .map(|m| m.session_id)
             .ok_or_else(|| "当前没有活跃远控会话".to_string())?;
-        reconnect_active_core_session(&app, &state, sid).await
+        reconnect_active_core_session(&app, &state, sid, false).await
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -7057,6 +7063,14 @@ async fn teardown_active_session(app: &AppHandle, state: &AppState) {
 async fn teardown_active_session_for(app: &AppHandle, state: &AppState, expected_session_id: u64) {
     let _op_guard = state.session_op_lock.lock().await;
     teardown_active_session_locked(app, state, Some(expected_session_id)).await;
+}
+
+/// Another device controls this computer now. Stay disconnected until the user
+/// takes it back. The message is that device's name.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+async fn report_taken_over(app: &AppHandle, state: &AppState, by: String) {
+    close_all_aux_windows(state).await;
+    emit_stream_health(app, "taken_over", 0, 0, by);
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -8502,7 +8516,12 @@ async fn open_stream_window(
                                                         last_app_rtt_ms = None;
                                                         last_pong_at = None;
                                                         let st = app_c.state::<AppState>();
-                                                        match reconnect_active_core_session(&app_c, &st, core_session_id).await {
+                                                        if let Some(by) = cli_c.taken_over_by() {
+                                                            health_notified_disconnected = true;
+                                                            report_taken_over(&app_c, &st, by).await;
+                                                            continue;
+                                                        }
+                                                        match reconnect_active_core_session(&app_c, &st, core_session_id, true).await {
                                                             Ok(()) => {
                                                                 health_notified_disconnected = false;
                                                                 if let Ok(g) = st.meta.lock() {

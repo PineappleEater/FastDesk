@@ -457,6 +457,7 @@ struct CoreStreamStartRequestModel: Codable {
     var fec_group_size: UInt8?
     var unlock_password: String?
     var wire_format: UInt8
+    var automatic: Bool
     var fallback_moonlight: StreamStartRequestModel?
 }
 

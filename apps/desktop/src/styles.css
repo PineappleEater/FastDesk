@@ -4970,7 +4970,14 @@ select {
   border-color: var(--danger-border);
 }
 
+.topbar-health-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .topbar-reconnect-btn {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;

@@ -8,6 +8,7 @@ pub mod lan_mdns;
 pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
+mod liveness;
 #[cfg(any(target_os = "android", test))]
 mod route_watch;
 pub mod sidecar;
@@ -1156,6 +1157,8 @@ mod tests {
             resume_session_id: None,
             requested: StreamSpec::default(),
             unlock_password: Some("pin-9527".into()),
+            knows_takeover: true,
+            automatic: false,
         };
         let dbg_str = format!("{hello:?}");
         assert!(dbg_str.contains("[REDACTED]"));
@@ -1673,6 +1676,7 @@ mod tests {
                 fec_group_size: Some(4),
                 unlock_password: None,
                 wire_format: WIRE_HVCC_AVCC,
+                automatic: false,
                 fallback_moonlight: None,
             };
 
@@ -1896,6 +1900,7 @@ mod tests {
                 fec_group_size: None,
                 unlock_password: None,
                 wire_format: WIRE_HVCC_AVCC,
+                automatic: false,
                 fallback_moonlight: None,
             };
             let err = connect_core(legacy_req)

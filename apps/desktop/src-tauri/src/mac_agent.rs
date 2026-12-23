@@ -547,6 +547,7 @@ async fn connect(app: &AppHandle, wanted: Option<&str>) -> Result<String, &'stat
     if open {
         return match current(&state) {
             Some(core) if ready(&core) => Ok(name),
+            Some(core) if same(&core) && core.client.taken_over_by().is_some() => Err("Another device took over this computer. Ask the user before taking it back in FastDesk."),
             Some(core) if same(&core) => Err("The remote desktop is open but locked, view-only or reconnecting. Ask the user, or try again shortly."),
             _ => Err("The user is connected to another computer in FastDesk. Ask before changing it."),
         };

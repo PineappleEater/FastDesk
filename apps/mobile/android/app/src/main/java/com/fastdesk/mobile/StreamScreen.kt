@@ -374,7 +374,7 @@ fun StreamScreen(
     var showGestureHelp by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
-    var reconnectAttempt by remember { mutableIntStateOf(0) }
+    var reconnecting by remember { mutableStateOf(false) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var showControlCenter by remember { mutableStateOf(false) }
     var overview by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
@@ -593,7 +593,10 @@ fun StreamScreen(
         audioPlayer.setBackgrounded(!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> audioPlayer.setBackgrounded(false)
+                Lifecycle.Event.ON_RESUME -> {
+                    audioPlayer.setBackgrounded(false)
+                    NetworkChangeNotifications.nudges.incrementAndGet()
+                }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     overview = null
@@ -759,7 +762,7 @@ fun StreamScreen(
         }
 
         clearRemoteInput(flushBeforeStop = true)
-        reconnectAttempt = 0
+        reconnecting = false
         if (reconnectCancelled) {
             nativeSession.stop()
             streamStatus = StreamStatusResp(stage = "stopped", status_text = words("已取消重连", "Reconnecting was stopped"))
@@ -830,12 +833,12 @@ fun StreamScreen(
         // Each attempt owns its decoder reader. Never replay an unlock password
         // or silently switch protocols after an established Core session drops.
         var established = false
-        var failures = 0
+        val reconnect = ReconnectPlan()
         usingCompatibleVideo = plan.startInCompatibility
         var compatibility = false
         while (isActive) {
-            val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps) else if (established) coreReq.copy(
-                unlock_password = null, fallback_moonlight = null
+            val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
+                unlock_password = null, fallback_moonlight = null, automatic = true
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -857,7 +860,7 @@ fun StreamScreen(
             if (launchResult?.ok != true || sessionGen <= 0L) {
                 // A rejected request has no new session generation to poll.
                 nativeSession.stop()
-                reconnectAttempt = 0
+                reconnecting = false
                 trace.failed()
                 streamStatus = StreamStatusResp(
                     stage = "error",
@@ -875,7 +878,7 @@ fun StreamScreen(
                 }
             }
             var healthySince = 0L
-            var retry = false
+            var retryIn: Long? = null
             try {
                 while (isActive) {
                     val st = withContext(Dispatchers.IO) {
@@ -904,9 +907,9 @@ fun StreamScreen(
                         if (st.stage == "error" || st.stage == "stopped") {
                             trace.failed()
                             clearRemoteInput(flushBeforeStop = true)
-                            retry = established && st.isCoreEngine() && failures < 3
-                            if (retry) failures++
-                            reconnectAttempt = if (retry) failures else 0
+                            val retry = established && st.isCoreEngine() && !st.hostRefused && st.takenOverBy == null
+                            retryIn = if (retry) reconnect.next() else null
+                            reconnecting = retryIn != null
                             nativeSession.stop()
                             break
                         }
@@ -940,10 +943,10 @@ fun StreamScreen(
                             if (!inputDispatcher.enabled && usingCompatibleVideo) toastMsg = context.getString(R.string.video_compatible)
                             inputDispatcher.enable()
                             established = st.isCoreEngine()
-                            reconnectAttempt = 0
+                            reconnecting = false
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (healthySince == 0L) healthySince = now
-                            if (now - healthySince >= 5_000L) failures = 0
+                            if (now - healthySince >= 5_000L) reconnect.reset()
                         } else {
                             if (inputDispatcher.enabled) {
                                 releaseKeyboard(stoppingStream = true)
@@ -965,8 +968,10 @@ fun StreamScreen(
                 usingCompatibleVideo = true
                 continue
             }
-            if (!retry) break
-            delay(1_000L shl (failures - 1))
+            val wait = retryIn ?: break
+            if (waitToReconnect(wait) { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }) {
+                reconnect.reset()
+            }
         }
     }
 
@@ -2222,13 +2227,13 @@ fun StreamScreen(
             }
         }
         androidx.compose.animation.AnimatedVisibility(
-            visible = !failed && reconnectAttempt == 0 && !pictureReady,
+            visible = !failed && !reconnecting && !pictureReady,
             enter = androidx.compose.animation.EnterTransition.None,
             exit = if (pictureReady) fadeOut(tween(240)) else androidx.compose.animation.ExitTransition.None
         ) {
             ConnectionTimeline(trace, if (liveLinkMode == "guest") "" else liveLinkBadge)
         }
-        if (failed || reconnectAttempt > 0) {
+        if (failed || reconnecting) {
             Surface(
                 color = Color.Transparent,
                 contentColor = Color.White,
@@ -2242,12 +2247,25 @@ fun StreamScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (reconnectAttempt > 0) {
-                        Text(words("连接中断，正在重连（$reconnectAttempt/3）", "Connection lost. Reconnecting ($reconnectAttempt/3)"), color = Color.White)
-                        OutlinedButton(onClick = { reconnectCancelled = true }) {
-                            Text(words("取消重连", "Stop reconnecting"), color = Color.White)
+                    if (reconnecting) {
+                        Text(
+                            if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting")
+                            else words("没有网络，恢复后自动重连", "No network. Reconnects when it returns"),
+                            color = Color.White
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
+                                Text(words("立即重试", "Try now"))
+                            }
+                            OutlinedButton(onClick = { reconnectCancelled = true }) {
+                                Text(words("取消重连", "Stop reconnecting"), color = Color.White)
+                            }
                         }
                     } else if (failed) {
+                        val takenOver = streamStatus?.takenOverBy?.let { name ->
+                            if (name.isEmpty()) words("已被另一台设备接手", "Taken over by another device")
+                            else words("已被 $name 接手", "Taken over by $name")
+                        }
                         Icon(
                             Icons.Outlined.WarningAmber,
                             contentDescription = null,
@@ -2255,14 +2273,14 @@ fun StreamScreen(
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
-                            streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
+                            takenOver ?: streamStatus?.status_text?.ifBlank { words("视频流连接失败", "Could not connect") } ?: words("视频流连接失败", "Could not connect"),
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Row {
                             Button(onClick = { reconnectCancelled = false; retryToken++ }) {
-                                Text(words("重试连接", "Try again"))
+                                Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
                             }
                             TextButton(onClick = onDisconnect) { Text(words("返回", "Back"), color = Color.White) }
                         }
@@ -2287,7 +2305,7 @@ fun StreamScreen(
                     effectiveStreamW, effectiveStreamH, st.live_fps, st.bitrate_mbps, codec
                 )
             } else {
-                "\${effectiveStreamW}×\${effectiveStreamH} · \${st?.target_fps ?: options.fps} Hz · $codec"
+                "${effectiveStreamW}×${effectiveStreamH} · ${st?.target_fps ?: options.fps} Hz · $codec"
             }
             StreamTopBar(
                 lens = lens,
