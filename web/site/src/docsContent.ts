@@ -139,7 +139,7 @@ export interface DocsContent {
 
 export const DOCS_CONTENT: Record<Lang, DocsContent> = {
   zh: {
-    versionLabel: "v0.3.20",
+    versionLabel: "v0.3.21",
     searchPlaceholder: "搜索权限、虚拟屏、快捷键或中继...",
     searchHint: "/",
     searchNoResults: "没有找到相关说明，试试输入 macOS、虚拟屏、快捷键、4:4:4 或中继。",
@@ -240,7 +240,7 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           checklist: [
             "目前提供未上架 App Store 的测试安装包（.ipa），可使用自己的免费 Apple ID 通过 Sideloadly、AltStore 或 SideStore 安装到手机或 iPad。",
             "在电脑上点「添加设备」显示二维码，用手机上的 FastDesk 扫码，再在电脑上核对代码并点「允许」。",
-            "针对 iPhone 竖屏、横屏与 iPad Pro 的尺寸专门调整了画面、悬浮工具条和触控板区域，单手或搭配键盘都能顺畅操作。",
+            "控制栏固定在画面旁边，不遮挡画面。竖屏在下方，横屏在左侧，也支持外接键盘和鼠标。",
           ],
           callout: {
             tone: "info",
@@ -257,12 +257,12 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
           checklist: [
             "下载并安装 APK（首次安装按系统提示允许来自当前来源的应用即可），在电脑上点「添加设备」，用手机扫码，再在电脑上核对代码并点「允许」。",
             "同一 Wi-Fi 下会毫秒级直连；出门使用 4G/5G 热点时会自动寻找直连通道，尽量绕开慢速公网中转。",
-            "连接桌面后默认点哪点哪，随时点击底部玻璃栏就能呼出虚拟键盘、快捷键或精准触控板鼠标。",
+            "连接后点哪里就点击哪里。键盘、触控板和其他功能都在画面旁边的控制栏里。",
           ],
           callout: {
-            tone: "warn",
-            title: "测试版覆盖安装提示",
-            body: "当前自动构建发布的 APK 为测试签名版本，以后正式发布换签名后需先卸载旧版再装新版；重装前记得先复制备份一下工作区口令。",
+            tone: "info",
+            title: "升级安装",
+            body: "应用会提示新版本，下载后直接覆盖安装，配对关系会保留。如果从早期的测试签名版本升级时提示签名冲突，需要先卸载旧版再重新配对，卸载前请备份工作区口令。",
           },
         },
       ],
@@ -345,17 +345,17 @@ export const DOCS_CONTENT: Record<Lang, DocsContent> = {
         {
           title: "点哪里点哪里（默认直触）",
           badge: "手指直接点击",
-          desc: "画面铺满整个手机或平板，手指轻触任何窗口按钮或代码行就能直接点击对应位置，没有任何挡视线的多余按键。",
+          desc: "画面铺满整个手机或平板，点哪里就点击哪里，单指滑动翻页，长按是右键。画面上没有多余的按键。",
         },
         {
-          title: "精准触控板与拖拽锁",
+          title: "带左右键的触控板",
           badge: "适合点细小按钮",
-          desc: "如果网页按钮或表格很小，展开底部的玻璃触控板后单指移动光标，用独立的左右键与「拖拽锁定」就能轻松划选文字或拖动窗口。",
+          desc: "如果网页按钮或表格很小，在「操作」里换成触控板。单指移动光标，双指轻点是右键。按住左键再用另一根手指滑动，就能选文字或拖动窗口。",
         },
         {
-          title: "虚拟键盘与常用快捷键条",
+          title: "系统键盘与电脑按键",
           badge: "随用随收起",
-          desc: "点击底部工具条随时打开键盘，上面备好了 Ctrl、Alt、Win、Esc 和一键呼出任务管理器按钮，横竖屏都能稳稳操作。",
+          desc: "点「键盘」就能用系统输入法打中文。上方两行电脑按键包括 Esc、Tab、Ctrl、Alt、Win、复制、粘贴和方向键。",
         },
       ],
     },
@@ -592,7 +592,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
   },
 
   en: {
-    versionLabel: "v0.3.20",
+    versionLabel: "v0.3.21",
     searchPlaceholder: "Search setup, virtual display, shortcuts...",
     searchHint: "/",
     searchNoResults: "No matching guide found. Try macOS, virtual display, shortcuts, 4:4:4, or relay.",
@@ -693,7 +693,7 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           checklist: [
             "Download the unsigned .ipa release and sideload it with a free Apple ID via Sideloadly, AltStore, or SideStore.",
             "Choose Add Device on your computer to show the QR code, scan it in FastDesk on the phone, then compare the code and choose Allow on the computer.",
-            "Layouts adapt automatically between iPhone Portrait, iPhone Landscape, and full-screen iPad Pro.",
+            "The controls stay beside the picture, below it in portrait and at the left in landscape. Hardware keyboards and mice work too.",
           ],
           callout: {
             tone: "info",
@@ -710,12 +710,12 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
           checklist: [
             "Install the universal APK directly (allow installing from your browser/files app when prompted), scan the QR code from Add Device on your computer, then compare the code and choose Allow there.",
             "Connects directly on the same Wi-Fi and automatically negotiates fast peer-to-peer links over cellular or external networks.",
-            "Tap anywhere on the remote desktop directly by default, or pop open the bottom glass bar anytime for the keyboard and precision trackpad.",
+            "Tap anywhere on the remote desktop to click there. The keyboard, the trackpad and everything else are in the bar beside the picture.",
           ],
           callout: {
-            tone: "warn",
-            title: "Preview APK Signing Note",
-            body: "Current preview APKs use a debug signature. Before switching to a final Play/release-signed build later, remember to back up your workspace passphrase.",
+            tone: "info",
+            title: "Updating the App",
+            body: "FastDesk offers new versions in the app and installs them over the old one, keeping your pairings. If Android reports a signature conflict with a very early preview build, back up your workspace passphrase, uninstall it and pair again.",
           },
         },
       ],
@@ -798,17 +798,17 @@ bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.
         {
           title: "Direct Touch (Default)",
           badge: "Tap Anywhere",
-          desc: "Desktop video fills the screen—tap directly on any icon, window button, or line of code to click right there.",
+          desc: "Tap anywhere to click there, slide one finger to scroll and hold for a right-click. No buttons cover the picture.",
         },
         {
-          title: "Precision Trackpad + Drag Lock",
+          title: "Trackpad with Mouse Keys",
           badge: "Tiny UI Targets",
-          desc: "Slide open the frosted trackpad pad to glide the cursor finely, complete with Left Click, Right Click, and Drag Lock.",
+          desc: "Switch to the trackpad under Input. Slide to move the pointer and tap with two fingers to right-click. Hold the left key and slide with another finger to select text or move a window.",
         },
         {
-          title: "Virtual Keyboard & Shortcut Strip",
+          title: "System Keyboard & PC Keys",
           badge: "Expandable Dock",
-          desc: "Summon the keyboard plus dedicated Ctrl, Alt, Win, Esc, and one-tap Task Manager keys in either portrait or landscape.",
+          desc: "Type with your system keyboard, including Chinese input. Two rows of PC keys above it have Esc, Tab, Ctrl, Alt, Win, Copy, Paste and arrows.",
         },
       ],
     },
