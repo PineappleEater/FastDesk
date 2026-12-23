@@ -2232,7 +2232,8 @@ struct StreamView: View {
         }()
 
         let trimmedInvite = config.inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
-        let savedUnlockPw = !lockedMeanwhile && canUnlock ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
+        // A wrong password must not go out with every retry: too many lock the account.
+        let savedUnlockPw = canUnlock && !lockedMeanwhile && (!automatic || sawDesktop) ? KeychainPasswordStore.load(for: peer.endpoint_id) : nil
 
         let fitting = adaptiveSize
         requestedFit = fitting

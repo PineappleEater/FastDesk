@@ -763,7 +763,8 @@ fun StreamScreen(
         var compatibility = false
         while (isActive) {
             val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
-                unlock_password = if (lockedMeanwhile) null else savedPassword(), fallback_moonlight = null, automatic = true,
+                // A wrong password must not go out with every retry: too many lock the account.
+                unlock_password = if (lockedMeanwhile || !sawDesktop) null else savedPassword(), fallback_moonlight = null, automatic = true,
                 network = NetworkChangeNotifications.kind
             ) else coreReq
             trace.beginStream()

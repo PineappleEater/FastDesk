@@ -73,8 +73,8 @@ point comes from absolute touches or accumulated relative movement starting at t
 
 ## Unlocking
 
-A saved Windows password goes out with every connection, also an automatic one, unless someone locked
-the computer during this visit. Without a saved password, or when the computer is still locked
+A saved Windows password goes out with the first connection. An automatic one repeats it only if the
+desktop was open before and nobody locked it since, so that a wrong password cannot lock the account. Without a saved password, or when the computer is still locked
 10 seconds later, ask once per visit with saving switched on. Never send the same password twice.
 
 ## Touch layouts
