@@ -2680,14 +2680,16 @@ struct StreamView: View {
 
             if terminal {
                 stopLiveStream()
-                guard sawCoreVideo, launchFailed || isCore, status?.host_refused != true,
+                guard launchFailed ? sawCoreVideo : isCore, status?.host_refused != true,
                       status?.taken_over_by == nil,
-                      let delay = plan.next() else {
+                      let delay = plan.next(opened: sawCoreVideo) else {
                     reconnecting = false
                     return
                 }
 
-                reconnecting = true
+                // Until the first picture, keep showing the connection steps.
+                reconnecting = sawCoreVideo
+                if !sawCoreVideo { streamStatus = nil }
                 do {
                     if try await link.wait(delay) { plan.reset() }
                 } catch {
@@ -2696,7 +2698,7 @@ struct StreamView: View {
                 guard canContinue() else { return }
                 streamStartError = nil
                 streamStatus = nil
-                launchFailed = !startLiveStream(automatic: true)
+                launchFailed = !startLiveStream(automatic: sawCoreVideo)
             } else {
                 do {
                     try await Task.sleep(nanoseconds: healthy ? 500_000_000 : 120_000_000)

@@ -26,6 +26,7 @@ pub mod punch;
 pub mod relay_proxy;
 pub mod rendezvous;
 pub mod device_group;
+pub mod diag;
 pub mod stun;
 pub mod tunnel;
 pub mod wol;

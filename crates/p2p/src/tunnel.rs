@@ -122,6 +122,18 @@ pub fn read_windows_service_host_endpoint_id() -> Option<String> {
     }
 }
 
+/// Where this process keeps its local files: ProgramData for the Windows service.
+pub(crate) fn diag_dir() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var("FASTDESK_DATA_DIR").ok().filter(|d| !d.trim().is_empty()) {
+        return Some(PathBuf::from(custom.trim()));
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var("USERNAME").is_ok_and(|u| u.ends_with('$') || u.eq_ignore_ascii_case("SYSTEM")) {
+        return Some(PathBuf::from(std::env::var("ProgramData").ok()?).join("FastDesk"));
+    }
+    Some(dirs::data_local_dir()?.join("FastDesk"))
+}
+
 pub fn load_or_create_secret_key(path: Option<&Path>) -> Result<SecretKey, String> {
     let target = path.map(PathBuf::from).unwrap_or_else(|| {
         if let Ok(custom) = std::env::var("FASTDESK_DATA_DIR") {

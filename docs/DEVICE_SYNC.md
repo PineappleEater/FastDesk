@@ -47,7 +47,10 @@ their normal local workspace file. Mobile clients keep credentials in the
 iOS Keychain or encrypted with an Android Keystore key.
 
 A host accepts managed connections only with a verified roster refreshed in
-the past 90 seconds. Removal takes effect on the next successful refresh.
+the past 90 seconds. Removal takes effect on the next successful refresh. The
+host refreshes every 20 seconds, and every 3 seconds after a failure. Without a
+fresh roster it makes a device with the workspace key wait up to 5 seconds for
+one, then closes with code 8, which tells the client that a retry may work.
 A stale host stops accepting managed connections and closes existing ones.
 Changes require the directory service. Removing a member cannot erase data
 it has already read, rotate the discovery secret on every device or revoke

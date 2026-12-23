@@ -2329,7 +2329,7 @@ async fn establish_core_session(
             endpoint.close().await;
             return Err(CoreConnectError {
                 message: "fastdesk-core/1 connect timed out".into(),
-                fallback_recommended: true,
+                fallback_recommended: false,
             });
         }
     };

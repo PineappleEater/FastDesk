@@ -11,6 +11,10 @@ struct ReconnectPlanTests {
         precondition(plan.next() == nil)
         plan.reset()
         precondition(plan.next() == 0)
+        plan.reset()
+        var first: [Double] = []
+        while let delay = plan.next(opened: false) { first.append(delay) }
+        precondition(first == [0, 1, 2])
 
         func due(_ waited: Double, online: Bool = true, visible: Bool = true, nudged: Bool = false) -> Bool {
             ReconnectPlan.due(waited: waited, delay: 8, online: online, visible: visible, nudged: nudged)
