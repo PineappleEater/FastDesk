@@ -28,6 +28,7 @@ pub mod rendezvous;
 pub mod device_group;
 pub mod diag;
 pub mod stun;
+mod stale;
 pub mod tunnel;
 pub mod wol;
 pub use iroh;

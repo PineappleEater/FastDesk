@@ -25,6 +25,8 @@ All notable changes to FastDesk are documented in this file.
 - A computer that just started, woke up or was updated lets your devices in as soon as it has checked the list in My devices, instead of turning them away. Mac and Windows look it up again and retry for 20 seconds, and phones try three times. FastDesk no longer switches to the old compatible engine unless the computer needs it.
 - Text you copy on the computer is ready to paste on your phone or tablet right away, and so are images on iPhone and iPad. You no longer fetch it from the Clipboard page. A Copy key above the keyboard copies the selection. On Windows and Linux hosts it does not stop a running program the way Ctrl+C can in a terminal.
 - On iPhone and iPad, the letters of an unfinished Chinese or Japanese word show above the keyboard, and FastDesk tells you when typed text did not reach the computer.
+- Connecting right after a computer restarts, updates or changes networks no longer follows its old address for up to 18 seconds.
+- Unlocking a Windows computer while connecting no longer waits for the lock screen process to exit, which took most of a second.
 - A small `connection.log` on each computer records when connections start, fail and end. It stays on the computer and contains no addresses, keys or passwords.
 - In full screen on Mac and Windows, the top bar stays visible while the connection is lost.
 
