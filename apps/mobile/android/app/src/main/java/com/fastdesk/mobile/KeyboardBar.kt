@@ -117,7 +117,7 @@ internal fun KeyboardBar(
                                     BarKey.Copy -> words("复制", "Copy")
                                     BarKey.Paste -> words("粘贴", "Paste")
                                     else -> "Fn"
-                                }, MaterialTheme.typography.labelLarge, Modifier.padding(horizontal = 2.dp), color)
+                                }, MaterialTheme.typography.labelLarge, Modifier.padding(horizontal = 1.dp), color)
                                 if (state == StickyState.LOCKED) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)
                                     .size(14.dp, 2.dp).background(color, CircleShape))
                             }

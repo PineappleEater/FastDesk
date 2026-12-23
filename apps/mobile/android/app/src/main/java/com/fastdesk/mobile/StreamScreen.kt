@@ -606,7 +606,14 @@ fun StreamScreen(
     val nav = WindowInsets.navigationBars
     val navBottom = nav.getBottom(density)
     val navSpace = if (navBottom > with(density) { 32.dp.roundToPx() }) navBottom else 0
-    val safeInsets = WindowInsets.statusBars.only(WindowInsetsSides.Top)
+    val activity = remember(context) {
+        generateSequence<Context>(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>().firstOrNull()
+    }
+    // Before Android 11 a hidden status bar still reports its height. In a split window it stays.
+    val statusBar = if (android.os.Build.VERSION.SDK_INT >= 30 || activity?.isInMultiWindowMode == true) WindowInsets.statusBars
+        else WindowInsets(0)
+    val safeInsets = statusBar.only(WindowInsetsSides.Top)
         .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
         .union(nav.only(WindowInsetsSides.Horizontal))
         .union(WindowInsets(bottom = navSpace))
@@ -1363,7 +1370,7 @@ fun StreamScreen(
     // They then stand beside the picture instead of under it.
     val aboveIme = (rootSizePx.height - safeIme).coerceAtLeast(1)
     val keysBeside = typing && landscape && aboveIme / density.density in 100f..190f
-    val keysWidth = with(density) { if (keysBeside) minOf(rootSizePx.width * 0.45f, 360.dp.toPx()).roundToInt() else rootSizePx.width }
+    val keysWidth = with(density) { if (keysBeside) minOf(rootSizePx.width * 0.5f, 360.dp.toPx()).roundToInt() else rootSizePx.width }
     val canvas = if (keyboardVisible) {
         if (keysBeside) android.graphics.Rect(0, 0, rootSizePx.width - keysWidth, aboveIme)
         else android.graphics.Rect(0, 0, rootSizePx.width, (aboveIme - accessoryHeightPx).coerceAtLeast(1))
@@ -1440,10 +1447,6 @@ fun StreamScreen(
         else pad.mouseKeys(inputWidth / density.density, inputHeight / density.density)
             .let { it?.first?.toPixels(density.density) to it?.second?.toPixels(density.density) }
 
-    val activity = remember(context) {
-        generateSequence<Context>(context) { (it as? ContextWrapper)?.baseContext }
-            .filterIsInstance<Activity>().firstOrNull()
-    }
     var pendingOrientation by remember { mutableStateOf<Int?>(null) }
     val originalOrientation = remember(activity) { activity?.requestedOrientation }
     DisposableEffect(activity) {
