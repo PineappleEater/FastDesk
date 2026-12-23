@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 
 enum RustBridgeError: LocalizedError {
@@ -1080,6 +1081,21 @@ final class TouchTranslatorWrapper {
             fastdesk_mobile_touch_tick_long_press(handle, nowMs, outBuf.baseAddress, outBuf.count)
         }
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    /// Call before the only finger lifts. Sends its tap to a small target right beside it.
+    func aimTap(at point: CGPoint, picture: () -> CVPixelBuffer?) {
+        var ahead: [Float] = [0, 0, 0]
+        guard let handle, fastdesk_mobile_touch_tap_ahead(handle, Float(point.x), Float(point.y), &ahead),
+              let picture = picture() else { return }
+        let (w, h) = (Float(CVPixelBufferGetWidth(picture)), Float(CVPixelBufferGetHeight(picture)))
+        let reach = ahead[2] * w
+        let (x, y) = (Int(min(ahead[0] * w, w - 1)), Int(min(ahead[1] * h, h - 1)))
+        guard let patch = TapMagnet.patch(of: picture, x: x, y: y, radius: Int((reach * 4).rounded(.up))) else { return }
+        var (toX, toY) = (x - patch.left, y - patch.top)
+        if fastdesk_mobile_tap_attract(patch.luma, patch.width, patch.height, reach, &toX, &toY) {
+            fastdesk_mobile_touch_aim_tap(handle, (Float(toX + patch.left) + 0.5) / w, (Float(toY + patch.top) + 0.5) / h)
+        }
     }
 
     func setDragLock(_ enabled: Bool) -> [DecodedInputEvent] {

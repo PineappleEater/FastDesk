@@ -180,6 +180,7 @@ struct HomeSettings: View {
                     }
                     Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
                     ScrollSpeedRow()
+                    TapMagnetRow()
                 }
                 Section(mobileActionLabel("我的设备", "My devices")) {
                     Button { devices.presented = true } label: {

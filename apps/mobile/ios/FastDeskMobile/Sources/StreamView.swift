@@ -2091,6 +2091,13 @@ struct StreamView: View {
         .disabled(!streamHasVideo)
         .opacity(streamHasVideo ? 1 : 0.55)
 
+        quickBarItem(icon: "doc.on.doc", label: mobileActionLabel("复制", "Copy")) {
+            copySelection()
+            collapseFloatingMenuIfOpen()
+        }
+        .disabled(!streamHasVideo)
+        .opacity(streamHasVideo ? 1 : 0.55)
+
         Menu {
             Picker(mobileActionLabel("操作方式", "Input mode"), selection: $options.touchMode) {
                 ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
