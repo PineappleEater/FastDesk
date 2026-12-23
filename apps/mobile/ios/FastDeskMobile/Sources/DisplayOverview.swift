@@ -8,62 +8,6 @@ extension CoreDisplaysSnapshotModel {
     }
 }
 
-struct DisplayPicker: View {
-    let snapshot: CoreDisplaysSnapshotModel?
-    let allowOverview: Bool
-    let overview: () -> Void
-    let settings: () -> Void
-    let select: (RemoteDisplayInfo) -> Void
-
-    var body: some View {
-        let screens = snapshot?.active == true ? snapshot?.displays ?? [] : []
-        let multiple = allowOverview && (snapshot?.visibleDisplays.count ?? 0) > 1
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if multiple {
-                    Button(action: overview) {
-                        Label(mobileActionLabel("全部显示器", "All displays"), systemImage: "rectangle.split.2x1")
-                            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    Divider()
-                }
-                ForEach(screens) { screen in
-                    let active = snapshot?.active_display_id == screen.id
-                    Button { select(screen) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: active ? "checkmark" : "display")
-                                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                                .frame(width: 22)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(screen.name.isEmpty ? screen.id : screen.name).lineLimit(1)
-                                Text(screen.resolutionLabel).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .disabled(!screen.isEnabled || screen.id.isEmpty)
-                    .accessibilityIdentifier("display." + screen.id)
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                }
-                if !screens.isEmpty { Divider() }
-                Button(action: settings) {
-                    Label(mobileActionLabel("显示设置", "Display settings"), systemImage: "slider.horizontal.3")
-                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-            }
-            .buttonStyle(.plain)
-            .font(.subheadline)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 6)
-        }
-        .frame(width: 266)
-        .frame(maxHeight: min(322, CGFloat(screens.count) * 54 + (multiple ? 108 : 60)))
-    }
-}
-
 struct DisplayOverview: View {
     let snapshot: CoreDisplaysSnapshotModel
     let generation: UInt64
@@ -81,7 +25,7 @@ struct DisplayOverview: View {
                 Button { reset &+= 1 } label: {
                     Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
                 }
-                .accessibilityLabel(mobileActionLabel("显示完整桌面", "Fit desktop"))
+                .accessibilityLabel(mobileActionLabel("显示完整画面", "Show the whole picture"))
                 .accessibilityIdentifier("overview.fit")
                 Button(action: dismiss) { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel(mobileActionLabel("关闭", "Close"))

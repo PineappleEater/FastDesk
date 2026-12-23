@@ -44,7 +44,7 @@ struct FileTransferSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(mobileActionLabel("关闭", "Close")) { dismiss() }
+                        Button(mobileActionLabel("完成", "Done")) { dismiss() }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         PhotosPicker(
@@ -122,7 +122,7 @@ struct FileTransferSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             }
 
             if isUploading {
@@ -135,7 +135,7 @@ struct FileTransferSheet: View {
                             .lineLimit(1)
                         Spacer()
                         Text("\(Int(uploadProgress * 100))%")
-                            .font(.system(.caption2, design: .monospaced))
+                            .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.secondary)
                     }
                     ProgressView(value: uploadProgress)
@@ -149,7 +149,7 @@ struct FileTransferSheet: View {
             if let cur = listing?.current_dir {
                 HStack {
                     Text(cur)
-                        .font(.system(.caption2, design: .monospaced))
+                        .font(.system(.caption, design: .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -161,7 +161,7 @@ struct FileTransferSheet: View {
 
             if isLoading {
                 Spacer()
-                ProgressView(mobileActionLabel("正在读取远端目录...", "Loading…"))
+                ProgressView(mobileActionLabel("正在读取文件夹…", "Loading…"))
                 Spacer()
             } else {
                 List {
@@ -182,7 +182,7 @@ struct FileTransferSheet: View {
                                         .foregroundColor(.primary)
                                         .lineLimit(1)
                                     Text(entry.formattedSize)
-                                        .font(.caption2)
+                                        .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
@@ -359,7 +359,7 @@ struct FileTransferSheet: View {
 
     private func download(_ entry: RemoteFileEntry) async {
         do {
-            statusText = mobileActionLabel("正在拉取 \(entry.name)...", "Downloading \(entry.name)…")
+            statusText = mobileActionLabel("正在下载 \(entry.name)…", "Downloading \(entry.name)…")
             let data = try await RustCoreBridge.downloadFile(
                 baseURL: baseURL,
                 trustToken: trustToken,
@@ -379,7 +379,7 @@ struct FileTransferSheet: View {
 private struct BarSurface: ViewModifier {
     let on: Bool
     func body(content: Content) -> some View {
-        if on { content.remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous)) } else { content }
+        if on { content.remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)) } else { content }
     }
 }
 
@@ -429,9 +429,9 @@ struct ClipboardSyncSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section(mobileActionLabel("即时双向同步", "Sync now")) {
+                Section(mobileActionLabel("剪贴板", "Clipboard")) {
                     if !sessionReady {
-                        Text(mobileActionLabel("等待串流连接…", "Waiting for the connection…")).font(.caption)
+                        Text(mobileActionLabel("等待连接…", "Waiting for the connection…")).font(.caption)
                     } else if busy {
                         ProgressView(mobileActionLabel("正在同步…", "Syncing…"))
                     }
@@ -439,7 +439,7 @@ struct ClipboardSyncSheet: View {
                         Button {
                             Task { await pushFromPasteboard() }
                         } label: {
-                            Label(mobileActionLabel("发送本机剪贴板", "Send this clipboard"), systemImage: "arrow.up.doc")
+                            Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -449,7 +449,7 @@ struct ClipboardSyncSheet: View {
                         Button {
                             Task { await pullFromHost() }
                         } label: {
-                            Label(mobileActionLabel("拉取桌面剪贴板", "Get the remote clipboard"), systemImage: "arrow.down.doc")
+                            Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
                                 .font(.caption.weight(.medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -459,8 +459,8 @@ struct ClipboardSyncSheet: View {
                     .padding(.vertical, 4)
 
                     HStack {
-                        TextField(mobileActionLabel("直接输入文本推送到远端...", "Type text to send…"), text: $composeText)
-                        Button(mobileActionLabel("推送", "Send")) {
+                        TextField(mobileActionLabel("输入要发送的文字…", "Type text to send…"), text: $composeText)
+                        Button(mobileActionLabel("发送", "Send")) {
                             let txt = composeText
                             Task { await pushText(txt, clearEditor: true) }
                         }
@@ -477,9 +477,9 @@ struct ClipboardSyncSheet: View {
                     }
                 }
 
-                Section(mobileActionLabel("本次会话同步记录", "This session")) {
+                Section(mobileActionLabel("这次连接的记录", "This connection")) {
                     if history.isEmpty {
-                        Text(mobileActionLabel("暂无同步记录", "Nothing yet"))
+                        Text(mobileActionLabel("还没有记录", "Nothing yet"))
                             .font(.caption)
                             .foregroundColor(.secondary)
                     } else {
@@ -487,11 +487,11 @@ struct ClipboardSyncSheet: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(item.direction)
-                                        .font(.caption2.weight(.semibold))
+                                        .font(.caption.weight(.semibold))
                                         .foregroundColor(.accentColor)
                                     Spacer()
                                     Text(item.timeString)
-                                        .font(.caption2)
+                                        .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
                                 Text(item.preview)
@@ -524,14 +524,14 @@ struct ClipboardSyncSheet: View {
             defer { busy = false }
             do {
                 try await RustCoreBridge.pushClipboardPNG(baseURL: baseURL, trustToken: trustToken, data: png)
-                record(dir: mobileActionLabel("手机 → 桌面", "Phone → Computer"), kind: "image", preview: mobileActionLabel("[图片 · \(png.count / 1024) KB]", "[Image · \(png.count / 1024) KB]"))
-                statusText = mobileActionLabel("已推送本机图片到桌面剪贴板", "Image sent to the remote clipboard")
+                record(dir: mobileActionLabel("手机 → 电脑", "Phone → Computer"), kind: "image", preview: mobileActionLabel("[图片 · \(png.count / 1024) KB]", "[Image · \(png.count / 1024) KB]"))
+                statusText = mobileActionLabel("图片已发送到电脑", "Image sent to the computer")
             } catch {
                 statusText = error.localizedDescription
             }
             return
         }
-        statusText = mobileActionLabel("本机剪贴板为空", "This clipboard is empty")
+        statusText = mobileActionLabel("这台设备的剪贴板是空的", "This clipboard is empty")
     }
 
     private func pushText(_ txt: String, clearEditor: Bool = false) async {
@@ -543,8 +543,8 @@ struct ClipboardSyncSheet: View {
                 baseURL: baseURL, trustToken: trustToken, text: txt, coreGeneration: coreGeneration
             )
             if clearEditor, composeText == txt { composeText = "" }
-            record(dir: mobileActionLabel("手机 → 桌面", "Phone → Computer"), kind: "text", preview: txt)
-            statusText = mobileActionLabel("已推送文本到桌面剪贴板", "Text sent to the remote clipboard")
+            record(dir: mobileActionLabel("手机 → 电脑", "Phone → Computer"), kind: "text", preview: txt)
+            statusText = mobileActionLabel("文字已发送到电脑", "Text sent to the computer")
         } catch {
             statusText = error.localizedDescription
         }
@@ -561,20 +561,20 @@ struct ClipboardSyncSheet: View {
                 sinceSha: ""
             )
             guard res.changed == true, let payload = res.payload else {
-                statusText = mobileActionLabel("远端剪贴板无更新", "Nothing new on the remote clipboard")
+                statusText = mobileActionLabel("电脑的剪贴板没有新内容", "Nothing new on the computer")
                 return
             }
             guard payload.putOnPasteboard() else {
-                statusText = mobileActionLabel("远端剪贴板内容无法解析或暂不支持", "This clipboard content is not supported")
+                statusText = mobileActionLabel("不支持电脑剪贴板里的这种内容", "This clipboard content is not supported")
                 return
             }
             if let txt = payload.text {
-                record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "text", preview: txt)
-                statusText = mobileActionLabel("已拉取文本到本机剪贴板", "Text copied to this device")
+                record(dir: mobileActionLabel("电脑 → 手机", "Computer → Phone"), kind: "text", preview: txt)
+                statusText = mobileActionLabel("文字已复制到这台设备", "Text copied to this device")
             } else {
                 let data = payload.png ?? Data()
-                record(dir: mobileActionLabel("桌面 → 手机", "Computer → Phone"), kind: "image", preview: mobileActionLabel("[截图 · \(data.count / 1024) KB]", "[Image · \(data.count / 1024) KB]"))
-                statusText = mobileActionLabel("已拉取图片到本机剪贴板", "Image copied to this device")
+                record(dir: mobileActionLabel("电脑 → 手机", "Computer → Phone"), kind: "image", preview: mobileActionLabel("[截图 · \(data.count / 1024) KB]", "[Image · \(data.count / 1024) KB]"))
+                statusText = mobileActionLabel("图片已复制到这台设备", "Image copied to this device")
             }
         } catch {
             statusText = error.localizedDescription

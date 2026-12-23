@@ -33,9 +33,9 @@ func mobileRouteLabel(
     case "campus":
         route = mobileActionLabel("校园网直连", "Campus", preferredLanguage: preferredLanguage)
     case "relay":
-        route = mobileActionLabel("加密中继", "Relay", preferredLanguage: preferredLanguage)
+        route = mobileActionLabel("中继", "Relay", preferredLanguage: preferredLanguage)
     default:
-        route = mobileActionLabel("P2P 直连", "P2P", preferredLanguage: preferredLanguage)
+        route = mobileActionLabel("直连", "Direct", preferredLanguage: preferredLanguage)
     }
     if let rttMs {
         return "\(route) · \(rttMs) ms"

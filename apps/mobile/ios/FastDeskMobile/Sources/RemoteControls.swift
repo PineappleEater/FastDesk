@@ -1,4 +1,20 @@
 import SwiftUI
+import UIKit
+
+/// The only three corner sizes. Round controls use Circle or Capsule.
+enum Corner {
+    /// Chips and small pictures.
+    static let small: CGFloat = 8
+    /// Tiles, cards and rows of buttons.
+    static let medium: CGFloat = 14
+    /// Panels, bars and the pad.
+    static let large: CGFloat = 24
+}
+
+/// What to call the device in the user's hand.
+@MainActor var deviceWord: String {
+    UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : mobileActionLabel("手机", "phone")
+}
 
 /// Only for controls floating over a desktop or thumbnail. Keep the video layer
 /// intact and let the compositor sample it, even while the controls move.
@@ -62,14 +78,8 @@ struct TrackpadControls: View {
     let mode: TouchControlMode
     let videoSize: CGSize
     let zoom: CGFloat
-    private var zoomed: Bool { zoom > 1.02 }
     let landscape: Bool
     let typing: Bool
-    let topBar: Bool
-    let edges: EdgeInsets
-    let toggleOrientation: () -> Void
-    let toggleKeyboard: () -> Void
-    let toggleFit: () -> Void
     let mouseKey: (UInt8, Bool) -> Void
     let stopScroll: () -> Void
     let coast: (CGFloat) -> Void
@@ -79,127 +89,20 @@ struct TrackpadControls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let rail = landscape && mode == .trackpadRelative ? TrackpadLayout.rail : 0
-            let inputSize = CGSize(width: max(1, proxy.size.width - rail), height: proxy.size.height)
-            let pad = TrackpadLayout(in: inputSize, video: videoSize, zoom: zoom,
+            let pad = TrackpadLayout(in: proxy.size, video: videoSize, zoom: zoom,
                                      enabled: mode == .trackpadRelative, landscape: landscape, typing: typing)
-            ZStack(alignment: .bottomLeading) {
-                if pad.visible {
-                    padSurface(pad, height: pad.onRight ? proxy.size.height : pad.surface(safeBottom: edges.bottom))
-                        .frame(width: pad.onRight ? pad.right : proxy.size.width,
-                               height: pad.onRight ? proxy.size.height : pad.bottom, alignment: .top)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                }
-                if landscape {
-                    let reservedTop: CGFloat = topBar ? 58 : 0
-                    let space = max(1, proxy.size.height - reservedTop)
-                    // Keep the middle of the physical edge clear for the sensor housing.
-                    if !typing && proxy.size.height >= 352 && UIDevice.current.userInterfaceIdiom == .phone {
-                        VStack(spacing: 0) {
-                            railButtons(top: true, bottom: false)
-                                .remoteSurface(Capsule())
-                            Spacer(minLength: 0)
-                            keyboardButton
-                            if mode != .directTouch {
-                                leftKey.frame(width: 52, height: max(60, proxy.size.height / 2 - 66 - 12 - 50))
-                                    .padding(.top, 6)
-                            }
-                        }
-                        .padding(.vertical, 12)
-                        .frame(width: TrackpadLayout.rail, height: proxy.size.height)
-                    } else {
-                        VStack(spacing: 8) {
-                            ViewThatFits(in: .vertical) {
-                                railButtons().fixedSize(horizontal: false, vertical: true)
-                                ScrollView(.vertical, showsIndicators: false) { railButtons() }
-                            }
-                            .frame(width: 48)
-                            .remoteSurface(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            if mode != .directTouch && !typing && space >= 232 {
-                                leftKey.frame(width: 52, height: min(120, space - 164))
-                            }
-                        }
-                        .frame(width: TrackpadLayout.rail, height: space)
-                        .padding(.leading, edges.leading)
-                    }
-                } else if pad.visible {
-                    HStack(spacing: 8) {
-                        rotateButton
-                        fitButton
-                        keyboardButton
-                    }
-                    .padding(.leading, 18)
-                    .padding(.bottom, TrackpadLayout.lift(edges.bottom))
-                } else {
-                    rotateButton
-                        .padding(.leading, 12).padding(.bottom, max(8, edges.bottom))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        }
-    }
-
-    private func railButtons(top: Bool = true, bottom: Bool = true) -> some View {
-        VStack(spacing: 0) {
-            if top {
-                railIcon("rotate.left", mobileActionLabel("切换竖屏", "Switch to portrait"), toggleOrientation)
-                    .accessibilityIdentifier("stream.rotate")
-                railIcon(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                         zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop") : mobileActionLabel("填满画面", "Fill video area"), toggleFit)
-            }
-            if bottom {
-                railIcon("keyboard", mobileActionLabel("键盘", "Keyboard"), toggleKeyboard)
+            if pad.visible {
+                padSurface(pad, height: pad.onRight ? proxy.size.height : pad.surface)
+                    .frame(width: pad.onRight ? pad.right : proxy.size.width,
+                           height: pad.onRight ? proxy.size.height : pad.bottom, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
         }
-        .padding(.vertical, 4)
-        .frame(width: 48)
-    }
-
-    private func railIcon(_ symbol: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .medium))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-    }
-
-    private var leftKey: some View {
-        MouseKey(title: mobileActionLabel("左键", "Left")) { mouseKey(1, $0) }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .remoteSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var rotateButton: some View {
-        Button(action: toggleOrientation) {
-            Image(systemName: landscape ? "rotate.left" : "rotate.right")
-                .font(.system(size: 18, weight: .medium))
-            .frame(width: 44, height: 44)
-            .contentShape(Circle())
-            .remoteSurface(Circle(), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("stream.rotate")
-        .accessibilityLabel(landscape ? mobileActionLabel("切换竖屏", "Switch to portrait")
-                                       : mobileActionLabel("切换横屏", "Switch to landscape"))
-    }
-
-    private var fitButton: some View {
-        padButton(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                  label: zoomed ? mobileActionLabel("显示完整桌面", "Fit desktop")
-                                : mobileActionLabel("填满画面", "Fill video area"),
-                  action: toggleFit)
-    }
-
-    private var keyboardButton: some View {
-        padButton("keyboard", label: mobileActionLabel("键盘", "Keyboard"), action: toggleKeyboard)
     }
 
     private func padSurface(_ pad: TrackpadLayout, height: CGFloat) -> some View {
-        let keys = landscape || typing ? 0 : pad.keys(safeBottom: edges.bottom)
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let keys = landscape || typing ? 0 : pad.keys
+        let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
         return HStack(spacing: 8) {
             // All pointer contacts outside the scroll strip reach the canvas.
             ZStack {
@@ -250,17 +153,15 @@ struct TrackpadControls: View {
         .frame(height: landscape ? max(0, height - 16) : height)
         .padding(.top, 8)
     }
+}
 
+/// The left mouse key under the column of controls in landscape.
+struct LeftMouseKey: View {
+    let press: (Bool) -> Void
 
-    private func padButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .remoteSurface(Circle(), interactive: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
+        MouseKey(title: mobileActionLabel("左键", "Left"), press: press).clipShape(shape).remoteSurface(shape)
     }
 }
 
@@ -347,7 +248,7 @@ struct GestureGuide: View {
                                        "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."))
             }
         }
-        .navigationTitle(mobileActionLabel("手势指南", "Gestures"))
+        .navigationTitle(mobileActionLabel("手势说明", "Gestures"))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

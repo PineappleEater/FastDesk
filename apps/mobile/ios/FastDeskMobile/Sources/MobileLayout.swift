@@ -25,12 +25,10 @@ func isWindowsDesktop(_ os: String) -> Bool {
     return lower.contains("win") && !lower.contains("darwin")
 }
 
-/// The leading rail is outside the video/input view. The trackpad is inside
-/// that view so a drag can continue across its boundary. Keyboard height
-/// never decides which edge the controls use.
+/// The trackpad is inside the video/input view so a drag can continue across
+/// its boundary. The buttons are outside, see DockLayout. Keyboard height
+/// never decides which edge the pad uses.
 struct TrackpadLayout {
-    static let rail: CGFloat = 60
-    static let row: CGFloat = 44
     static let gap: CGFloat = 8
     let viewport: CGSize
     let maximumViewport: CGSize
@@ -52,8 +50,6 @@ struct TrackpadLayout {
         }
         let aspect = video.width > 0 && video.height > 0 ? video.width / video.height : 0
         if landscape {
-            // The 60pt rail and 180pt pad together cost the same width as
-            // the previous single 240pt pad. Use spare room for the pad.
             let minimum = min(180, w * 0.40)
             maximumViewport = CGSize(width: w - minimum, height: h)
             right = aspect > 0 && !typing ? max(minimum, w - h * aspect * max(1, zoom)) : minimum
@@ -61,40 +57,30 @@ struct TrackpadLayout {
         } else {
             // One thumb's reach. The rest stays with the picture, whose empty
             // border is room for a second hand to zoom.
-            bottom = min(340, h * 0.37)
+            bottom = min(260, h * 0.34)
             maximumViewport = CGSize(width: w, height: h - bottom)
             right = 0
         }
         viewport = CGSize(width: w - right, height: h - bottom)
     }
 
-    static func lift(_ safeBottom: CGFloat) -> CGFloat { max(12, safeBottom) }
-
-    /// Height of the portrait pad with its two mouse keys, above the button row.
-    func surface(safeBottom: CGFloat) -> CGFloat {
-        max(0, bottom - Self.lift(safeBottom) - Self.row - 2 * Self.gap)
-    }
+    /// Height of the portrait pad with its two mouse keys.
+    var surface: CGFloat { max(0, bottom - Self.gap) }
 
     /// Zero while the window is too short for keys, for example above the keyboard.
-    func keys(safeBottom: CGFloat) -> CGFloat {
-        let height = surface(safeBottom: safeBottom)
-        return height < 150 ? 0 : min(56, max(44, height * 0.22))
-    }
+    var keys: CGFloat { surface < 150 ? 0 : min(56, max(44, surface * 0.22)) }
 }
 
-/// Use the stable video area, before zoom and keyboard insets. The quality
+/// Use the stable picture area, before zoom and keyboard insets. The quality
 /// preset supplies a pixel budget, not a fixed orientation.
 struct DesktopSize: Equatable {
     let width: Int
     let height: Int
 
-    static func matching(window: CGSize, separate: Bool, limit: Int) -> Self? {
-        let wide = window.width > window.height
-        let size = CGSize(width: window.width - (wide && separate ? TrackpadLayout.rail : 0),
-                          height: window.height)
+    static func matching(canvas size: CGSize, landscape: Bool, separate: Bool, limit: Int) -> Self? {
         guard size.width > 1, size.height > 1 else { return nil }
         let area = TrackpadLayout(in: size, video: CGSize(width: 0, height: 0), zoom: 1, enabled: separate,
-                                  landscape: wide).maximumViewport
+                                  landscape: landscape).maximumViewport
         let scale = CGFloat(limit) / max(area.width, area.height)
         func aligned(_ length: CGFloat) -> Int { Int((length * scale / 8).rounded()) * 8 }
         return Self(width: max(640, aligned(area.width)), height: max(480, aligned(area.height)))

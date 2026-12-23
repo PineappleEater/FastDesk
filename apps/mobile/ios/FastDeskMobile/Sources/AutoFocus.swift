@@ -5,7 +5,6 @@ import Foundation
 struct AutoFocus {
     // The names under which earlier versions stored the choice.
     static let enabledKey = "voice.focusEnabled", scaleKey = "voice.focusScale"
-    static let scales: [Double] = [1.25, 1.5, 1.75, 2]
     static let delay: TimeInterval = 2
     var pointer = CGPoint(x: 0.5, y: 0.5)
 

@@ -114,7 +114,7 @@ struct HomeView: View {
     }
 
     private var devicesLabel: some View { Label(mobileActionLabel("设备", "Devices"), systemImage: "desktopcomputer") }
-    private var settingsLabel: some View { Label(mobileActionLabel("设置", "Settings"), systemImage: "slider.horizontal.3") }
+    private var settingsLabel: some View { Label(mobileActionLabel("设置", "Settings"), systemImage: "gearshape") }
 
     private var deviceList: some View {
         DeviceListView(config: config, knownPeers: knownPeers, namespaceId: namespaceId, peers: $peers, page: $page,
@@ -156,6 +156,10 @@ struct HomeTitle: ToolbarContent {
     }
 }
 
+enum KeyMapping {
+    static let capsLockKey = "remote.keys.capsLockAsEsc", commandKey = "remote.keys.commandAsControl"
+}
+
 struct HomeSettings: View {
     @EnvironmentObject private var devices: MyDevices
     @Binding var themePreference: ThemePreference
@@ -164,6 +168,8 @@ struct HomeSettings: View {
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
     @AppStorage("remote.fitWindow") private var fitWindow = false
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
+    @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
+    @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage(AppLanguage.key) private var language = ""
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -178,7 +184,7 @@ struct HomeSettings: View {
                         Text(mobileActionLabel("画质", "Quality"))
                         Text(verbatim: resolution).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    Toggle(mobileActionLabel("虚拟屏适应窗口", "Fit virtual display to window"), isOn: $fitWindow)
+                    Toggle(mobileActionLabel("画面适应\(deviceWord)", "Fit the picture to the \(deviceWord)"), isOn: $fitWindow)
                     ScrollSpeedRow()
                     TapMagnetRow()
                 }
@@ -189,6 +195,10 @@ struct HomeSettings: View {
                     if ownWorkspace {
                         Button(action: onEditWorkspace) { row(mobileActionLabel("工作区", "Workspace"), "key") }
                     }
+                }
+                Section(mobileActionLabel("外接键盘", "Hardware keyboard")) {
+                    Toggle(mobileActionLabel("Caps Lock 当作 Esc", "Caps Lock as Esc"), isOn: $capsLockAsEsc)
+                    Toggle(mobileActionLabel("控制 Windows 时 ⌘ 当作 Ctrl", "⌘ as Ctrl on Windows"), isOn: $swapCmdCtrl)
                 }
                 Section(mobileActionLabel("通用", "General")) {
                     Picker(selection: $language) {
@@ -203,7 +213,12 @@ struct HomeSettings: View {
                     } label: { Label(mobileActionLabel("外观", "Appearance"), systemImage: "circle.lefthalf.filled") }
                     NavigationLink {
                         GestureGuide()
-                    } label: { Label(mobileActionLabel("手势指南", "Gestures"), systemImage: "hand.draw") }
+                    } label: { Label(mobileActionLabel("手势说明", "Gestures"), systemImage: "hand.draw") }
+                    if let last = ConnectionTrace.last {
+                        NavigationLink {
+                            ConnectionHistory(trace: last)
+                        } label: { Label(mobileActionLabel("上次连接的记录", "Last connection"), systemImage: "clock") }
+                    }
                     UpdateAction(row: true)
                     Link(destination: URL(string: "https://fastdesk.pages.dev")!) {
                         row(mobileActionLabel("官网", "Website"), "safari")
@@ -223,14 +238,14 @@ struct HomeSettings: View {
         let title = mobileActionLabel("操作方式", "Input mode")
         if typeSize >= .xxLarge {
             Picker(title, selection: $touch) {
-                ForEach(TouchControlMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                ForEach(TouchControlMode.allCases, id: \.rawValue) { Text($0.name(landscape: false)).tag($0.rawValue) }
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title)
                 Picker(title, selection: $touch) {
                     ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
-                        Text(mobileActionLabel(mode.title, mode.shortTitle)).accessibilityLabel(mode.title).tag(mode.rawValue)
+                        Text(mode.name(landscape: false)).tag(mode.rawValue)
                     }
                 }
                 .pickerStyle(.segmented)
