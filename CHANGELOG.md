@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-24
+
 ### Changed
 
 - While connected, phones and tablets have one fixed bar with five buttons: Display, Rotate, the control center, Input and Keyboard. It sits under the picture in portrait and at the left in landscape, where it folds away. It replaces the floating shortcut, its More menu, the display button at the top right and the optional top bar, and never covers the picture.

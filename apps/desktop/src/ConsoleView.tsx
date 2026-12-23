@@ -6315,7 +6315,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.20"}
+                                FastDesk v{appVer?.version || "0.3.21"}
                               </span>
                               {localBuild}
                             </div>
@@ -6848,7 +6848,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: "var(--fs-md)" }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.20"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.21"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6947,8 +6947,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} className="fd-ok-icon" />
                         <span style={{ fontWeight: "var(--fw-strong)" }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.20"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.20"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.21"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.21"})`
                           )}
                         </span>
                       </div>

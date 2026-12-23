@@ -49,7 +49,7 @@
 - **A display that fits the client.** On Windows hosts, FastDesk adds a virtual display at your client's resolution and refresh rate and turns the physical monitors off. You can switch back to the physical monitors at any time and black out the host's screen while you work.
 - **Several monitors.** Switch between remote monitors from the toolbar or with `Ctrl+Alt+1..9` (`⌃⌘1..9` on a Mac), or open two monitors in separate windows.
 - **Everyday tools.** Two-way clipboard for text and images, file transfer, port forwarding saved per device, Cmd↔Ctrl mapping, Windows 11 lock-screen unlock in about 0.7 s, Wake-on-LAN and five GPU display filters.
-- **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with a row of PC keys (Esc, Tab, Ctrl, Alt, Win and arrows). They also work with hardware keyboards and mice and include a terminal for the host.
+- **Phones and tablets.** The iOS, iPadOS and Android apps use the system keyboard, including Chinese input, with two rows of PC keys (Esc, Tab, Ctrl, Alt, Win, Copy, Paste and arrows). The controls stay beside the picture. They also work with hardware keyboards and mice and include a terminal for the host.
 
 <p align="center">
   <picture>
