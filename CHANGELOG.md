@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The website and README are rewritten in plain product language around what FastDesk is built for: high bitrates and frame rates, weak networks, and control from phones and tablets. They now show landscape photography and a game, with enlarged comparisons of bitrate and color. The website runs the desktop app's own interface, so visitors can try its colors, transparency, corners and dark mode, and it shows the Liquid Glass panels on the phone and the display filters.
+
 ## [0.3.22] - 2026-12-24
 
 ### Changed

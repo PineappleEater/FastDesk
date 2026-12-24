@@ -4,14 +4,15 @@
   <a href="https://fastdesk.pages.dev/?lang=zh">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-zh-dark.webp" />
-      <img src="assets/github/hero-zh-light.webp" alt="FastDesk。离开座位，电脑还在手边。一台电脑和一部 iPhone 显示着同一个终端。" width="100%" />
+      <img src="assets/github/hero-zh-light.webp" alt="FastDesk，高画质开源远程桌面。桌面端和一部 iPhone 显示着同一台电脑。" width="100%" />
     </picture>
   </a>
 </p>
 
 <p align="center">
-  FastDesk 是开源的远程桌面。<br />
-  用手机、iPad 或另一台电脑，接着用你的 Mac 和 Windows。
+  FastDesk 是一款开源远程桌面，支持 Windows、macOS、iOS、iPadOS 和 Android。<br />
+  针对高码率、高帧率画面深度优化，在弱网环境下保持流畅，<br />
+  并为手机和平板重新设计了操作方式。
 </p>
 
 <p align="center">
@@ -28,122 +29,135 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=16141b" alt="LINUX DO 社区" /></a>
 </p>
 
-## 点下去，画面就跟上来
+## 4:4:4 全彩画质，最高 200 Mbps
 
-两台设备直接通信，每秒最多 120 帧。网络差也尽量不卡，断了自己接回来。
+FastDesk 完整传输画面中的色彩信息，无论是风景照片、游戏画面还是设计图纸，都能保留丰富的细节与准确的颜色。
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/clicks-zh-dark.webp" />
-  <img src="assets/github/clicks-zh-light.webp" alt="24 次点击的延迟分布，中位数 31 毫秒，21 次不到 50 毫秒" width="100%" />
-</picture>
+<img src="assets/github/game-zh.webp" alt="游戏画面的局部放大对比：FastDesk 200 Mbps 与普通 10 Mbps" width="100%" />
 
-<sub>一次实测里的全部 24 次点击，慢放 50 倍。每个点是一次点击等到新画面的时间，单位毫秒。</sub>
+| 色彩格式 | 刷新率 | 码率 | 直连延迟 |
+| :---: | :---: | :---: | :---: |
+| **4:4:4 10-bit** | **最高 120 Hz** | **最高 200 Mbps** | **约 30 毫秒** |
 
-| | 实测 |
-| --- | --- |
-| **点击到新画面到达** | 一半在 31 毫秒以内，24 次里有 21 次不到 50 毫秒 |
-| **帧率** | 每秒 119 帧，99.9% 的画面都送到了 |
-| **10 秒内重新连上** | 桌面还在原处，约 0.5 秒就有画面 |
-| **很差的中继线路** | 每秒 57–59 帧，慢 0.2 秒以内。改进之前是每秒 3 帧，慢 5 秒多 |
+采用 4:4:4 时，一个像素宽的彩色线条也能保持原有颜色，适合制图、设计与文字处理。
+
+| FastDesk，4:4:4 | 普通 4:2:0 |
+| :---: | :---: |
+| <img src="assets/github/drawing-444.webp" alt="图纸中的红、紫、青色文字，边缘清晰" width="100%" /> | <img src="assets/github/drawing-420.webp" alt="同样的文字，颜色暗淡发糊" width="100%" /> |
+
+- **硬件编解码**：由显卡完成编码与解码，降低延迟和处理器占用。
+- **虚拟显示器**：按当前设备的屏幕比例创建显示器，画面完整填充，没有黑边。
+- **游戏鼠标模式**：支持相对鼠标移动，适用于需要转动视角的 3D 游戏。
+
+## 弱网环境下保持流畅
+
+FastDesk 持续监测网络状况，结合前向纠错、丢包重传与自适应码率，在带宽不足时优先保证操作响应。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/weak-zh-dark.webp" />
-  <img src="assets/github/weak-zh-light.webp" alt="同一个页面在滚动：那台电脑上、现在的 FastDesk、改进之前" width="100%" />
+  <img src="assets/github/weak-zh-light.webp" alt="1.5 Mbps 带宽下同一页面的滚动画面：远程电脑、FastDesk、优化前的版本" width="100%" />
 </picture>
 
-<sub>2026 年 12 月实测。延迟和帧率：RTX 5090 笔记本连到 M4 Pro 的 Mac，校园网 Wi-Fi，点对点直连，2560 × 1600，4:4:4 10-bit，延迟不含本机解码和显示。重连从线路接通算起，10 次的中位数。弱网是本机模拟的线路：1.5 Mbps，往返 200 毫秒，丢包 0.5%，动图按测到的帧率和延迟重放。详见[弱网测试](docs/WEAK_NETWORK_TESTING.md)（英文）。</sub>
+- **自动重连**：网络中断后自动恢复连接，期间保留最后一帧画面。
+- **快速恢复**：网络恢复后，约半秒即可重新显示画面。
+- **备用连接**：信号不佳时同时建立备用连接，自动选用可用线路。
 
-## 三种操作方式，随时换
+<details>
+<summary><strong>测试条件</strong></summary>
 
-看网页、改表格、点很小的图标，顺手的方式不一样。在**操作**里点一下就能换，选过的会记住。
+以下数据测于 2026 年 12 月。
+
+- **延迟与帧率**：RTX 5090 笔记本连接 M4 Pro 的 Mac，校园网 Wi-Fi，点对点直连，2560 × 1600，4:4:4 10-bit。24 次点击中，从点击到新画面到达的中位数为 31 毫秒，不含本机解码与显示。帧率为每秒 119 帧。
+- **码率**：手动设置最高 200 Mbps，4:4:4 自动模式最高 80 Mbps。
+- **恢复连接**：从线路重新可用时开始计算，取 10 次的中位数。
+- **弱网**：在本机模拟 1.5 Mbps 带宽、200 毫秒往返延迟与 0.5% 丢包，动图按测得的帧率与延迟还原。详见[弱网测试](docs/WEAK_NETWORK_TESTING.md)（英文）。
+- **画面对比**：每组均由同一画面分别编码后放大，未作修饰。
+
+</details>
+
+## 为触控设计的操作方式
+
+三种触控模式适应不同的使用场景，可在操作过程中随时切换。
 
 | 直接触控 | 下方触控板 | 全屏触控板 |
 | :---: | :---: | :---: |
-| <img src="assets/github/mode-direct-zh.webp" alt="直接触控：滑动翻页，拖动选中一句话，点任务栏打开终端" width="100%" /> | <img src="assets/github/mode-pad-zh.webp" alt="下方触控板：移动光标，按左键打开表格，按右键出菜单，用滚动条翻页" width="100%" /> | <img src="assets/github/mode-full-zh.webp" alt="全屏触控板：手指在下方滑动，光标点中上方的小图标，双指轻点出右键菜单" width="100%" /> |
-| 看网页、点按钮，最快 | 要用左右键，或者一次用很久 | 目标很小，手指不想挡住它 |
-| 滑动翻页，轻点就是点那里，点一下再按住是拖动 | 滑动移动光标，有左键、右键和滚动条 | 在任何位置滑都能移动光标，轻点单击，双指轻点右键 |
+| <img src="assets/github/mode-direct-zh.webp" alt="直接触控：滑动滚动页面，点按后按住选中一句话，轻点任务栏打开游戏" width="100%" /> | <img src="assets/github/mode-pad-zh.webp" alt="下方触控板：移动指针，左键单击，右键打开菜单，用滚动条滚动页面" width="100%" /> | <img src="assets/github/mode-full-zh.webp" alt="全屏触控板：手指在屏幕下方滑动，指针点中上方的小图标，双指轻点打开右键菜单" width="100%" /> |
+| 像使用手机应用一样浏览网页、点击按钮 | 配备左右按键与滚动条，适合长时间使用 | 手指不会遮挡目标，适合精细操作 |
 
-## 在手机上，把电脑上的事做完
+- **按钮吸附**：点击位置略有偏差时，自动对准附近的按钮。适用于 iOS 17.4 及以上的 iPhone 和 iPad。
+- **剪贴板互通**：在手机与电脑之间直接复制和粘贴。
+- **原生输入法**：使用手机自带的输入法，确认候选词后发送至电脑。
+- **完整按键**：键盘上方提供 Esc、Ctrl、Alt、Win、方向键与 F1–F12。
+- **操作时放大**：移动指针或输入文字时，自动放大指针附近的画面。适用于 iPhone 和 iPad。
+- **滚动速度**：每种触控模式均可单独调整滚动速度。
 
-电脑界面是给鼠标设计的。我们重做了手指的操作方式，先让这五件事顺手。
+### iPad 专属布局
 
-<p align="center">
-  <img src="assets/github/phone-tap-zh.webp" alt="点在小按钮旁边，也会点中那个按钮" width="32.6%" />
-  <img src="assets/github/phone-copy-zh.webp" alt="选中文字后，手指旁边出现复制按钮" width="32.6%" />
-  <img src="assets/github/phone-type-zh.webp" alt="用拼音打字，选好词才送到电脑" width="32.6%" />
-  <img src="assets/github/phone-page-zh.webp" alt="用滚动条翻长页面" width="49.2%" />
-  <img src="assets/github/phone-agent-zh.webp" alt="AI 询问是否提交，点一下回答" width="49.2%" />
-</p>
-
-- **点中小按钮。** 落在按钮旁边空白处的点击，会自动点中那个按钮。需要 iOS 17.4 及以上，可以关闭。
-- **选中，复制。** 拖过一段文字，手指旁边就会出现“复制”。电脑上复制的内容，手机上直接就能粘贴。
-- **打中文。** 用你手机上的输入法，拼音、手写、听写都行。手机上没有的 Esc、Ctrl 和方向键，排成两行放在键盘上方。
-- **翻长页面。** 在画面上滑动就能翻页，也可以换成触控板，有左右键和滚动条。
-- **给 AI 回话。** 让 Codex 或 Claude Code 在电脑上继续干活。它停下来问你时，看一眼结果，点一下确认。
-
-手机上还有这些：放大后拖到边缘，画面跟着走；滚动速度自己调；在 iPhone 和 iPad 上，移动光标或打字时，指针附近可以自动放大。
-
-## iPad 横过来，就是一台电脑
+画面居中显示，按键与触控板分列两侧，双手握持即可操作。同时支持外接键盘与鼠标。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/ipad-zh-dark.webp" />
-  <img src="assets/github/ipad-zh-light.webp" alt="FastDesk 在 iPad 上显示 Windows 桌面，左侧是控制栏，右侧是触控板和滚动条" width="100%" />
+  <img src="assets/github/ipad-zh-light.webp" alt="FastDesk 在 iPad 上显示 Windows 桌面，左侧是控制栏与左键，右侧是触控板与滚动条" width="100%" />
 </picture>
 
-画面、触控板和左键各在一边，也可以接上键盘和鼠标。连接 Windows 时，FastDesk 会按 iPad 的尺寸新建一块屏幕，画面不变形，也没有黑边。
+## 液态玻璃与个性化外观
 
-## 从另一台电脑连过去，字还是清楚的
+在 macOS 26、iOS 26 及更高版本中，FastDesk 采用系统原生的液态玻璃材质。强调色、窗口背景、透明度与圆角均可自由调整。
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/desk-zh-dark.webp" />
-  <img src="assets/github/desk-zh-light.webp" alt="FastDesk 桌面端，左侧是设备列表，中间是工作室电脑的实时画面" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/look-zh-dark.webp" />
+  <img src="assets/github/look-zh-light.webp" alt="FastDesk 桌面端的外观设置，依次展示四组配色" width="100%" />
 </picture>
 
-- **最高 120 Hz，保留完整的色彩细节。** 小字、代码和中文笔画，看起来和坐在那台电脑前一样。
-- **多台显示器。** 点一下切换屏幕，也可以把两块屏幕放在两个窗口里。
-- **文件和剪贴板。** 文字、图片和文件，两边直接互传。
-- **防窥。** 你在远处操作时，那台电脑的屏幕保持全黑。
-- **Mac 和 Windows 互通。** `⌘ C` 自动对应 `Ctrl C`。
-- **其他常用功能。** 终端、端口转发、网络唤醒，以及解锁锁屏的 Windows 电脑。
+- **颜色**：提供七种强调色与七种窗口背景，也可以选择任意自定义颜色。
+- **透明度**：主窗口与侧边栏的透明度可分别调整。
+- **窗口材质**：Windows 11 支持亚克力与云母两种系统材质。
+- **画面滤镜**：提供锐化、暖色、深色、鲜艳与单色五种滤镜，强度可调。
 
-差别在彩色的字上。很多远程桌面为了省流量，把颜色的分辨率减掉一半以上。FastDesk 默认不减，设备不支持时会自动换成兼容的格式。
+手机端的控制中心、显示设置与操作设置同样采用液态玻璃材质，打开面板时仍可看到远程画面。
 
-| FastDesk，4:4:4 10-bit | 常见做法，4:2:0 8-bit |
-| :---: | :---: |
-| <img src="assets/github/chroma-444-zh.png" alt="红、绿、蓝色终端文字，边缘清晰" width="100%" /> | <img src="assets/github/chroma-420-zh.png" alt="同样的文字，颜色发糊" width="100%" /> |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/glass-zh-dark.webp" />
+  <img src="assets/github/glass-zh-light.webp" alt="手机端的控制中心、显示与操作面板悬浮在远程画面之上" width="100%" />
+</picture>
 
-<sub>同一帧画面分别用 x265 编码，放大后对比，没有修饰。</sub>
+## 完整的远程办公功能
 
-## 也可以把电脑交给 AI
+| | | |
+| --- | --- | --- |
+| **多显示器**<br />随时切换显示器，或使用两个窗口同时查看。 | **文件传输**<br />在设备之间直接收发文件。 | **剪贴板同步**<br />自动同步文字与图片。 |
+| **防窥模式**<br />远程操作期间，被控电脑的屏幕保持全黑。 | **快捷键映射**<br />在 Mac 与 Windows 之间自动转换常用快捷键。 | **远程终端**<br />无需打开桌面，即可运行命令。 |
+| **端口转发**<br />在本机访问远程电脑上的网络服务。 | **远程唤醒**<br />唤醒局域网中处于睡眠状态的电脑。 | **自动解锁**<br />连接时自动解锁已授权的 Windows 电脑。 |
+
+## 支持 AI 智能体接入
+
+macOS 版内置 MCP 服务。获得授权后，Codex、Claude Code 等工具可以查看远程画面、操作键盘与鼠标、运行命令并传输文件。每台电脑单独授权；检测到本地键盘或鼠标操作时，AI 自动暂停。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/ai-zh-dark.webp" />
-  <img src="assets/github/ai-zh-light.webp" alt="FastDesk 设置里的 AI 页面，每台电脑有一个开关" width="100%" />
+  <img src="assets/github/ai-zh-light.webp" alt="FastDesk 设置中的 AI 页面，每台电脑有独立的开关" width="100%" />
 </picture>
-
-在 Mac 上给一台电脑打开开关，Codex、Claude Code 等 AI 应用就能连上它：看画面、点鼠标、运行命令、传文件。每台电脑只授权一次，随时可以关掉。你一动键盘或鼠标，AI 就停下来等你。
 
 ```bash
 codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp
 ```
 
-打开后，这台 Mac 上的所有程序都能使用那台电脑，AI 看到的内容也可能发给它的服务商。打开前请先看 [AI 与 MCP 配置](docs/local-agent.md)（英文）。
+启用后，这台 Mac 上的所有程序均可使用已授权的电脑，AI 看到的内容也可能发送给其服务商。详见 [AI 与 MCP 配置](docs/local-agent.md)（英文）。
 
-## 连接只属于你
+## 端到端加密，源代码公开
 
-- **没有账号。** 扫一下二维码，两边核对 8 位代码，点**允许**就配好了。
-- **优先直连。** 两台设备直接通信，实在连不通时才走中继。
-- **端到端加密。** 密钥在你的设备上生成，也只留在你的设备上。中继只能看到加密后的数据。
-- **中继可以自己架，也可以不用。** 一台小服务器就能[运行](#自建中继)，也可以完全关掉中继。
-- **免费，代码全部公开。** GPL-3.0 许可，没有付费版。
+- **优先直连**：两台设备优先直接通信，无法直连时才使用中继，中继仅转发加密数据。
+- **自建中继**：可[部署自己的中继服务器](#自建中继)，也可以完全关闭中继。
+- **扫码配对**：扫描二维码并核对配对码即可完成授权，无需账号。
+- **GPL-3.0 许可**：客户端与中继服务器的代码全部公开。FastDesk 免费使用，没有付费版本。
 
 ## 下载
 
 | | 下载 | 安装前 |
 | --- | --- | --- |
-| **macOS** 13+<br />Apple Silicon | [FastDesk.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | 暂未经过 Apple 公证。首次打开时，在“系统设置 → 隐私与安全性”里允许一次，或运行 `xattr -cr /Applications/FastDesk.app`。 |
-| **Windows** 10/11<br />x64 | [安装包](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [免安装 ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | 安装包会装好后台服务、虚拟显示驱动和防火墙规则。免安装版适合用来控制别的电脑；要让它被控制，请运行 `bootstrap_host.ps1`。 |
-| **iPhone、iPad**<br />iOS 16+ | [FastDesk.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | 还没有上架 App Store。用 AltStore、SideStore 或 Sideloadly 和你的 Apple ID 安装，也可以用 Xcode 编译。 |
+| **macOS** 13+<br />Apple Silicon | [FastDesk.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | 尚未经过 Apple 公证。首次打开时请在“系统设置 → 隐私与安全性”中选择允许，或运行 `xattr -cr /Applications/FastDesk.app`。 |
+| **Windows** 10/11<br />x64 | [安装包](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [免安装 ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | 安装包已包含后台服务、虚拟显示驱动与防火墙规则。免安装版适合用于控制其他电脑；如需被控制，请运行 `bootstrap_host.ps1`。 |
+| **iPhone、iPad**<br />iOS 16+ | [FastDesk.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | 尚未上架 App Store。请通过 AltStore、SideStore 或 Sideloadly 使用 Apple ID 安装，也可以使用 Xcode 编译。 |
 | **Android** 8.0+ | [FastDesk.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | 支持 `arm64-v8a` 和 `x86_64`。从 v0.3.18 或更早的版本升级，请先看[安卓升级说明](apps/mobile/ANDROID_RELEASE.md)（英文）。 |
 | **Linux**<br />仅中继 | [fastdesk-server](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | 可选的[中继和设备发现服务](#自建中继)。暂无 Linux 桌面版。 |
 
@@ -151,7 +165,7 @@ codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-des
 
 ## 快速上手
 
-1. 先在要控制的电脑上安装 FastDesk，再装到你手边的设备上。
+1. 先在被控电脑上安装 FastDesk，再安装到用于控制的设备。
 2. 在电脑上点**添加设备**，用手机扫描二维码。如果另一台也是电脑，就复制邀请粘贴过去。邀请 5 分钟内有效。
 3. 确认两边显示的 8 位代码相同，再点**允许**。
 4. 在设备列表里打开那台电脑。
@@ -306,6 +320,7 @@ iOS（`xcodegen`）和 Android（`cargo-ndk`）的构建步骤见 [CONTRIBUTING.
 - [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示驱动）与 [Sunshine](https://github.com/LizardByte/Sunshine)：虚拟显示驱动与兼容被控端（GPL-3.0）
 - [iroh](https://github.com/n0-computer/iroh)：直连优先的 QUIC 网络与 NAT 穿透
 - [Tauri](https://tauri.app)：控制台和顶栏使用的跨平台框架
+- 图片：[张掖国家地质公园彩虹山](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg)，作者 Raul-David Serban，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)，有裁切；[Veloren](https://veloren.net) 游戏画面，作者 Veloren 社区，GPL-3.0
 
 ## 开源协议
 

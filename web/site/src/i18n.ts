@@ -4,10 +4,11 @@ export interface SiteCopy {
   pageTitle: string;
   pageDescription: string;
   nav: {
-    speed: string;
+    quality: string;
+    weak: string;
     phone: string;
-    desktop: string;
-    ai: string;
+    look: string;
+    more: string;
     downloads: string;
     docs: string;
     menu: string;
@@ -81,21 +82,26 @@ export interface SiteCopy {
   };
   footer: {
     left: string;
-    docsLink: string;
-    privacyLink: string;
-    right: string;
+    tagline: string;
+    /** Plain text, or text with a link. */
+    credits: (string | [string, string])[];
+    columns: { title: string; links: [name: string, to: string][] }[];
   };
 }
 
+const PHOTO = "https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg";
+const CC_BY = "https://creativecommons.org/licenses/by/3.0/";
+
 export const COPY: Record<Lang, SiteCopy> = {
   zh: {
-    pageTitle: "FastDesk · 离开座位，电脑还在手边",
-    pageDescription: "开源的远程桌面。用手机、iPad 或另一台电脑，接着用你的 Mac 和 Windows。免费，端到端加密，不用注册账号。",
+    pageTitle: "FastDesk - 高画质开源远程桌面",
+    pageDescription: "FastDesk 是一款开源远程桌面软件，针对高码率、高帧率画面、弱网连接与手机控制深度优化。支持 Windows、macOS、iOS、iPadOS 和 Android，免费使用。",
     nav: {
-      speed: "性能",
-      phone: "手机和 iPad",
-      desktop: "电脑",
-      ai: "AI",
+      quality: "画质",
+      weak: "弱网",
+      phone: "触控",
+      look: "外观",
+      more: "功能",
       downloads: "下载",
       docs: "文档",
       menu: "主导航",
@@ -107,12 +113,12 @@ export const COPY: Record<Lang, SiteCopy> = {
       pageTitle: "隐私政策 · FastDesk",
       versionNote: "更新日期：2026-12-09 · FastDesk 全平台",
       title: "FastDesk 隐私政策",
-      lead: "FastDesk 是一款以本地控制与端到端加密为核心的开源远程桌面软件。我们不设云端账号体系，不收集任何遥测或分析数据，所有连接密钥均仅保存在你自己的设备上。",
+      lead: "FastDesk 是一款以本地控制与端到端加密为核心的开源远程桌面软件。我们不设云端账号体系，不收集任何遥测或分析数据，所有连接密钥均仅保存在您自己的设备上。",
       tocLabel: "隐私政策目录",
       summaryCards: [
         {
           title: "无需注册云端账号",
-          desc: "不要求手机号、邮箱或第三方登录；没有官方用户数据库，也不维护你的设备列表。",
+          desc: "不要求手机号、邮箱或第三方登录；没有官方用户数据库，也不维护您的设备列表。",
         },
         {
           title: "无埋点、无分析、无广告",
@@ -132,7 +138,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         lead: "本政策适用于 FastDesk 的 macOS、Windows、iOS / iPadOS、Android 客户端，以及可选由用户自行部署的 fastdesk-server 中继程序。",
         bullets: [
           "不收集身份信息：FastDesk 不收集姓名、邮箱、电话号码、通讯录、地理位置或账户凭据。",
-          "不收集使用遥测：我们不记录你的连接次数、会话时长、远端主机名、IP 历史或屏幕分辨率。",
+          "不收集使用遥测：我们不记录您的连接次数、会话时长、远端主机名、IP 历史或屏幕分辨率。",
           "不接入第三方分析与广告：应用内不集成 Google Analytics、Firebase、Sentry、广告联盟或任何第三方追踪 SDK。",
           "设备发现时，桌面主机会向信令服务发送派生的房间标识、端点 ID、加密的设备公告及其有效期。",
         ],
@@ -167,38 +173,38 @@ export const COPY: Record<Lang, SiteCopy> = {
           },
           {
             permission: "本地网络（iOS / macOS）",
-            purpose: "用于通过 mDNS / Bonjour 在同一局域网或校园网内发现你的受控主机并建立局域网直连。",
+            purpose: "用于通过 mDNS / Bonjour 在同一局域网或校园网内发现您的受控主机并建立局域网直连。",
             boundary: "仅在本地子网内收发设备发现与点对点连接报文，不向外网汇报局域网拓扑或周边设备列表。",
           },
           {
             permission: "系统剪贴板",
-            purpose: "在会话中按你的主动操作或开关设置，在当前已配对的本机与远端主机间同步文本或截图。",
-            boundary: "仅在你主动触发或启用同步的加密会话内传输，不在后台静默读取。即使经过中继，剪贴板内容也保持加密。",
+            purpose: "在会话中按您的主动操作或开关设置，在当前已配对的本机与远端主机间同步文本或截图。",
+            boundary: "仅在您主动触发或启用同步的加密会话内传输，不在后台静默读取。即使经过中继，剪贴板内容也保持加密。",
           },
           {
             permission: "文件与本地存储",
-            purpose: "保存已配对设备配置、本地偏好设置，以及你在远控中主动发起的文件上传与下载。",
-            boundary: "配置与密钥仅存于本机应用沙盒或系统钥匙串；文件仅按你的明确选择在配对设备间直接传输。",
+            purpose: "保存已配对设备配置、本地偏好设置，以及您在远控中主动发起的文件上传与下载。",
+            boundary: "配置与密钥仅存于本机应用沙盒或系统钥匙串；文件仅按您的明确选择在配对设备间直接传输。",
           },
           {
             permission: "屏幕录制与辅助功能（桌面被控端）",
-            purpose: "在 macOS / Windows 桌面端开启被控服务后，捕获画面并向你已授权的设备响应键鼠操作。",
+            purpose: "在 macOS / Windows 桌面端开启被控服务后，捕获画面并向您已授权的设备响应键鼠操作。",
             boundary: "画面在会话内加密后发给已授权的控制端，不在本地录屏留存。中继只能转发密文。",
           },
         ],
       },
       transfer: {
         heading: "四、剪贴板、文件传输与本地配置",
-        lead: "所有跨设备传输内容只存在于你的受控端与控制端之间，由你完全掌控何时开启或停止。",
+        lead: "所有跨设备传输内容只存在于您的受控端与控制端之间，由您完全掌控何时开启或停止。",
         bullets: [
           "用户主动发起的剪贴板与文件传输：文件传输、拖拽传输与剪贴板同步仅在已认证的端到端加密通道（P2P/QUIC Sidecar）中直接流转于通信双方之间，不在任何中转云端落盘缓存。",
-          "本地诊断与偏好存储：应用设置、窗口布局、显示偏好与本地运行日志仅保存在你设备的私有应用目录内，不会自动上传给开发者。",
+          "本地诊断与偏好存储：应用设置、窗口布局、显示偏好与本地运行日志仅保存在您设备的私有应用目录内，不会自动上传给开发者。",
           "iOS 必要系统 API 声明：为实现本地偏好读写、连接耗时统计、沙盒文件时间戳与文件下载前磁盘空间检查，iOS 版仅调用系统标准 API，并已在 PrivacyInfo.xcprivacy 中如实申报，不用于设备指纹识别。",
         ],
       },
       retention: {
         heading: "五、数据留存、删除与政策更新",
-        lead: "因为 FastDesk 服务端不保存任何个人数据，你对本地数据拥有 100% 的控制权。",
+        lead: "因为 FastDesk 服务端不保存任何个人数据，您对本地数据拥有 100% 的控制权。",
         bullets: [
           "即时删除：在应用内移除设备、重置工作区密钥、清除应用数据或卸载 FastDesk，即可立即且彻底删除设备上的所有配置、配对公钥与本地缓存。",
           "儿童隐私：FastDesk 不收集任何年龄段用户的个人信息，不建立用户画像，亦不向未成年人投放内容或广告。",
@@ -220,19 +226,24 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     footer: {
       left: "FastDesk 0.3.22",
-      docsLink: "文档",
-      privacyLink: "隐私",
-      right: "GPL-3.0 开源",
+      tagline: "高画质开源远程桌面",
+      credits: ["风景照片：", ["Raul-David Serban", PHOTO], "，", ["CC BY 3.0", CC_BY], "，有裁切。游戏画面：", ["Veloren 社区", "https://veloren.net"], "，GPL-3.0。"],
+      columns: [
+        { title: "产品", links: [["画质", "/#quality"], ["触控操作", "/#phone"], ["外观", "/#look"], ["下载", "/#downloads"]] },
+        { title: "支持", links: [["使用文档", "/docs"], ["常见问题", "/#faq"], ["更新记录", "https://github.com/PineappleEater/FastDesk/releases"], ["反馈问题", "https://github.com/PineappleEater/FastDesk/issues"]] },
+        { title: "开源", links: [["源代码", "https://github.com/PineappleEater/FastDesk"], ["GPL-3.0 许可证", "https://github.com/PineappleEater/FastDesk/blob/main/LICENSE"], ["安全政策", "https://github.com/PineappleEater/FastDesk/blob/main/SECURITY.md"], ["隐私政策", "/privacy"]] },
+      ],
     },
   },
   en: {
-    pageTitle: "FastDesk · Leave your desk. Keep your computer.",
-    pageDescription: "Open-source remote desktop. Carry on with your Mac or Windows PC from a phone, an iPad or another computer. Free, end-to-end encrypted, no account.",
+    pageTitle: "FastDesk - High-quality remote desktop, open source",
+    pageDescription: "FastDesk is a free, open-source remote desktop optimized for high bitrates, high frame rates, weak networks and control from a phone. Available for Windows, macOS, iOS, iPadOS and Android.",
     nav: {
-      speed: "Speed",
-      phone: "Phone and iPad",
-      desktop: "Desktop",
-      ai: "AI",
+      quality: "Quality",
+      weak: "Networks",
+      phone: "Touch",
+      look: "Appearance",
+      more: "Features",
       downloads: "Download",
       docs: "Docs",
       menu: "Main",
@@ -357,9 +368,13 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     footer: {
       left: "FastDesk 0.3.22",
-      docsLink: "Docs",
-      privacyLink: "Privacy",
-      right: "Open source, GPL-3.0",
+      tagline: "High-quality remote desktop, open source",
+      credits: ["Landscape photo: ", ["Raul-David Serban", PHOTO], ", ", ["CC BY 3.0", CC_BY], ", cropped. Game picture: ", ["the Veloren community", "https://veloren.net"], ", GPL-3.0."],
+      columns: [
+        { title: "Product", links: [["Picture quality", "/#quality"], ["Touch control", "/#phone"], ["Appearance", "/#look"], ["Download", "/#downloads"]] },
+        { title: "Support", links: [["User guide", "/docs"], ["FAQ", "/#faq"], ["Release notes", "https://github.com/PineappleEater/FastDesk/releases"], ["Report an issue", "https://github.com/PineappleEater/FastDesk/issues"]] },
+        { title: "Open source", links: [["Source code", "https://github.com/PineappleEater/FastDesk"], ["GPL-3.0 license", "https://github.com/PineappleEater/FastDesk/blob/main/LICENSE"], ["Security policy", "https://github.com/PineappleEater/FastDesk/blob/main/SECURITY.md"], ["Privacy policy", "/privacy"]] },
+      ],
     },
   },
 };

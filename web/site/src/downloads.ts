@@ -24,7 +24,7 @@ export const DOWNLOADS: DownloadItem[] = [
     button: { zh: "下载 macOS 版", en: "Download for macOS" },
     needs: { zh: "macOS 13 及以上，Apple 芯片", en: "macOS 13 or later, Apple silicon" },
     note: {
-      zh: "应用还没有经过 Apple 公证。第一次打开时，在“系统设置 → 隐私与安全性”里允许它。",
+      zh: "尚未经过 Apple 公证，首次打开时请在“系统设置 → 隐私与安全性”中选择允许。",
       en: "Not notarized by Apple yet. On first launch, allow it in System Settings → Privacy & Security.",
     },
   },
@@ -36,8 +36,8 @@ export const DOWNLOADS: DownloadItem[] = [
     button: { zh: "下载 Windows 版", en: "Download for Windows" },
     needs: { zh: "Windows 10 或 11，64 位", en: "Windows 10 or 11, 64-bit" },
     note: {
-      zh: "安装程序会一起装好被控服务和虚拟显示器。",
-      en: "The installer also sets up the host service and the virtual display.",
+      zh: "安装程序已包含被控服务与虚拟显示器。",
+      en: "Includes the host service and the virtual display.",
     },
   },
   {
@@ -48,8 +48,8 @@ export const DOWNLOADS: DownloadItem[] = [
     button: { zh: "下载 iPhone / iPad 版", en: "Download for iPhone and iPad" },
     needs: { zh: "iOS 或 iPadOS 16 及以上", en: "iOS or iPadOS 16 or later" },
     note: {
-      zh: "还没有上架 App Store。安装包未签名，用 AltStore、SideStore 或 Sideloadly 和你的 Apple ID 安装。",
-      en: "Not on the App Store yet. The file is unsigned: install it with AltStore, SideStore or Sideloadly and your Apple ID.",
+      zh: "尚未上架 App Store，请通过 AltStore、SideStore 或 Sideloadly 使用 Apple ID 安装。",
+      en: "Not on the App Store yet. Install with AltStore, SideStore or Sideloadly and your Apple ID.",
     },
   },
   {
@@ -60,8 +60,8 @@ export const DOWNLOADS: DownloadItem[] = [
     button: { zh: "下载安卓版", en: "Download for Android" },
     needs: { zh: "Android 8.0 及以上", en: "Android 8.0 or later" },
     note: {
-      zh: "手机和平板通用。之后在应用里就能更新。",
-      en: "For phones and tablets. Later versions install from within the app.",
+      zh: "适用于手机与平板，后续版本可在应用内更新。",
+      en: "For phones and tablets. Updates install from within the app.",
     },
   },
 ];

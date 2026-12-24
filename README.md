@@ -4,14 +4,15 @@
   <a href="https://fastdesk.pages.dev/?lang=en">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/github/hero-en-dark.webp" />
-      <img src="assets/github/hero-en-light.webp" alt="FastDesk. Leave your desk. Keep your computer. A computer and an iPhone show the same terminal." width="100%" />
+      <img src="assets/github/hero-en-light.webp" alt="FastDesk. High-quality remote desktop, open source. The desktop app and an iPhone show the same computer." width="100%" />
     </picture>
   </a>
 </p>
 
 <p align="center">
-  FastDesk is an open-source remote desktop.<br />
-  Carry on with your Mac or Windows PC from a phone, an iPad or another computer.
+  FastDesk is an open-source remote desktop for Windows, macOS, iOS, iPadOS and Android.<br />
+  It is optimized for high bitrates and high frame rates, stays smooth on weak networks,<br />
+  and brings a new way to control your computer from phones and tablets.
 </p>
 
 <p align="center">
@@ -28,122 +29,135 @@
   <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX%20DO-community-57606a?style=flat&labelColor=16141b" alt="LINUX DO community" /></a>
 </p>
 
-## Click, and the picture is there
+## Full 4:4:4 color at up to 200 Mbps
 
-Your devices talk to each other directly, at up to 120 frames a second. On a poor network it keeps moving, and after a drop it comes back on its own.
+FastDesk sends the complete color information of every frame. Photos, games and design work keep their detail and their true colors.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/clicks-en-dark.webp" />
-  <img src="assets/github/clicks-en-light.webp" alt="Delay of 24 clicks, with a median of 31 ms and 21 of them under 50 ms" width="100%" />
-</picture>
+<img src="assets/github/game-en.webp" alt="A game scene with one part enlarged: FastDesk at 200 Mbps beside a standard 10 Mbps stream" width="100%" />
 
-<sub>All 24 clicks of one recorded session, 50 times slower. Each dot is how long one click waited for its new picture, in milliseconds.</sub>
+| Color format | Refresh rate | Bitrate | Direct latency |
+| :---: | :---: | :---: | :---: |
+| **4:4:4 10-bit** | **Up to 120 Hz** | **Up to 200 Mbps** | **About 30 ms** |
 
-| | Measured |
-| --- | --- |
-| **Click to new picture received** | Half within 31 ms, 21 of 24 under 50 ms |
-| **Frame rate** | 119 frames a second, 99.9% of the pictures arrived |
-| **Back within 10 seconds of a drop** | Your desktop is where you left it and shows up in about 0.5 s |
-| **A poor relay link** | 57–59 fps, under 0.2 s behind. Before our changes: 3 fps, over 5 s behind |
+With 4:4:4, colored lines a single pixel wide keep their color. Ideal for drafting, design and text.
+
+| FastDesk, 4:4:4 | Standard 4:2:0 |
+| :---: | :---: |
+| <img src="assets/github/drawing-444.webp" alt="Red, magenta and cyan labels of a drawing with clean edges" width="100%" /> | <img src="assets/github/drawing-420.webp" alt="The same labels with dull, smeared colors" width="100%" /> |
+
+- **Hardware codecs.** The graphics processor encodes and decodes, for lower latency and less CPU load.
+- **Virtual display.** Creates a display in the shape of your screen, so the picture fills it without black bars.
+- **Game mouse mode.** Relative mouse movement for 3D games that turn the camera.
+
+## Smooth on weak networks
+
+FastDesk monitors the network continuously. Forward error correction, retransmission and adaptive bitrate keep control responsive when bandwidth is limited.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/weak-en-dark.webp" />
-  <img src="assets/github/weak-en-light.webp" alt="The same page scrolling on the computer, in FastDesk now, and before our changes" width="100%" />
+  <img src="assets/github/weak-en-light.webp" alt="The same page scrolling on the remote computer, in FastDesk and in an earlier version, over a 1.5 Mbps connection" width="100%" />
 </picture>
 
-<sub>Measured in December 2026. Delay and frame rate: a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. The delay leaves out decoding and display on the Mac. Reconnecting is counted from the moment the route is up, median of 10. The poor network was simulated on one computer: 1.5 Mbps, 200 ms round trip, 0.5% loss. The animation replays the frame rates and delays we measured. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).</sub>
+- **Automatic reconnection.** Restores the connection after an interruption and keeps the last frame on screen.
+- **Fast recovery.** The picture returns about half a second after the network does.
+- **Backup connection.** When the signal is poor, a second connection is opened and the available route is used.
 
-## Three ways to control it
+<details>
+<summary><strong>How this was measured</strong></summary>
 
-Reading a page, editing a sheet and hitting a tiny icon each ask for something different. Switch under **Input** with one tap. FastDesk remembers your choice.
+Measured in December 2026.
+
+- **Latency and frame rate:** a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. Over 24 clicks, the median time from a click to the arrival of the new picture was 31 ms, not counting decoding and display on the Mac. The stream ran at 119 fps.
+- **Bitrate:** up to 200 Mbps when set by hand. The automatic setting goes up to 80 Mbps with 4:4:4.
+- **Reconnecting:** counted from the moment the route is available again, median of 10 runs.
+- **Weak network:** simulated on one computer with 1.5 Mbps, 200 ms round trip and 0.5% loss. The animation replays the frame rates and delays from that test. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).
+- **Picture comparisons:** each pair was encoded from the same source, then enlarged without retouching.
+
+</details>
+
+## Controls designed for touch
+
+Three touch modes for different tasks. Switch between them at any time.
 
 | Direct touch | Trackpad | Full trackpad |
 | :---: | :---: | :---: |
-| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, drag to select a sentence, tap the taskbar to open the terminal" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: move the pointer, open a sheet with the left key, open a menu with the right key, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
-| Fastest for reading and pressing buttons | For real mouse keys and longer work | For tiny targets your finger would cover |
-| Slide to scroll, tap to click there, tap then hold to drag | Slide to move the pointer, with left and right keys and a scroll strip | Slide anywhere to move the pointer, tap to click, tap with two fingers to right-click |
+| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, tap and hold to select a sentence, tap the taskbar to open a game" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: move the pointer, click with the left button, open a menu with the right button, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
+| Browse pages and tap buttons just as in a phone app | Left and right buttons and a scroll strip, for longer sessions | Your finger never covers the target, for precise work |
 
-## Finish it from your phone
+- **Button snapping.** A tap slightly off target finds the nearest button. For iPhone and iPad with iOS 17.4 or later.
+- **Shared clipboard.** Copy and paste directly between phone and computer.
+- **Native keyboard.** Type with your phone's own keyboard in any language.
+- **Complete keys.** Esc, Ctrl, Alt, Win, arrow keys and F1–F12 above the keyboard.
+- **Zoom while working.** Enlarges the area around the pointer as you move or type. For iPhone and iPad.
+- **Scroll speed.** Adjust the scroll speed separately for each touch mode.
 
-Computer screens are made for a mouse. We rebuilt how fingers work on them, starting with five things you do every day.
+### A layout made for iPad
 
-<p align="center">
-  <img src="assets/github/phone-tap-en.webp" alt="A tap beside a small button hits the button" width="32.6%" />
-  <img src="assets/github/phone-copy-en.webp" alt="Selected text with a Copy button beside the finger" width="32.6%" />
-  <img src="assets/github/phone-type-en.webp" alt="Typing with two rows of computer keys above the keyboard" width="32.6%" />
-  <img src="assets/github/phone-page-en.webp" alt="Scrolling a long page with the scroll strip" width="49.2%" />
-  <img src="assets/github/phone-agent-en.webp" alt="An AI asks to commit and gets its answer" width="49.2%" />
-</p>
-
-- **Hit small buttons.** A tap on the empty space beside a button goes to that button. Needs iOS 17.4 or later, and you can turn it off.
-- **Select and copy.** Drag over some text and Copy appears beside your finger. What you copy on the computer is ready to paste on your phone.
-- **Type in any language.** Use your phone's own keyboard, with dictation and Chinese input. Esc, Ctrl, arrows and the other keys a phone lacks sit in two rows above it.
-- **Scroll long pages.** Slide on the picture, or switch to a trackpad with left and right keys and a scroll strip.
-- **Answer your AI.** Let Codex or Claude Code keep working on the computer. When it stops to ask, look at the result and tap to confirm.
-
-Also on your phone: an enlarged picture moves along when you drag to its edge, and you set the scroll speed. On iPhone and iPad it can grow around the pointer while you move or type.
-
-## Turn your iPad sideways and it is a computer
+The picture sits in the center with buttons and trackpad on either side, within reach of both hands. External keyboards and mice are supported.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/ipad-en-dark.webp" />
-  <img src="assets/github/ipad-en-light.webp" alt="FastDesk on an iPad showing a Windows desktop, with the controls on the left and the trackpad and scroll strip on the right" width="100%" />
+  <img src="assets/github/ipad-en-light.webp" alt="FastDesk on an iPad showing a Windows desktop, with controls and the left button on the left and the trackpad and scroll strip on the right" width="100%" />
 </picture>
 
-The picture, the trackpad and the left key each have their own side. A keyboard and mouse work too. On Windows, FastDesk adds a display in the size of your iPad, so nothing is stretched and there are no black bars.
+## Liquid Glass and a personal look
 
-## From another computer, text stays sharp
+On macOS 26, iOS 26 and later, FastDesk uses the system's native Liquid Glass. Adjust the accent color, window background, transparency and corners to your taste.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/github/desk-en-dark.webp" />
-  <img src="assets/github/desk-en-light.webp" alt="FastDesk on the desktop with the device list on the left and a live picture of the studio PC" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/look-en-dark.webp" />
+  <img src="assets/github/look-en-light.webp" alt="Appearance settings in the FastDesk desktop app, shown in four color combinations" width="100%" />
 </picture>
 
-- **Up to 120 Hz with full color.** Small text, code and thin strokes look the way they do in front of that computer.
-- **Several displays.** Switch with a click, or open two displays in two windows.
-- **Files and clipboard.** Text, images and files move directly between both computers.
-- **Privacy.** The other computer's screen stays black while you work.
-- **Mac and Windows together.** `⌘ C` becomes `Ctrl C` on its own.
-- **The rest is there too.** Terminal, port forwarding, Wake-on-LAN and unlocking a locked Windows PC.
+- **Colors.** Seven accent colors and seven window backgrounds, or any custom color.
+- **Transparency.** Set the main window and the sidebar separately.
+- **Window material.** Windows 11 offers the Acrylic and Mica system materials.
+- **Display filters.** Sharpen, Warm, Dark, Vivid and Mono, each with adjustable strength.
 
-You see the color difference in colored text. Many remote desktops save data by dropping most of the color resolution. FastDesk keeps it by default, and falls back to a compatible format when a device needs it.
+The control center, display and input panels on the phone are made of Liquid Glass, so the remote picture stays visible while they are open.
 
-| FastDesk, 4:4:4 10-bit | Common, 4:2:0 8-bit |
-| :---: | :---: |
-| <img src="assets/github/chroma-444-en.png" alt="Red, green and blue terminal text with clean edges" width="100%" /> | <img src="assets/github/chroma-420-en.png" alt="The same text with soft, smeared colors" width="100%" /> |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/github/glass-en-dark.webp" />
+  <img src="assets/github/glass-en-light.webp" alt="The control center, display and input panels of the phone app floating above the remote picture" width="100%" />
+</picture>
 
-<sub>One frame encoded both ways with x265, then enlarged. Not retouched.</sub>
+## Everything you need for remote work
 
-## Or hand the computer to your AI
+| | | |
+| --- | --- | --- |
+| **Multiple displays**<br />Switch displays at any time, or view two in separate windows. | **File transfer**<br />Send files directly between devices. | **Clipboard sync**<br />Text and images are synced automatically. |
+| **Privacy mode**<br />The remote computer's screen stays black while you work. | **Shortcut mapping**<br />Common shortcuts are converted between Mac and Windows. | **Remote terminal**<br />Run commands without opening the desktop. |
+| **Port forwarding**<br />Reach network services on the remote computer from your own. | **Wake-on-LAN**<br />Wake sleeping computers on the local network. | **Automatic unlock**<br />Unlocks authorized Windows computers as you connect. |
+
+## Ready for AI agents
+
+The macOS app includes an MCP server. With your permission, tools such as Codex and Claude Code can view the remote screen, use the keyboard and mouse, run commands and transfer files. Each computer is authorized separately, and the AI pauses as soon as you use the local keyboard or mouse.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/github/ai-en-dark.webp" />
-  <img src="assets/github/ai-en-light.webp" alt="The AI page in FastDesk's settings, with one switch for each computer" width="100%" />
+  <img src="assets/github/ai-en-light.webp" alt="The AI page in FastDesk's settings, with a separate switch for each computer" width="100%" />
 </picture>
-
-Turn on one switch on your Mac, and Codex, Claude Code or another AI app can use that computer: see its screen, click, run commands and copy files. Allow each computer once and turn it off at any time. AI stops and waits as soon as you touch the mouse or keyboard.
 
 ```bash
 codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp
 ```
 
-Every program on that Mac can then use the computer, and what the AI sees may be sent to its provider. Read [AI and MCP setup](docs/local-agent.md) before you turn it on.
+Once it is on, every program on that Mac can use the authorized computers, and what the AI sees may be sent to its provider. See [AI and MCP setup](docs/local-agent.md).
 
-## The connection is yours
+## End-to-end encrypted, fully open source
 
-- **No account.** Scan a code, compare eight characters on both screens and choose **Allow**.
-- **Direct first.** Your devices talk to each other directly. A relay is used only when that fails.
-- **End-to-end encrypted.** Keys are created on your devices and stay there. A relay sees nothing but encrypted data.
-- **Your own relay, or none.** [Run one](#self-hosted-relay) on a small server, or turn relaying off.
-- **Free, with all code public.** GPL-3.0 and no paid version.
+- **Direct first.** Devices communicate directly. A relay is used only when that is not possible, and it forwards encrypted data only.
+- **Your own relay.** [Run your own relay server](#self-hosted-relay), or turn relaying off completely.
+- **Pairing by QR code.** Scan the code and compare the pairing number. No account required.
+- **GPL-3.0 license.** The code of the apps and the relay server is public. FastDesk is free to use and has no paid version.
 
 ## Download
 
 | | Download | Before you install |
 | --- | --- | --- |
-| **macOS** 13+<br />Apple Silicon | [FastDesk.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | Not notarized yet. Allow it once in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
+| **macOS** 13+<br />Apple Silicon | [FastDesk.dmg](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-macOS-arm64.dmg) | Not notarized by Apple yet. On first launch, allow it in *System Settings → Privacy & Security*, or run `xattr -cr /Applications/FastDesk.app`. |
 | **Windows** 10/11<br />x64 | [Installer](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Setup-x64.exe) · [Portable ZIP](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Windows-x64.zip) | The installer adds the host service, the virtual display driver and firewall rules. Use the portable version to control other computers. To host from it, run `bootstrap_host.ps1`. |
-| **iPhone, iPad**<br />iOS 16+ | [FastDesk.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | Not in the App Store yet. Install it with AltStore, SideStore or Sideloadly and your Apple ID, or build it with Xcode. |
+| **iPhone, iPad**<br />iOS 16+ | [FastDesk.ipa](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-iOS.ipa) | Not on the App Store yet. Install with AltStore, SideStore or Sideloadly and your Apple ID, or build it with Xcode. |
 | **Android** 8.0+ | [FastDesk.apk](https://github.com/PineappleEater/FastDesk/releases/latest/download/FastDesk-Android-universal.apk) | `arm64-v8a` and `x86_64`. Upgrading from v0.3.18 or older? Read [Android upgrades](apps/mobile/ANDROID_RELEASE.md). |
 | **Linux**<br />relay only | [fastdesk-server](https://github.com/PineappleEater/FastDesk/releases/latest/download/fastdesk-server-linux-x64) | Optional [relay and discovery server](#self-hosted-relay). There is no Linux desktop app yet. |
 
@@ -306,6 +320,7 @@ Bug reports, hardware test results and pull requests are welcome. Please read [C
 - [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver) and [Sunshine](https://github.com/LizardByte/Sunshine): virtual display driver and compatible hosts (GPL-3.0)
 - [iroh](https://github.com/n0-computer/iroh): direct-first QUIC networking and NAT traversal
 - [Tauri](https://tauri.app): cross-platform shell for the console and toolbar
+- Pictures: [Rainbow Mountain in Zhangye National Geopark](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg) by Raul-David Serban, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), cropped; [Veloren](https://veloren.net) game scene by the Veloren community, GPL-3.0
 
 ## License
 

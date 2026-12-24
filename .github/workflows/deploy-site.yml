@@ -5,6 +5,7 @@ on:
     branches: ["main"]
     paths:
       - "web/site/**"
+      - "apps/desktop/src/**" # The site shows the desktop interface itself.
       - ".github/workflows/deploy-site.yml"
   workflow_dispatch:
 

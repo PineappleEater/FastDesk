@@ -142,28 +142,19 @@ export default function App() {
       </main>
       <footer className="site-footer">
         <div className="wrap site-footer-inner">
-          <span>{copy.footer.left}</span>
-          <div className="site-footer-links">
-            <a
-              href="/docs"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo("docs");
-              }}
-            >
-              {copy.footer.docsLink}
-            </a>
-            <a
-              href="/privacy"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo("privacy");
-              }}
-            >
-              {copy.footer.privacyLink}
-            </a>
-            <a href="https://github.com/PineappleEater/FastDesk" target="_blank" rel="noreferrer">{copy.footer.right}</a>
+          <div>
+            <b>FastDesk</b>
+            <p>{copy.footer.tagline}</p>
           </div>
+          {copy.footer.columns.map((column) => (
+            <nav key={column.title} aria-label={column.title}>
+              <b>{column.title}</b>
+              {column.links.map(([name, to]) => to.startsWith("/") ? (
+                <a key={name} href={to} onClick={(e) => { e.preventDefault(); const [path, hash] = to.split("#"); navigateTo(path === "/docs" ? "docs" : path === "/privacy" ? "privacy" : "home", hash); }}>{name}</a>
+              ) : <a key={name} href={to} target="_blank" rel="noreferrer">{name}</a>)}
+            </nav>
+          ))}
+          <p className="site-footer-end"><span>{copy.footer.left}</span><span>{copy.footer.credits.map((c) => typeof c === "string" ? c : <a key={c[1]} href={c[1]} target="_blank" rel="noreferrer">{c[0]}</a>)}</span></p>
         </div>
       </footer>
     </>
