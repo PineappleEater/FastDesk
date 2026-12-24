@@ -22,9 +22,9 @@ export const Finger = ({ x, y, on, down }: { x: number; y: number; on: boolean; 
   <span className={`finger ${on ? "on" : ""} ${down ? "down" : ""}`} style={{ translate: `${x}px ${y}px` }} />
 );
 
-/** The remote picture sits below the camera area, 440 points wide. It is drawn 460 wide, as on a real phone-sized display. */
+/** The remote picture sits below the camera area, 440 points wide and `h` high. It is drawn 460 wide, as on a real phone-sized display. */
 export const Picture = ({ h, children }: { h: number; children: ReactNode }) => (
-  <div className="p-picture" style={{ height: h }}><div style={{ width: 460, height: h / (440 / 460) }}>{children}</div></div>
+  <div className="p-picture" style={{ height: 62 + h }}><div style={{ width: 460, height: h / (440 / 460) }}>{children}</div></div>
 );
 
 // Read down the page, open the game from the taskbar, go back. The computer shows the same thing.
@@ -41,7 +41,7 @@ export function HeroPhone({ lang, theme, tour }: { lang: Lang; theme: string; to
   const [x, y] = step <= 1 || step === 12 ? [300, 660] : step <= 3 ? [300, 430] : step === 4 ? [300, 690] : step <= 6 ? [300, 430] : step <= 9 ? [239, 847] : [201, 847];
   return (
     <PhoneFrame night={theme === "dark"}>
-      <Picture h={765}>
+      <Picture h={806}>
         <Window title={lang === "zh" ? "浏览器" : "Browser"} max><Page lang={lang} scroll={scroll} /></Window>
         <div className={`m-over ${game ? "on" : ""}`}><Window title="Veloren" dark max><Game /></Window></div>
         <Taskbar lang={lang} on={game ? 3 : 2} />

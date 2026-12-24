@@ -63,6 +63,7 @@ export function Page({ lang, marked = 0, scroll = 0 }: Props & { marked?: number
             <tr><td>{t("防晒帽", "Hat")}</td><td>{t("观景台没有遮挡", "No shade on the platforms")}</td></tr>
             <tr><td>{t("外套", "Jacket")}</td><td>{t("日落后降温明显", "Cold after sunset")}</td></tr>
           </tbody></table>
+          <div className="d-photo d" />
         </div>
       </div>
     </>
