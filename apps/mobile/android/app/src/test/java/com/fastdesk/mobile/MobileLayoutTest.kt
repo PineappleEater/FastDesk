@@ -107,4 +107,25 @@ class MobileLayoutTest {
             }
         }
     }
+
+    @Test fun theTopOfThePictureGoesOnBehindTheCamera() {
+        val whole = PictureTop.place(Rect(0f, 0f, 1080f, 1900f), 1080f)!!
+        assertEquals(PictureTop.Place(0f, 1080f, 0f, 1f, 0f), whole)
+        // Enlarged and moved: the row at the top of the view, not the first row of the picture.
+        val enlarged = PictureTop.place(Rect(-540f, -950f, 1620f, 2850f), 1080f)!!
+        assertEquals(PictureTop.Place(0f, 1080f, .25f, .75f, .25f), enlarged)
+        // Narrower than the view: only above the picture.
+        assertEquals(PictureTop.Place(100f, 340f, 0f, 1f, 0f), PictureTop.place(Rect(100f, 0f, 340f, 1900f), 1080f))
+        // A bar above the picture stays a bar.
+        assertNull(PictureTop.place(Rect(0f, 600f, 1080f, 1200f), 1080f))
+        assertNull(PictureTop.place(Rect(0f, -1900f, 1080f, 0f), 1080f))
+
+        val row = IntArray(PictureTop.PARTS * 2) { 0xff shl 24 or (it shl 16) or (200 shl 8) or 7 }
+        val means = PictureTop.means(row)
+        assertEquals(PictureTop.PARTS, means.size)
+        assertEquals(0xff shl 24 or (200 shl 8) or 7, means.first())
+        assertEquals(row[row.size - 2], means.last())
+        assertEquals(List(PictureTop.PARTS) { -1 }, PictureTop.means(intArrayOf(-1)))
+        assertTrue(PictureTop.means(intArrayOf()).isEmpty())
+    }
 }

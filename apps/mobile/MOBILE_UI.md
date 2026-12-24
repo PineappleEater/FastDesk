@@ -110,6 +110,9 @@ between keeps it down, so a drag sends one press and a title bar is not
 double-clicked by accident. Empty space around the picture never clicks, but
 pinches count there.
 
+Every press of the left or right button by a finger is answered by one light vibration, also
+when a drag begins and on the mouse keys. Releases, scrolling and a connected mouse are silent.
+
 During a drag on an enlarged picture, a finger within 44 points of the edge moves
 the picture, faster towards the edge, until the desktop ends there.
 
@@ -198,6 +201,10 @@ on both platforms check that nothing overlaps.
 
 - Fade the device list into the connection timeline and fade the timeline
   out over the first picture. Keep the decoder mounted during the transition.
+- The picture starts below the camera and the status bar, because the desktop keeps its topmost
+  buttons there. The strip above takes the colors of the row at the top of the view, five times a
+  second. It stays the color of the app where the picture does not reach the top, in All displays,
+  before iOS 17.4 and in an Android split window, whose status bar stays.
 - Keep the last picture while reconnecting, slightly dimmed, with the status in a
   small bar at the top. Never replace it with a black screen.
 - All displays grows out of the picture on screen and shrinks back into it. The chosen display stays

@@ -16,6 +16,7 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -527,6 +528,14 @@ fun StreamScreen(
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
         offerCopyAfter(events)
     }
+
+    /** Glass has no button to feel, so a finger that clicks gets a light tap back. A real mouse has its own click. */
+    fun applyFingers(events: List<MoonlightInputEventDto>) {
+        if (events.any { it.kind == "mouse_button" && it.action == BUTTON_ACTION_PRESS && it.button in BUTTON_LEFT..BUTTON_RIGHT }) {
+            touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        applyTouch(events)
+    }
     SideEffect {
         momentum.slide = { dx, dy ->
             applyTouch(runCatching {
@@ -988,7 +997,7 @@ fun StreamScreen(
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
-                if (evs.isNotEmpty()) applyTouch(evs)
+                if (evs.isNotEmpty()) applyFingers(evs)
             }
         }
     }
@@ -1869,6 +1878,17 @@ fun StreamScreen(
                 .focusRequester(kbdFocusRequester)
         )
 
+        // A split window keeps its status bar, whose symbols need the color of the app.
+        val above = if (activity?.isInMultiWindowMode == true) 0 else safeInsets.getTop(density)
+        if (pictureReady && above > 0) PictureTopStrip(primaryTexture, above.toFloat()) {
+            val viewW = canvas.width() - pad.right * density.density
+            val viewH = canvas.height() - pad.bottom * density.density
+            val scale = zoom * minOf(viewW / effectiveStreamW, viewH / effectiveStreamH)
+            val size = Size(effectiveStreamW * scale, effectiveStreamH * scale)
+            PictureTop.place(Rect(Offset(canvas.left + (viewW - size.width) / 2f + panX, canvas.top + (viewH - size.height) / 2f + panY), size),
+                canvas.left + viewW).takeIf { overview == null }
+        }
+
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -2320,7 +2340,7 @@ fun StreamScreen(
                             (stripInUse || decoded.any { it.kind == "high_res_scroll" })
                         lastFinger[0] = event.getX(0)
                         lastFinger[1] = event.getY(0)
-                        applyTouch(decoded)
+                        applyFingers(decoded)
                         true
                     }
                 }).apply { onKey = { button, held -> mouseKey(button, held) } }

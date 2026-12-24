@@ -406,7 +406,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var lastViewportViewSize: CGSize = .zero
     private var lastViewportStreamSize: CGSize = .zero
 
-    private let rightClickHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let clickHaptic = UIImpactFeedbackGenerator(style: .light)
     private var indirectButtonMap: [ObjectIdentifier: UInt8] = [:]
     private var indirectScrollAccumV: CGFloat = 0
     private var indirectScrollAccumH: CGFloat = 0
@@ -567,6 +567,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         let size = CGSize(width: fit.width * currentZoom, height: fit.height * currentZoom)
         return CGRect(x: (area.width - size.width) / 2 + currentPan.x, y: (area.height - size.height) / 2 + currentPan.y,
                       width: size.width, height: size.height)
+    }
+
+    /// The top edge of the picture while it reaches the top of this view. Nil elsewhere, in the
+    /// overview, and before iOS 17.4, which cannot hand out the shown picture.
+    func topEdge() async -> PictureTop? {
+        guard displayLayer.superlayer === videoBounds, let shown = TapMagnet.shownPicture(displayLayer),
+              let place = PictureTop.Place(picture: pictureFrame, area: effectiveCanvasSize,
+                  pixels: CGSize(width: CVPixelBufferGetWidth(shown), height: CVPixelBufferGetHeight(shown)))
+        else { return nil }
+        return await PictureTop.read(shown, at: place)
     }
 
     /// Where a display of another shape will appear after switching to it.
@@ -878,17 +888,22 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if suppressThreeFingerTap || !dismissSwallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             return
         }
-        rightClickHaptic.impactOccurred()
+        clickHaptic.impactOccurred()
         onThreeFingerTap?()
     }
 
-    private func containsRightClickPress(_ events: [DecodedInputEvent]) -> Bool {
-        events.contains { ev in
-            if case .mouseButton(pressed: true, button: 3) = ev {
-                return true
-            }
+    /// Glass has no button to feel, so a finger that clicks gets a light tap back.
+    /// A real mouse has its own click and does not pass through here.
+    private func dispatchTouch(_ events: [DecodedInputEvent]) {
+        let clicked = events.contains { event in
+            if case .mouseButton(pressed: true, button: 1 ... 3) = event { return true }
             return false
         }
+        if clicked {
+            clickHaptic.impactOccurred()
+            clickHaptic.prepare()
+        }
+        dispatchEvents(events)
     }
 
     private func startLongPressTimerIfNeeded() {
@@ -901,7 +916,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
-            self.dispatchEvents(evs)
+            self.dispatchTouch(evs)
         }
     }
 
@@ -1255,10 +1270,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         } else {
             startLongPressTimerIfNeeded()
         }
-        if containsRightClickPress(events) {
-            rightClickHaptic.impactOccurred()
-        }
-        dispatchEvents(events)
+        dispatchTouch(events)
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
@@ -1345,7 +1357,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
             return
         }
-        rightClickHaptic.prepare()
+        clickHaptic.prepare()
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_BEGAN), event: event)
     }
 

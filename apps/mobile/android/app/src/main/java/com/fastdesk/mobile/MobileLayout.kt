@@ -124,3 +124,31 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         }
     }
 }
+
+/** The colors along the top edge of the picture, from [left] to [right] in pixels. They go on behind
+ * the camera, where the picture itself must not: the desktop would lose its topmost buttons there. */
+internal data class PictureTop(val left: Float, val right: Float, val colors: List<Int>) {
+    /** The part of the picture at the top of the view, as shares of its width and height. */
+    data class Place(val left: Float, val right: Float, val from: Float, val to: Float, val row: Float)
+
+    companion object {
+        const val PARTS = 16
+
+        /** Null while the picture does not reach the top of the view. [picture] lies in the view, which is [width] wide. */
+        fun place(picture: Rect, width: Float): Place? {
+            val left = maxOf(0f, picture.left)
+            val right = minOf(width, picture.right)
+            if (right - left < 1f || picture.top >= 1f || picture.bottom <= 2f) return null
+            return Place(left, right, (left - picture.left) / picture.width, (right - picture.left) / picture.width,
+                maxOf(0f, -picture.top) / picture.height)
+        }
+
+        /** The mean of each part of a row of colors. */
+        fun means(row: IntArray): List<Int> = if (row.isEmpty()) emptyList() else List(PARTS) { part ->
+            val from = minOf(row.size - 1, part * row.size / PARTS)
+            val to = maxOf(from + 1, (part + 1) * row.size / PARTS)
+            fun mean(shift: Int) = (from until to).sumOf { row[it] shr shift and 0xff } / (to - from)
+            0xff shl 24 or (mean(16) shl 16) or (mean(8) shl 8) or mean(0)
+        }
+    }
+}

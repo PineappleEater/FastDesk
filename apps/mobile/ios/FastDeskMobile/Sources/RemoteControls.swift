@@ -214,7 +214,10 @@ private final class MouseKeyControl: UIControl {
         didSet {
             guard down != oldValue else { return }
             backgroundColor = down ? .label.withAlphaComponent(0.16) : .clear
-            if down { feedback.impactOccurred() }
+            if down {
+                feedback.impactOccurred()
+                feedback.prepare()
+            }
             press?(down)
         }
     }
@@ -228,6 +231,7 @@ private final class MouseKeyControl: UIControl {
         addSubview(caption)
         isAccessibilityElement = true
         accessibilityTraits = .button
+        feedback.prepare()
     }
 
     required init?(coder: NSCoder) { fatalError() }

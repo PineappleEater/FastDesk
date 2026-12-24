@@ -1272,7 +1272,7 @@ struct StreamView: View {
                    mouseKey: options.touchMode != .directTouch, folded: folded, typing: typing)
     }
 
-    private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets) -> some View {
+    private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets, above: CGFloat) -> some View {
         let typing = typingWindow != nil
         let dock = dock(in: size, landscape: landscape, edges: edges, folded: dockFolded, typing: typing)
         return ZStack(alignment: .topLeading) {
@@ -1298,6 +1298,12 @@ struct StreamView: View {
             )
             .frame(width: 1, height: 1)
             .opacity(0.01)
+
+            if streamHasVideo, above > 0 {
+                PictureTopStrip(height: above) { await inputSession.canvas?.topEdge() }
+                    .frame(width: dock.canvas.width)
+                    .offset(x: dock.canvas.minX, y: -above)
+            }
 
             MetalVideoCanvas(
                 landscape: landscape,
@@ -1565,7 +1571,7 @@ struct StreamView: View {
             // The picture had this much room before the keyboard came up.
             let before = dock(in: full, landscape: landscape, edges: resting, folded: dockFolded).canvas.size
             streamLayers(size: localQuarterTurn ? CGSize(width: size.height, height: size.width) : size,
-                         landscape: landscape, typingWindow: inset > 0 ? before : nil, edges: edges)
+                         landscape: landscape, typingWindow: inset > 0 ? before : nil, edges: edges, above: localQuarterTurn ? 0 : safe.top)
                 .onAppear { desktopWindow = full; desktopCanvas = area; findHousing() }
                 .onChange(of: full) { desktopWindow = $0; findHousing() }
                 .onChange(of: area) { desktopCanvas = $0 }
