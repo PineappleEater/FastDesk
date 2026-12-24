@@ -123,11 +123,23 @@ The control center, display and input panels on the phone are made of Liquid Gla
 
 ## Everything you need for remote work
 
-| | | |
-| --- | --- | --- |
-| **Multiple displays**<br />Switch displays at any time, or view two in separate windows. | **File transfer**<br />Send files directly between devices. | **Clipboard sync**<br />Text and images are synced automatically. |
-| **Privacy mode**<br />The remote computer's screen stays black while you work. | **Shortcut mapping**<br />Common shortcuts are converted between Mac and Windows. | **Remote terminal**<br />Run commands without opening the desktop. |
-| **Port forwarding**<br />Reach network services on the remote computer from your own. | **Wake-on-LAN**<br />Wake sleeping computers on the local network. | **Automatic unlock**<br />Unlocks authorized Windows computers as you connect. |
+<table>
+  <tr>
+    <td width="33%" valign="top"><strong>Multiple displays</strong><br />Switch displays at any time, or view two in separate windows.</td>
+    <td width="33%" valign="top"><strong>File transfer</strong><br />Send files directly between devices.</td>
+    <td width="33%" valign="top"><strong>Clipboard sync</strong><br />Text and images are synced automatically.</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><strong>Privacy mode</strong><br />The remote computer's screen stays black while you work.</td>
+    <td width="33%" valign="top"><strong>Shortcut mapping</strong><br />Common shortcuts are converted between Mac and Windows.</td>
+    <td width="33%" valign="top"><strong>Remote terminal</strong><br />Run commands without opening the desktop.</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><strong>Port forwarding</strong><br />Reach network services on the remote computer from your own.</td>
+    <td width="33%" valign="top"><strong>Wake-on-LAN</strong><br />Wake sleeping computers on the local network.</td>
+    <td width="33%" valign="top"><strong>Automatic unlock</strong><br />Unlocks authorized Windows computers as you connect.</td>
+  </tr>
+</table>
 
 ## Ready for AI agents
 

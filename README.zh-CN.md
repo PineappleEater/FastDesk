@@ -33,7 +33,7 @@
 
 FastDesk 完整传输画面中的色彩信息，无论是风景照片、游戏画面还是设计图纸，都能保留丰富的细节与准确的颜色。
 
-<img src="assets/github/game-zh.webp" alt="游戏画面的局部放大对比：FastDesk 200 Mbps 与普通 10 Mbps" width="100%" />
+<img src="assets/github/game-zh.webp" alt="游戏画面的局部放大对比：FastDesk 200 Mbps 与常规 10 Mbps" width="100%" />
 
 | 色彩格式 | 刷新率 | 码率 | 直连延迟 |
 | :---: | :---: | :---: | :---: |
@@ -41,7 +41,7 @@ FastDesk 完整传输画面中的色彩信息，无论是风景照片、游戏�
 
 采用 4:4:4 时，一个像素宽的彩色线条也能保持原有颜色，适合制图、设计与文字处理。
 
-| FastDesk，4:4:4 | 普通 4:2:0 |
+| FastDesk，4:4:4 | 常规 4:2:0 |
 | :---: | :---: |
 | <img src="assets/github/drawing-444.webp" alt="图纸中的红、紫、青色文字，边缘清晰" width="100%" /> | <img src="assets/github/drawing-420.webp" alt="同样的文字，颜色暗淡发糊" width="100%" /> |
 
@@ -123,11 +123,23 @@ FastDesk 持续监测网络状况，结合前向纠错、丢包重传与自适�
 
 ## 完整的远程办公功能
 
-| | | |
-| --- | --- | --- |
-| **多显示器**<br />随时切换显示器，或使用两个窗口同时查看。 | **文件传输**<br />在设备之间直接收发文件。 | **剪贴板同步**<br />自动同步文字与图片。 |
-| **防窥模式**<br />远程操作期间，被控电脑的屏幕保持全黑。 | **快捷键映射**<br />在 Mac 与 Windows 之间自动转换常用快捷键。 | **远程终端**<br />无需打开桌面，即可运行命令。 |
-| **端口转发**<br />在本机访问远程电脑上的网络服务。 | **远程唤醒**<br />唤醒局域网中处于睡眠状态的电脑。 | **自动解锁**<br />连接时自动解锁已授权的 Windows 电脑。 |
+<table>
+  <tr>
+    <td width="33%" valign="top"><strong>多显示器</strong><br />随时切换显示器，或使用两个窗口同时查看。</td>
+    <td width="33%" valign="top"><strong>文件传输</strong><br />在设备之间直接收发文件。</td>
+    <td width="33%" valign="top"><strong>剪贴板同步</strong><br />自动同步文字与图片。</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><strong>防窥模式</strong><br />远程操作期间，被控电脑的屏幕保持全黑。</td>
+    <td width="33%" valign="top"><strong>快捷键映射</strong><br />在 Mac 与 Windows 之间自动转换常用快捷键。</td>
+    <td width="33%" valign="top"><strong>远程终端</strong><br />无需打开桌面，即可运行命令。</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><strong>端口转发</strong><br />在本机访问远程电脑上的网络服务。</td>
+    <td width="33%" valign="top"><strong>远程唤醒</strong><br />唤醒局域网中处于睡眠状态的电脑。</td>
+    <td width="33%" valign="top"><strong>自动解锁</strong><br />连接时自动解锁已授权的 Windows 电脑。</td>
+  </tr>
+</table>
 
 ## 支持 AI 智能体接入
 
@@ -166,11 +178,11 @@ codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-des
 ## 快速上手
 
 1. 先在被控电脑上安装 FastDesk，再安装到用于控制的设备。
-2. 在电脑上点**添加设备**，用手机扫描二维码。如果另一台也是电脑，就复制邀请粘贴过去。邀请 5 分钟内有效。
-3. 确认两边显示的 8 位代码相同，再点**允许**。
-4. 在设备列表里打开那台电脑。
+2. 在被控电脑上点击**添加设备**，用手机扫描二维码。如果另一台设备也是电脑，请复制邀请并在该设备上粘贴。邀请 5 分钟内有效。
+3. 确认两端显示的 8 位代码相同，再点击**允许**。
+4. 在设备列表中打开被控电脑。
 
-如果是在 v0.3.19 之前配对的，请先在**添加设备 → 我的设备**里点**启用同步**，详见[设备同步说明](docs/DEVICE_SYNC.md)（英文）。手势、屏幕模式和常见问题见[使用说明](https://fastdesk.pages.dev/docs?lang=zh)。
+如果设备在 v0.3.19 之前完成配对，请先在**添加设备 → 我的设备**中点击**启用同步**，详见[设备同步说明](docs/DEVICE_SYNC.md)（英文）。手势、屏幕模式和常见问题见[使用说明](https://fastdesk.pages.dev/docs?lang=zh)。
 
 ## 工作原理
 
