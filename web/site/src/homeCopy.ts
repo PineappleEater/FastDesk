@@ -7,7 +7,7 @@ type Row = [name: string, text: string];
 const zh = {
   hero: {
     title: "高画质开源远程桌面",
-    lead: "FastDesk 针对高码率、高帧率画面深度优化，在弱网环境下保持流畅，并为手机和平板重新设计了操作方式。",
+    lead: "FastDesk 针对高码率、高帧率画面深度优化，在弱网环境下保持流畅，并专为手机和平板优化操作方式。",
     source: "查看源代码",
     facts: "免费使用，无需注册账号。支持 Windows、macOS、iOS、iPadOS 和 Android。",
     alt: "FastDesk 桌面端与手机端同时显示同一台电脑的画面",
@@ -18,12 +18,12 @@ const zh = {
     label: "画面类型",
     scenes: [
       { id: "photo" as SceneId, name: "风景", text: "10-bit 色深可呈现超过十亿种颜色，天空、岩层与阴影之间过渡自然。" },
-      { id: "game" as SceneId, name: "游戏", text: "高码率保留快速运动画面中的细节，配合 120 Hz 刷新率，视角转动依然清晰连贯。" },
+      { id: "game" as SceneId, name: "游戏", text: "高码率保留快速运动画面中的细节，配合最高 144 Hz 的刷新率，视角转动依然清晰连贯。" },
       { id: "plan" as SceneId, name: "设计图纸", text: "4:4:4 让仅有一个像素宽的彩色线条保持原有颜色，适合制图、设计与文字工作。" },
     ],
     versus: { game: "常规 10 Mbps", plan: "常规 4:2:0" } as Partial<Record<SceneId, string>>,
     ours: { game: "FastDesk，200 Mbps", plan: "FastDesk，4:4:4" } as Partial<Record<SceneId, string>>,
-    specs: [["色彩格式", "4:4:4 10-bit"], ["刷新率", "最高 120 Hz"], ["码率", "最高 200 Mbps"], ["直连延迟", "约 30 毫秒"]] as Row[],
+    specs: [["色彩格式", "4:4:4 10-bit"], ["刷新率", "最高 144 Hz"], ["码率", "最高 200 Mbps"], ["直连延迟", "约 30 毫秒"]] as Row[],
     rows: [
       ["硬件编解码", "由显卡完成编码与解码，降低延迟和处理器占用。"],
       ["虚拟显示器", "按当前设备的屏幕比例创建显示器，画面完整填充，没有黑边。"],
@@ -47,7 +47,7 @@ const zh = {
     ] as Row[],
   },
   phone: {
-    title: "为触控设计的操作方式",
+    title: "专为触控优化的操作方式",
     lead: "三种触控模式适应不同的使用场景，可在操作过程中随时切换。",
     label: "触控模式",
     items: [
@@ -162,7 +162,7 @@ const zh = {
 const en: typeof zh = {
   hero: {
     title: "High-quality remote desktop, open source",
-    lead: "FastDesk is optimized for high bitrates and high frame rates, stays smooth on weak networks, and brings a new way to control your computer from phones and tablets.",
+    lead: "FastDesk is optimized for high bitrates and high frame rates, for weak networks, and for controlling your computer from phones and tablets.",
     source: "View source",
     facts: "Free to use, no account required. Available for Windows, macOS, iOS, iPadOS and Android.",
     alt: "The FastDesk desktop and phone apps showing the same computer",
@@ -173,12 +173,12 @@ const en: typeof zh = {
     label: "Type of picture",
     scenes: [
       { id: "photo", name: "Photos", text: "10-bit color reproduces over a billion shades, with natural transitions between sky, rock and shadow." },
-      { id: "game", name: "Games", text: "A high bitrate preserves detail in fast motion. At 120 Hz, the view stays clear as it turns." },
+      { id: "game", name: "Games", text: "A high bitrate preserves detail in fast motion. At up to 144 Hz, the view stays clear as it turns." },
       { id: "plan", name: "Drawings", text: "With 4:4:4, colored lines a single pixel wide keep their color. Ideal for drafting, design and text." },
     ],
     versus: { game: "Standard 10 Mbps", plan: "Standard 4:2:0" },
     ours: { game: "FastDesk, 200 Mbps", plan: "FastDesk, 4:4:4" },
-    specs: [["Color format", "4:4:4 10-bit"], ["Refresh rate", "Up to 120 Hz"], ["Bitrate", "Up to 200 Mbps"], ["Direct latency", "About 30 ms"]],
+    specs: [["Color format", "4:4:4 10-bit"], ["Refresh rate", "Up to 144 Hz"], ["Bitrate", "Up to 200 Mbps"], ["Direct latency", "About 30 ms"]],
     rows: [
       ["Hardware codecs", "The graphics processor encodes and decodes, for lower latency and less CPU load."],
       ["Virtual display", "Creates a display in the shape of your screen, so the picture fills it without black bars."],
@@ -202,7 +202,7 @@ const en: typeof zh = {
     ],
   },
   phone: {
-    title: "Controls designed for touch",
+    title: "Controls optimized for touch",
     lead: "Three touch modes for different tasks. Switch between them at any time.",
     label: "Touch mode",
     items: [

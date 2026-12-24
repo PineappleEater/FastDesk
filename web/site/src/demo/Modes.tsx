@@ -41,7 +41,7 @@ function Direct({ lang, playing, show }: SceneProps) {
   return (
     <>
       <div ref={root} className="p-measure">
-        <Picture h={765}>
+        <Picture h={806}>
           <Window title={names.web} max className={step === 7 ? "d-selecting" : ""}><Page lang={lang} scroll={step >= 2 && step <= 11 ? 250 : 0} marked={step === 7 || step === 8 ? 1 : 0} /></Window>
           <div className={`m-over ${opened ? "on" : ""}`}><Window title="Veloren" dark max><Game /></Window></div>
           <Taskbar lang={lang} on={opened ? 3 : 2} />
@@ -63,11 +63,11 @@ function Pad({ lang, playing, show }: SceneProps) {
   const sheet = step >= 4 && step <= 15;
   const scroll = step >= 14 && step <= 15 ? 250 : step >= 12 && step <= 13 ? 130 : 0;
   const finger = [[120, 770], [120, 770], [250, 690], [101, 840], [101, 840], [101, 840], [250, 690], [170, 660], [282, 840], [282, 840], [282, 840], [403, 800], [403, 690], [403, 800], [403, 690], [403, 690], [120, 770]][step];
-  const pointer = step < 2 || step === 16 ? [130, 330] : step < 7 ? [272, 576] : [170, 294];
+  const pointer = step < 2 || step === 16 ? [130, 330] : step < 7 ? [272, 576] : [170, 253];
   const press = step === 4 || step === 9;
   return (
     <>
-      <Picture h={505}>
+      <Picture h={546}>
         <Window title={names.web} max><Page lang={lang} /></Window>
         <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 9 && step <= 10 ? 3 : undefined} /></Window></div>
         <Taskbar lang={lang} on={sheet ? 4 : 2} />
@@ -88,11 +88,11 @@ function Full({ lang, playing, show }: SceneProps) {
   const step = useBeats(FULL, FULL_MS, playing, 10, show);
   const names = title(lang);
   const finger = step < 2 || step === 11 ? [130, 730] : step < 6 ? [280, 560] : step === 6 ? [270, 560] : [210, 640];
-  const pointer = step < 2 || step === 11 ? [90, 470] : step < 7 ? [249, 155] : [150, 294];
+  const pointer = step < 2 || step === 11 ? [90, 470] : step < 7 ? [249, 114] : [150, 253];
   const two = step === 8 || step === 9;
   return (
     <>
-      <Picture h={765}>
+      <Picture h={806}>
         <Window title={names.sheet} max><Sheet lang={lang} pressed={step === 4} filtered={step >= 5 && step <= 10} row={step >= 9 && step <= 10 ? 9 : undefined} /></Window>
         <Taskbar lang={lang} on={4} />
         <Menu lang={lang} x={161} y={204} on={step === 10} />
