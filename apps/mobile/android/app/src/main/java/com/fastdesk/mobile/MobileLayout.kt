@@ -110,17 +110,47 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         /** Where to move the picture after the pointer or the caret moved. Null while it is well in
          * view, so the picture rests while someone types or moves the pointer a little. */
         fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
-                      panX: Float, panY: Float): Pair<Float, Float>? {
+                      panX: Float, panY: Float, room: Float = FollowStyle.EDGE.room): Pair<Float, Float>? {
             // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
             fun moved(point: Float, image: Float, pan: Float, span: Float): Float {
                 val at = (point - 0.5f) * image + pan
-                val near = at.coerceIn(-span * 0.3f, span * 0.3f)
+                val near = at.coerceIn(-span * room, span * room)
                 val bound = ((image - span) / 2f).coerceAtLeast(0f)
                 return if (abs(at - near) < 0.5f) pan else (pan + near - at).coerceIn(-bound, bound)
             }
             val x = moved(pointX, imageW, panX, w)
             val y = moved(pointY, imageH, panY, h)
             return if (abs(x - panX) < 1f && abs(y - panY) < 1f) null else x to y
+        }
+    }
+}
+
+/** The colors along the top edge of the picture, from [left] to [right] in pixels. They go on behind
+ * the camera, where the picture itself must not: the desktop would lose its topmost buttons there.
+ * [gap] is what the picture leaves free below the top of the view, less than a pixel or two. */
+internal data class PictureTop(val left: Float, val right: Float, val gap: Float, val colors: List<Int>) {
+    /** The part of the picture at the top of the view, as shares of its width and height. */
+    data class Place(val left: Float, val right: Float, val gap: Float, val from: Float, val to: Float, val row: Float)
+
+    companion object {
+        const val PARTS = 16
+
+        /** Null while the picture does not reach the top of the view. [picture] lies in the view, which is
+         * [width] wide. The size of a desktop is a multiple of 8, so the picture can miss the top by [near]. */
+        fun place(picture: Rect, width: Float, near: Float): Place? {
+            val left = maxOf(0f, picture.left)
+            val right = minOf(width, picture.right)
+            if (right - left < 1f || picture.top >= near || picture.bottom <= 2f) return null
+            return Place(left, right, maxOf(0f, picture.top), (left - picture.left) / picture.width, (right - picture.left) / picture.width,
+                maxOf(0f, -picture.top) / picture.height)
+        }
+
+        /** The mean of each part of a row of colors. */
+        fun means(row: IntArray): List<Int> = if (row.isEmpty()) emptyList() else List(PARTS) { part ->
+            val from = minOf(row.size - 1, part * row.size / PARTS)
+            val to = maxOf(from + 1, (part + 1) * row.size / PARTS)
+            fun mean(shift: Int) = (from until to).sumOf { row[it] shr shift and 0xff } / (to - from)
+            0xff shl 24 or (mean(16) shl 16) or (mean(8) shl 8) or mean(0)
         }
     }
 }

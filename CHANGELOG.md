@@ -4,8 +4,17 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Chinese, swiped and dictated text typed on a phone or tablet no longer fails for the rest of a session after the connection was lost once. Typing, the clipboard, files, the terminal and unlocking went over a connection of their own, which was never opened again when the picture reconnected. It now comes back by itself with the next request.
+- A text that gets lost with its connection is sent again for up to 20 seconds, and the computer types it only once. This needs the new version on the computer too; with an older one, a text whose arrival is uncertain is reported instead of sent twice. When a text cannot be typed, the message says which one and why.
+
 ### Changed
 
+- On phones and tablets the picture no longer ends in a gray bar under the camera. The strip above it takes the colors of the picture's top edge and follows them as they change. On iPhone and iPad this needs iOS 17.4 or later.
+- Clicking with a finger, left or right, is answered by a light vibration in every touch layout. A connected mouse stays silent. The system setting for touch feedback turns it off.
+- With the full trackpad, one finger scrolls along the right side, marked by a thin line, also while the picture is enlarged. Two fingers there only zoom and move the picture, so the two no longer get in each other's way. A tap along the side still clicks.
+- Following the mouse on an enlarged picture has two styles: always, which keeps the mouse near the middle with a little room to move, and only when the mouse gets close to the edge. Hold the tile under Input to choose, or pick one in Settings. Always is the default. With the trackpad layouts, the picture now also follows after you enlarge it with two fingers, and it keeps up with fast strokes.
 - The website and README are rewritten in plain product language around what FastDesk is built for: high bitrates and frame rates, weak networks, and control from phones and tablets. They now show landscape photography and a game, with enlarged comparisons of bitrate and color. The website runs the desktop app's own interface, so visitors can try its colors, transparency, corners and dark mode, and it shows the Liquid Glass panels on the phone and the display filters.
 
 ## [0.3.22] - 2026-12-24

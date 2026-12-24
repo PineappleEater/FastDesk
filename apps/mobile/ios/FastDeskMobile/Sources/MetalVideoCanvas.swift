@@ -320,6 +320,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 modeChanged = true
                 releaseInput()
                 updateViewportIfNeeded()
+                watchPointer()
             }
         }
     }
@@ -333,6 +334,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
+    /// A finger scrolls along the side of the full-screen trackpad, or has left it.
+    var onScrollStrip: ((Bool) -> Void)?
+    private var stripInUse = false {
+        didSet { if stripInUse != oldValue { onScrollStrip?(stripInUse) } }
+    }
     /// A drag or a double tap ended here and probably selected something.
     var onSelected: ((CGPoint) -> Void)?
     private var selection = SelectionGuess()
@@ -370,6 +376,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var savedForRestore: TypingViewport?
     private var typingAnchor = CGPoint(x: 0.5, y: 0.5)
     private var anchorMoved = false
+    private var anchorIsCaret = false
     private var pointerIsAbsolute = false
     private var pointerMoved: TimeInterval = 0
     private var reported: RustCoreBridge.RemotePointer?
@@ -399,7 +406,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var lastViewportViewSize: CGSize = .zero
     private var lastViewportStreamSize: CGSize = .zero
 
-    private let rightClickHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let clickHaptic = UIImpactFeedbackGenerator(style: .light)
     private var indirectButtonMap: [ObjectIdentifier: UInt8] = [:]
     private var indirectScrollAccumV: CGFloat = 0
     private var indirectScrollAccumH: CGFloat = 0
@@ -518,6 +525,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             swallowingIndirectScroll = false
             stopLongPressTimer()
         }
+        watchPointer()
     }
 
     private func pruneTouchDictionary(_ dict: inout [ObjectIdentifier: WeakTouch], event: UIEvent? = nil) {
@@ -559,6 +567,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         let size = CGSize(width: fit.width * currentZoom, height: fit.height * currentZoom)
         return CGRect(x: (area.width - size.width) / 2 + currentPan.x, y: (area.height - size.height) / 2 + currentPan.y,
                       width: size.width, height: size.height)
+    }
+
+    /// The top edge of the picture while it reaches the top of this view. Nil elsewhere, in the
+    /// overview, and before iOS 17.4, which cannot hand out the shown picture.
+    func topEdge() async -> PictureTop? {
+        guard displayLayer.superlayer === videoBounds, let shown = TapMagnet.shownPicture(displayLayer),
+              let place = PictureTop.Place(picture: pictureFrame, area: effectiveCanvasSize,
+                  pixels: CGSize(width: CVPixelBufferGetWidth(shown), height: CVPixelBufferGetHeight(shown)))
+        else { return nil }
+        return await PictureTop.read(shown, at: place)
     }
 
     /// Where a display of another shape will appear after switching to it.
@@ -612,7 +630,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             watchPointer()
         } else if size == nil, let view = typingView {
             typingView = nil
-            unwatchPointer()
+            watchPointer()
             savedForRestore = view
         } else { return }
         typingLayoutChanged = true
@@ -623,8 +641,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// text caret. A computer with an older version does not; then the mouse is where this device
     /// last put it.
     private func watchPointer() {
-        guard pointerTimer == nil else { return }
-        RustCoreBridge.watchPointer(true)
+        let needed = followsPointer && window != nil
+        guard needed != (pointerTimer != nil) else { return }
+        RustCoreBridge.watchPointer(needed)
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        guard needed else { return }
         reported = nil
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.readPointer() }
@@ -633,29 +655,32 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         pointerTimer = timer
     }
 
-    private func unwatchPointer() {
-        guard typingView == nil, !focusActive, pointerTimer != nil else { return }
-        pointerTimer?.invalidate()
-        pointerTimer = nil
-        RustCoreBridge.watchPointer(false)
-    }
-
     private func readPointer() {
         if let now = RustCoreBridge.remotePointer(), now != reported {
             let last = reported
             reported = now
             if let caret = now.caret, caret != last?.caret, typingView != nil {
                 typingAnchor = caret
+                anchorIsCaret = true
                 anchorMoved = true
             }
             // The report is one trip old. While the mouse moves, this device knows better.
             if now.mouse != last?.mouse, ProcessInfo.processInfo.systemUptime - pointerMoved > 0.3 {
                 focus.pointer = now.mouse
-                if last != nil || now.caret == nil { typingAnchor = now.mouse }
-                anchorMoved = true
+                if last != nil || now.caret == nil {
+                    typingAnchor = now.mouse
+                    anchorIsCaret = false
+                }
+                // Learning where the mouse is must not move a picture that someone just placed.
+                if last != nil || typingView != nil || focusActive { anchorMoved = true }
             }
         }
         followAnchor()
+    }
+
+    /// While typing, while enlarged for the work at hand, and on a pad whenever the picture is enlarged.
+    private var followsPointer: Bool {
+        typingView != nil || focusActive || (touchMode != .directTouch && currentZoom > 1.01)
     }
 
     /// Keeps what moved last in view: the caret or the mouse.
@@ -663,7 +688,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // Two fingers are placing the picture themselves. A finger on the picture must not have it
         // move away underneath, so there it waits until the finger lifts.
         let busy = touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1
-        guard anchorMoved, !busy, AutoFocus.follows, typingView != nil || focusActive else { return }
+        guard anchorMoved, !busy, AutoFocus.follows, followsPointer else { return }
         if pointerIsAbsolute {
             // The place under a finger or a real mouse is already right. After a tap while typing,
             // leave time for a second one.
@@ -672,9 +697,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         anchorMoved = false
         let area = effectiveCanvasSize
         let point = typingView == nil ? focus.pointer : typingAnchor
-        guard let pan = TypingViewport.following(point, picture: pictureFrame.size, pan: currentPan, in: area),
+        // A line of text would slide with every letter, and a tap already is where it should be.
+        let style = typingView != nil && (anchorIsCaret || pointerIsAbsolute) ? .edge : AutoFocus.followStyle
+        guard let pan = TypingViewport.following(point, picture: pictureFrame.size, pan: currentPan, in: area, room: style.room),
               let event = translator.pinch(scale: 1, dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) else { return }
-        changeFocus(event)
+        changeFocus(event, rate: typingView != nil && anchorIsCaret ? PictureGlide.calm : PictureGlide.quick)
     }
 
     private func adjustTypingView(in area: CGSize) {
@@ -782,6 +809,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
         pictureSlid = false
+        if touchMode == .fullTrackpad {
+            // The scroll strip moves the page alone, even while the picture is enlarged.
+            momentum.start(WheelProjection(velocity: CGPoint(x: 0, y: pan.velocity(in: self).y), rate: ScrollSpeed.coast),
+                           wheel: ScrollMomentum.wheelPerPoint(touchMode))
+            return
+        }
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
                                        rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode)) { [weak self] delta in
@@ -855,17 +888,22 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if suppressThreeFingerTap || !dismissSwallowedTouches.isEmpty || (dismissOverlayMenuIfOpen?() == true) {
             return
         }
-        rightClickHaptic.impactOccurred()
+        clickHaptic.impactOccurred()
         onThreeFingerTap?()
     }
 
-    private func containsRightClickPress(_ events: [DecodedInputEvent]) -> Bool {
-        events.contains { ev in
-            if case .mouseButton(pressed: true, button: 3) = ev {
-                return true
-            }
+    /// Glass has no button to feel, so a finger that clicks gets a light tap back.
+    /// A real mouse has its own click and does not pass through here.
+    private func dispatchTouch(_ events: [DecodedInputEvent]) {
+        let clicked = events.contains { event in
+            if case .mouseButton(pressed: true, button: 1 ... 3) = event { return true }
             return false
         }
+        if clicked {
+            clickHaptic.impactOccurred()
+            clickHaptic.prepare()
+        }
+        dispatchEvents(events)
     }
 
     private func startLongPressTimerIfNeeded() {
@@ -878,7 +916,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
-            self.dispatchEvents(evs)
+            self.dispatchTouch(evs)
         }
     }
 
@@ -893,6 +931,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     func releaseInput() {
+        // A new connection has to be asked again.
+        if pointerTimer != nil { RustCoreBridge.watchPointer(true) }
         stopScrolling()
         stoppingTouch = nil
         explicitHold = false
@@ -982,9 +1022,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if moved {
             pointerMoved = ProcessInfo.processInfo.systemUptime
             typingAnchor = focus.pointer
+            anchorIsCaret = false
             anchorMoved = true
             pointerIsAbsolute = absolute
-            if typingView != nil { followAnchor() }
+            if !focusActive { followAnchor() }
         }
         if active { focusActivity(absolute: absolute, typing: keys) }
     }
@@ -1026,15 +1067,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func changeFocus(_ event: DecodedInputEvent) {
+    private func changeFocus(_ event: DecodedInputEvent, rate: CGFloat = PictureGlide.calm) {
         changingFocus = true
-        glideTo(event)
+        glideTo(event, rate: rate)
         changingFocus = false
     }
 
     /// Every change of the view that is not under a finger goes this way.
-    private func glideTo(_ event: DecodedInputEvent) {
+    private func glideTo(_ event: DecodedInputEvent, rate: CGFloat = PictureGlide.calm) {
         startGlide()
+        glide?.rate = rate
         gliding = true
         dispatchEvents([event])
         gliding = false
@@ -1068,7 +1110,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         focusActive = false
-        unwatchPointer()
+        watchPointer()
     }
 
     private func endFocus() {
@@ -1077,7 +1119,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         focusActive = false
-        unwatchPointer()
+        watchPointer()
     }
 
     func fillVideoArea() {
@@ -1221,16 +1263,14 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             default: break
             }
         }
+        stripInUse = touchMode == .fullTrackpad && oneFinger && pictureSlid
         if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
         } else {
             startLongPressTimerIfNeeded()
         }
-        if containsRightClickPress(events) {
-            rightClickHaptic.impactOccurred()
-        }
-        dispatchEvents(events)
+        dispatchTouch(events)
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
@@ -1265,6 +1305,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 if !gliding { glide?.shift(from: before, to: pictureFrame) }
                 applyViewportTransform()
                 if changed {
+                    watchPointer()
                     updateViewportIfNeeded()
                     if applyingTypingView {
                         DispatchQueue.main.async { [weak self] in
@@ -1316,7 +1357,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
             return
         }
-        rightClickHaptic.prepare()
+        clickHaptic.prepare()
         routeTouches(touches, phase: UInt8(FD_TOUCH_PHASE_BEGAN), event: event)
     }
 
@@ -1418,6 +1459,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
+    var onScrollStrip: ((Bool) -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
@@ -1432,6 +1474,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
+        v.onScrollStrip = onScrollStrip
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         v.onSelected = onSelected
         onViewCreated?(v)
@@ -1447,6 +1490,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
+        uiView.onScrollStrip = onScrollStrip
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         uiView.onSelected = onSelected
     }

@@ -197,13 +197,28 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onScrollSpeed: (Float) -> Unit, follow: Boolean, onFollow: (Boolean) -> Unit, showGestures: () -> Unit
+    onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelTile(Icons.Outlined.Mouse, words("放大时跟随鼠标", "Follow the mouse"), Modifier.weight(1f), follow) { onFollow(!follow) }
+        var styles by remember { mutableStateOf(false) }
+        Box(Modifier.weight(1f)) {
+            PanelTile(Icons.Outlined.Mouse, follow?.title ?: words("跟随鼠标", "Follow the mouse"), on = follow != null,
+                onHold = { styles = true }) { onFollow(if (follow == null) lastFollow else null) }
+            DropdownMenu(styles, onDismissRequest = { styles = false }) {
+                FollowStyle.entries.forEach { style ->
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(style.title)
+                            Text(style.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }, trailingIcon = if (style == follow) ({ Icon(Icons.Outlined.Check, words("已选", "Selected")) }) else null,
+                        onClick = { styles = false; onFollow(style) })
+                }
+            }
+        }
         PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
     }
 }
@@ -227,6 +242,9 @@ internal fun GestureText(modifier: Modifier = Modifier) {
         words("触控板：像电脑", "Pad: like a laptop") to
             words("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
                 "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."),
+        words("全屏触控板", "Full trackpad") to
+            words("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
+                "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."),
         words("画面和触控板都可以", "On both") to
             words("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
                 "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard.")

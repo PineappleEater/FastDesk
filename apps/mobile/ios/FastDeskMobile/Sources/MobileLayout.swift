@@ -115,15 +115,77 @@ struct TypingViewport {
 
     /// Where to move the picture after the pointer or the caret moved. Nil while it is well in view,
     /// so the picture rests while someone types or moves the pointer a little.
-    static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize) -> CGPoint? {
+    static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize,
+                          room: CGFloat = FollowStyle.edge.room) -> CGPoint? {
         // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
         func moved(_ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> CGFloat {
             let at = (point - 0.5) * length + pan
-            let near = min(span * 0.3, max(-span * 0.3, at))
+            let near = min(span * room, max(-span * room, at))
             let overflow = max(0, (length - span) / 2)
             return abs(at - near) < 0.5 ? pan : max(-overflow, min(overflow, pan + near - at))
         }
         let next = CGPoint(x: moved(point.x, picture.width, pan.x, area.width), y: moved(point.y, picture.height, pan.y, area.height))
         return abs(next.x - pan.x) < 1 && abs(next.y - pan.y) < 1 ? nil : next
+    }
+}
+
+/// When an enlarged picture moves along with the mouse.
+enum FollowStyle: String, CaseIterable {
+    case always, edge
+
+    /// How far from the middle the mouse gets before the picture moves, as a part of the view. Even
+    /// `always` leaves some room, so that the picture rests during small movements.
+    var room: CGFloat { self == .always ? 0.1 : 0.3 }
+}
+
+/// The colors along the top edge of the picture. They go on behind the camera, where the picture
+/// itself must not: the desktop would lose its topmost buttons there.
+struct PictureTop: Equatable {
+    static let parts = 16
+    /// The stretch of the view that the picture covers.
+    let x: CGFloat
+    let width: CGFloat
+    /// What the picture leaves free below the top of the view, less than a point.
+    let gap: CGFloat
+    let colors: [SIMD3<UInt8>]
+
+    struct Place: Equatable {
+        let x: CGFloat
+        let width: CGFloat
+        let gap: CGFloat
+        /// The first two points in view, in pixels of the picture.
+        let pixels: CGRect
+
+        /// Nil while the picture does not reach the top of the view. The size of a desktop is a
+        /// multiple of 8, so the picture can miss it by a part of a point.
+        init?(picture: CGRect, area: CGSize, pixels size: CGSize) {
+            x = max(0, picture.minX)
+            width = min(area.width, picture.maxX) - x
+            gap = max(0, picture.minY)
+            guard width >= 1, picture.minY < 1, picture.maxY > 2, size.width >= 1, size.height >= 1 else { return nil }
+            let across = size.width / picture.width, down = size.height / picture.height
+            let left = min(size.width - 1, ((x - picture.minX) * across).rounded(.down))
+            let top = min(size.height - 1, (max(0, -picture.minY) * down).rounded(.down))
+            pixels = CGRect(x: left, y: top, width: max(1, min(size.width - left, (width * across).rounded())),
+                            height: max(1, min(size.height - top, (2 * down).rounded())))
+        }
+    }
+
+    /// The mean of each part of `rgba`, from left to right.
+    static func means(_ rgba: [UInt8], width: Int, height: Int) -> [SIMD3<UInt8>] {
+        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return [] }
+        return (0 ..< parts).map { part in
+            let from = min(width - 1, part * width / parts)
+            let to = max(from + 1, (part + 1) * width / parts)
+            var sum = SIMD3<Int>()
+            for y in 0 ..< height {
+                for x in from ..< to {
+                    let i = (y * width + x) * 4
+                    sum &+= SIMD3(Int(rgba[i]), Int(rgba[i + 1]), Int(rgba[i + 2]))
+                }
+            }
+            let count = (to - from) * height
+            return SIMD3(UInt8(sum.x / count), UInt8(sum.y / count), UInt8(sum.z / count))
+        }
     }
 }

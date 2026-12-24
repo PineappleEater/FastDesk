@@ -38,6 +38,12 @@ enum LayoutTests {
         precondition(follow(0, 0) == CGPoint(x: 600, y: 300))
         precondition(follow(0, 0, CGPoint(x: 600, y: 300)) == nil)
         precondition(follow(0, 0.5, CGPoint(x: 0, y: 0), CGSize(width: 400, height: 900)) == nil)
+        // Following all the time leaves a little room around the middle.
+        func track(_ x: CGFloat, _ y: CGFloat) -> CGPoint? {
+            TypingViewport.following(CGPoint(x: x, y: y), picture: large, pan: .zero, in: view, room: FollowStyle.always.room)
+        }
+        precondition(track(0.52, 0.53) == nil && track(0.57, 0.59).map { abs($0.x + 72) < 0.01 && abs($0.y + 51) < 0.01 } == true)
+        precondition(track(0, 0) == CGPoint(x: 600, y: 300))
         // The picture arrives without overshoot, and keeps its speed when the goal moves.
         let goal = CGRect(x: -300, y: -200, width: 1200, height: 800)
         for hz in [60.0, 120.0] {
@@ -137,6 +143,35 @@ enum LayoutTests {
                 }
             }
         }
+        checkPictureTop()
         print("Verified \(checks) dock layouts")
+    }
+
+    static func checkPictureTop() {
+        let area = CGSize(width: 440, height: 806), pixels = CGSize(width: 1100, height: 2015)
+        func place(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> PictureTop.Place? {
+            PictureTop.Place(picture: CGRect(x: x, y: y, width: w, height: h), area: area, pixels: pixels)
+        }
+        let whole = place(0, 0, 440, 806)!
+        precondition(whole.x == 0 && whole.width == 440 && whole.pixels == CGRect(x: 0, y: 0, width: 1100, height: 5))
+        // Enlarged and moved: the row at the top of the view, not the first row of the picture.
+        let enlarged = place(-220, -403, 880, 1612)!
+        precondition(enlarged.x == 0 && enlarged.width == 440)
+        precondition(enlarged.pixels.minX == 275 && enlarged.pixels.width == 550)
+        precondition(abs(enlarged.pixels.minY - 503) <= 1 && enlarged.pixels.height == 3)
+        // Narrower than the view: only above the picture.
+        let narrow = place(100, 0, 240, 806)!
+        precondition(narrow.x == 100 && narrow.width == 240 && narrow.pixels.width == 1100)
+        // A picture that is a little too short: the strip reaches down to it.
+        precondition(whole.gap == 0 && place(0, 0.5, 440, 805)!.gap == 0.5)
+        // A bar above the picture stays a bar.
+        precondition(place(0, 279, 440, 248) == nil && place(0, -806, 440, 806) == nil && place(440, 0, 440, 806) == nil)
+
+        let parts = PictureTop.parts
+        let row = (0 ..< parts * 2).flatMap { x -> [UInt8] in [UInt8(x), 200, 7, 255] }
+        let means = PictureTop.means(row + row, width: parts * 2, height: 2)
+        precondition(means.count == parts && means[0] == SIMD3(0, 200, 7) && means[parts - 1] == SIMD3(UInt8(parts * 2 - 2), 200, 7))
+        precondition(PictureTop.means([1, 2, 3, 255], width: 1, height: 1) == Array(repeating: SIMD3(1, 2, 3), count: parts))
+        precondition(PictureTop.means([], width: 4, height: 1).isEmpty)
     }
 }

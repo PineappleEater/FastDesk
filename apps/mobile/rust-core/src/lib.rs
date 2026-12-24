@@ -758,9 +758,12 @@ mod tests {
 
             let host_ep_clone = host_ep.clone();
             let keys_clone = keys.clone();
+            let host_conns = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let host_conns_clone = host_conns.clone();
             tokio::spawn(async move {
                 while let Some(incoming) = host_ep_clone.accept().await {
                     if let Ok(conn) = incoming.await {
+                        host_conns_clone.lock().unwrap().push(conn.clone());
                         let ep_c = host_ep_clone.clone();
                         let k_c = keys_clone.clone();
                         tokio::spawn(async move {
@@ -861,9 +864,91 @@ mod tests {
             let status = reg.status(conn_res.session_id).unwrap();
             assert!(status.connected);
             assert!(status.tx_bytes > 0 && status.rx_bytes > 0);
+
+            // A connection that ended comes back with the next request, on the same local port.
+            for _ in 0..2 {
+                for old in host_conns.lock().unwrap().drain(..) {
+                    old.close(0u32.into(), b"gone");
+                }
+                while reg.status(conn_res.session_id).unwrap().connected {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                let mut again = Vec::new();
+                for n in 0..3u8 {
+                    again.push(tokio::spawn(async move {
+                        let mut tcp = TcpStream::connect(("127.0.0.1", conn_res.local_sidecar_port)).await.unwrap();
+                        tcp.write_all(&[n; 9]).await.unwrap();
+                        let mut back = [0u8; 9];
+                        tcp.read_exact(&mut back).await.unwrap();
+                        assert_eq!(back, [n; 9]);
+                    }));
+                }
+                for one in again {
+                    one.await.unwrap();
+                }
+                assert!(reg.status(conn_res.session_id).unwrap().connected);
+                assert_eq!(host_conns.lock().unwrap().len(), 1, "requests that come together share one connection");
+            }
             assert!(reg.disconnect(conn_res.session_id).await);
 
             host_ep.close().await;
+        });
+    }
+
+    /// A computer that loses the first `cut` answers. An older one does not know the question
+    /// whether it types a repeated text once.
+    async fn losing_host(cut: usize, old: bool) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let texts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = texts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    if n == 0 || got.starts_with(b"GET") || got.ends_with(b"}") {
+                        break;
+                    }
+                }
+                let got = String::from_utf8_lossy(&got).into_owned();
+                let (status, body) = if got.starts_with("GET") {
+                    if old { ("405 Method Not Allowed", "") } else { ("200 OK", r#"{"once":true}"#) }
+                } else {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(serde_json::from_str(&got[got.find("\r\n\r\n").unwrap() + 4..]).unwrap());
+                    if seen.len() <= cut {
+                        continue;
+                    }
+                    ("200 OK", r#"{"ok":true}"#)
+                };
+                let reply = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = tcp.write_all(reply.as_bytes()).await;
+            }
+        });
+        (base, texts)
+    }
+
+    #[test]
+    fn a_text_lost_with_its_connection_is_sent_again() {
+        shared_runtime().block_on(async {
+            let (base, texts) = losing_host(2, false).await;
+            assert_eq!(crate::sidecar::sidecar_input_text(&base, "t", "你好").await.unwrap()["ok"], true);
+            let texts = texts.lock().unwrap();
+            assert_eq!(texts.len(), 3);
+            assert!(texts.iter().all(|t| t == &texts[0] && t["text"] == "你好" && t["id"].as_str().unwrap().len() == 32));
+        });
+    }
+
+    #[test]
+    fn an_older_computer_never_gets_a_text_twice() {
+        shared_runtime().block_on(async {
+            let (base, texts) = losing_host(1, true).await;
+            assert_eq!(crate::sidecar::sidecar_input_text(&base, "t", "你好").await.unwrap_err(), crate::sidecar::TEXT_LOST);
+            assert_eq!(texts.lock().unwrap().len(), 1);
         });
     }
 

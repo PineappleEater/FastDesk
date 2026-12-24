@@ -89,6 +89,7 @@ const zh: Doc = {
           kind: "list",
           items: [
             "在“操作”里选择直接触控、下方触控板或全屏触控板，也可以调整滚动速度。",
+            "使用全屏触控板时，单指沿屏幕右侧滑动即可滚动，双指用来放大和移动画面。",
             "键盘上方有两行电脑按键。点一下 Ctrl 只对下一个键有效，点两下锁定。",
             "“粘贴”会先把手机上复制的文字送到电脑，再粘贴。",
           ],
@@ -239,6 +240,7 @@ const en: Doc = {
           kind: "list",
           items: [
             "Under Input, choose direct touch, a trackpad below the picture or a full-screen trackpad, and set the scroll speed.",
+            "On the full-screen trackpad, slide one finger along the right side to scroll. Two fingers zoom and move the picture.",
             "Two rows of PC keys sit above the keyboard. Tap Ctrl once for the next key only, twice to lock it.",
             "Paste first sends the text you copied on the phone to the computer, then pastes it there.",
           ],

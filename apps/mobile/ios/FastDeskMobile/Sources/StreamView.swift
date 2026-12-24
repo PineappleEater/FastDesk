@@ -1182,6 +1182,7 @@ struct StreamView: View {
     @State private var desktopCanvas = CGSize.zero
     @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
+    @State private var scrollStripInUse = false
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1271,7 +1272,7 @@ struct StreamView: View {
                    mouseKey: options.touchMode != .directTouch, folded: folded, typing: typing)
     }
 
-    private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets) -> some View {
+    private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets, above: CGFloat) -> some View {
         let typing = typingWindow != nil
         let dock = dock(in: size, landscape: landscape, edges: edges, folded: dockFolded, typing: typing)
         return ZStack(alignment: .topLeading) {
@@ -1313,6 +1314,7 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
+                onScrollStrip: { scrollStripInUse = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
                     return closePanel()
@@ -1322,6 +1324,12 @@ struct StreamView: View {
             )
             .allowsHitTesting(streamHasVideo && !switchingDisplay)
             .modifier(Placed(dock.canvas))
+
+            if streamHasVideo, above > 0 {
+                PictureTopStrip(height: above) { await inputSession.canvas?.topEdge() }
+                    .frame(width: dock.canvas.width)
+                    .offset(x: dock.canvas.minX, y: -above)
+            }
 
             // Lock screen button and messages
             VStack(spacing: 6) {
@@ -1369,7 +1377,7 @@ struct StreamView: View {
                         inputSession.canvas?.coastStrip(distance)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
-                    })
+                    }, stripInUse: scrollStripInUse)
                 .modifier(Placed(dock.canvas))
                 .allowsHitTesting(panel == nil)
                 .accessibilityHidden(panel != nil)
@@ -1563,7 +1571,7 @@ struct StreamView: View {
             // The picture had this much room before the keyboard came up.
             let before = dock(in: full, landscape: landscape, edges: resting, folded: dockFolded).canvas.size
             streamLayers(size: localQuarterTurn ? CGSize(width: size.height, height: size.width) : size,
-                         landscape: landscape, typingWindow: inset > 0 ? before : nil, edges: edges)
+                         landscape: landscape, typingWindow: inset > 0 ? before : nil, edges: edges, above: localQuarterTurn ? 0 : safe.top)
                 .onAppear { desktopWindow = full; desktopCanvas = area; findHousing() }
                 .onChange(of: full) { desktopWindow = $0; findHousing() }
                 .onChange(of: area) { desktopCanvas = $0 }
@@ -1963,8 +1971,22 @@ struct StreamView: View {
             text,
             baseURL: tunnel.sidecarBaseURL,
             trustToken: config.trustToken,
-            failed: { flash(mobileActionLabel("文字没有送达：\($0)", "The text did not arrive: \($0)")) }
+            failed: { flash(Self.notTyped(text, because: $0)) }
         )
+    }
+
+    /// The core has already tried again for a while.
+    private static func notTyped(_ text: String, because reason: String) -> String {
+        let line = text.replacingOccurrences(of: "\n", with: " ")
+        let what = line.count > 16 ? line.prefix(15) + "…" : line
+        switch reason {
+        case "connection_lost":
+            return mobileActionLabel("连接中断，“\(what)”没有输入到电脑", "The connection was lost. “\(what)” was not typed.")
+        case "desktop_blocked":
+            return mobileActionLabel("电脑已锁屏，或正在显示管理员窗口，现在不能输入文字", "The computer is locked or shows an administrator window. It accepts no text now.")
+        default:
+            return mobileActionLabel("“\(what)”没有输入到电脑：\(reason)", "“\(what)” was not typed: \(reason)")
+        }
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {

@@ -406,6 +406,7 @@ struct InputPanel: View {
     let showGestures: () -> Void
     @AppStorage(TapMagnet.key) private var magnet = true
     @AppStorage(AutoFocus.followKey) private var follow = true
+    @AppStorage(AutoFocus.followStyleKey) private var followStyle = FollowStyle.always
 
     var body: some View {
         VStack(spacing: 14) {
@@ -418,7 +419,18 @@ struct InputPanel: View {
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
             HStack(spacing: 8) {
-                PanelTile(icon: "cursorarrow.motionlines", title: mobileActionLabel("放大时跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                    .contextMenu {
+                        ForEach(FollowStyle.allCases, id: \.self) { style in
+                            Button {
+                                followStyle = style
+                                follow = true
+                            } label: {
+                                if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
+                                Text(style.detail)
+                            }
+                        }
+                    }
                 PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
                 PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
             }
@@ -459,9 +471,30 @@ struct ValueSlider<Control: View>: View {
 
 struct FollowPointerRow: View {
     @AppStorage(AutoFocus.followKey) private var enabled = true
+    @AppStorage(AutoFocus.followStyleKey) private var style = FollowStyle.always
 
     var body: some View {
-        Toggle(mobileActionLabel("放大时跟随鼠标", "Follow the mouse when enlarged"), isOn: $enabled)
+        Picker(mobileActionLabel("放大时跟随鼠标", "Follow the mouse when enlarged"), selection: Binding<FollowStyle?>(
+            get: { enabled ? style : nil },
+            set: { next in
+                enabled = next != nil
+                if let next { style = next }
+            }
+        )) {
+            ForEach(FollowStyle.allCases, id: \.self) { Text($0.title).tag(FollowStyle?.some($0)) }
+            Text(mobileActionLabel("关闭", "Off")).tag(FollowStyle?.none)
+        }
+    }
+}
+
+extension FollowStyle {
+    var title: String {
+        self == .always ? mobileActionLabel("始终跟随", "Always follow") : mobileActionLabel("靠边时跟随", "Follow at the edge")
+    }
+
+    var detail: String {
+        self == .always ? mobileActionLabel("鼠标保持在画面中间附近", "Keeps the mouse near the middle")
+            : mobileActionLabel("鼠标靠近边缘时才移动画面", "Moves the picture when the mouse gets close to the edge")
     }
 }
 

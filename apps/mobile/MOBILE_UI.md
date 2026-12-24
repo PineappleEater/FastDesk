@@ -70,7 +70,10 @@ size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
 pan on dismissal. While the keyboard is open, the host reports its pointer and, where
 the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
 `supports_pointer`). The picture follows whichever moved last, only as far as needed to keep that point in the
-middle 60%. People can turn this off. It never moves under a finger that touches it. Every move that no
+middle 60%. People can turn this off. On a pad it also follows the mouse whenever the picture is enlarged.
+Hold the tile to choose when the picture moves: always, which keeps the mouse within the middle 20%, or only when
+the mouse gets close to the edge. The caret and taps keep the wider room, so a line of text does not slide with
+every letter. It never moves under a finger that touches it. Every move that no
 finger makes glides there (`PictureGlide`): the keyboard, the pad, a zoom, following. A new resolution or a turned screen is placed at once. With an older host, the
 point comes from absolute touches or accumulated relative movement starting at the centre.
 
@@ -95,11 +98,20 @@ picture, the full-screen trackpad all pad, and the separate trackpad has both.
 | Tap, then touch and hold | Hold the left button, drag from the tap | Hold the left button and drag |
 | Hold, then slide or lift | Drag, or right-click | Nothing |
 | Tap with two fingers | Right-click there | Right-click at the pointer |
+| Slide two fingers | Move an enlarged picture, or scroll | Scroll. On the full-screen trackpad, move an enlarged picture |
+
+The full-screen trackpad covers the picture, so there two fingers belong to zooming and moving it and
+never scroll. One finger scrolls instead along the right side, in a strip of 48 points marked by a
+thin line. Only a stroke that starts there scrolls, wherever it goes. A tap there still clicks. The strip is
+on the right like the scroll strip of the separate trackpad and the scroll bars of the desktop.
 
 A tap presses the button at once and lets go 180 ms later. A finger that lands in
 between keeps it down, so a drag sends one press and a title bar is not
 double-clicked by accident. Empty space around the picture never clicks, but
 pinches count there.
+
+Every press of the left or right button by a finger is answered by one light vibration, also
+when a drag begins and on the mouse keys. Releases, scrolling and a connected mouse are silent.
 
 During a drag on an enlarged picture, a finger within 44 points of the edge moves
 the picture, faster towards the edge, until the desktop ends there.
@@ -189,6 +201,10 @@ on both platforms check that nothing overlaps.
 
 - Fade the device list into the connection timeline and fade the timeline
   out over the first picture. Keep the decoder mounted during the transition.
+- The picture starts below the camera and the status bar, because the desktop keeps its topmost
+  buttons there. The strip above takes the colors of the row at the top of the view, five times a
+  second. It stays the color of the app where the picture does not reach the top, in All displays,
+  before iOS 17.4 and in an Android split window, whose status bar stays.
 - Keep the last picture while reconnecting, slightly dimmed, with the status in a
   small bar at the top. Never replace it with a black screen.
 - All displays grows out of the picture on screen and shrinks back into it. The chosen display stays

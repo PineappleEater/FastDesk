@@ -16,6 +16,7 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -306,6 +307,18 @@ class MoonlightInputDispatcher {
     }
 }
 
+/** Why a text is missing on the computer. The core has already tried again for a while. */
+internal fun notTyped(text: String, reason: String): String {
+    val line = text.replace('\n', ' ')
+    val what = if (line.length > 16) line.take(15) + "…" else line
+    return when (reason) {
+        "connection_lost" -> words("连接中断，“$what”没有输入到电脑", "The connection was lost. “$what” was not typed.")
+        "desktop_blocked" -> words("电脑已锁屏，或正在显示管理员窗口，现在不能输入文字",
+            "The computer is locked or shows an administrator window. It accepts no text now.")
+        else -> words("“$what”没有输入到电脑：$reason", "“$what” was not typed: $reason")
+    }
+}
+
 private val nativeStreamSessions =
     NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
 
@@ -376,6 +389,7 @@ fun StreamScreen(
     var copyAt by remember { mutableStateOf<Offset?>(null) }
     val selection = remember { SelectionGuess() }
     val lastFinger = remember { floatArrayOf(0f, 0f) }
+    var stripInUse by remember { mutableStateOf(false) }
     val fingers = remember { intArrayOf(0) }
     val clipboard = remember { context.getSystemService(android.content.ClipboardManager::class.java) }
     /** The clipboard as this device last exchanged it with the computer. */
@@ -513,6 +527,14 @@ fun StreamScreen(
         }
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
         offerCopyAfter(events)
+    }
+
+    /** Glass has no button to feel, so a finger that clicks gets a light tap back. A real mouse has its own click. */
+    fun applyFingers(events: List<MoonlightInputEventDto>) {
+        if (events.any { it.kind == "mouse_button" && it.action == BUTTON_ACTION_PRESS && it.button in BUTTON_LEFT..BUTTON_RIGHT }) {
+            touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        applyTouch(events)
     }
     SideEffect {
         momentum.slide = { dx, dy ->
@@ -923,6 +945,7 @@ fun StreamScreen(
         prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
         NativeCore.touchResetZoomJson(touchHandle)
         momentum.speed = ScrollSpeed.get(prefs, options.touchMode)
+        momentum.pageOnly = options.touchMode == TouchControlMode.FULL_TRACKPAD
         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
         glide.release()
         zoom = 1f
@@ -974,7 +997,7 @@ fun StreamScreen(
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
                 }.getOrDefault(emptyList())
-                if (evs.isNotEmpty()) applyTouch(evs)
+                if (evs.isNotEmpty()) applyFingers(evs)
             }
         }
     }
@@ -1143,7 +1166,7 @@ fun StreamScreen(
                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
             }.getOrNull()
             if (res?.ok == false && !res.error.isNullOrBlank()) {
-                scope.launch { toastMsg = words("文字没有送达：${res.error}", "The text did not arrive: ${res.error}") }
+                scope.launch { toastMsg = notTyped(text, res.error) }
             }
         }
     }
@@ -1491,9 +1514,12 @@ fun StreamScreen(
     // where this device last put it.
     val typingArea by rememberUpdatedState((inputWidth - pad.right * density.density).coerceAtLeast(1f) to
         (inputHeight - pad.bottom * density.density).coerceAtLeast(1f))
-    var followPointer by remember { mutableStateOf(prefs.getBoolean(FOLLOW_POINTER, true)) }
-    LaunchedEffect(typing, streamGeneration, followPointer) {
-        if (!typing || !followPointer) return@LaunchedEffect
+    var follow by remember { mutableStateOf(FollowStyle.saved(prefs)) }
+    // On a pad the picture follows whenever it is enlarged.
+    val enlargedPad = zoom > 1.01f && options.touchMode != TouchControlMode.DIRECT_TOUCH
+    LaunchedEffect(typing, streamGeneration, follow, enlargedPad) {
+        val style = follow
+        if (style == null || !(typing || enlargedPad)) return@LaunchedEffect
         NativeCore.coreWatchPointer(true)
         try {
             var caret: Pair<Float, Float>? = null
@@ -1501,14 +1527,16 @@ fun StreamScreen(
             var local = inputDispatcher.pointerX to inputDispatcher.pointerY
             var movedAt = 0L
             var pending = false
-            fun look(at: Pair<Float, Float>) {
+            var onCaret = false
+            fun look(at: Pair<Float, Float>, isCaret: Boolean = false) {
+                onCaret = isCaret
                 typingAnchor[0] = at.first
                 typingAnchor[1] = at.second
                 pending = true
             }
             while (isActive) {
-                delay(50)
                 val time = android.os.SystemClock.uptimeMillis()
+                delay(if (time - movedAt < 300) 16 else 50)
                 val here = inputDispatcher.pointerX to inputDispatcher.pointerY
                 if (here != local) {
                     local = here
@@ -1521,31 +1549,34 @@ fun StreamScreen(
                     val nextMouse = now[0] to now[1]
                     val typed = nextCaret != caret && now[2] >= 0
                     caret = nextCaret
-                    if (typed) look(nextCaret)
+                    if (typed && typing) look(nextCaret, isCaret = true)
                     // The report is one trip old. While the mouse moves, this device knows better.
                     if (nextMouse != mouse && time - movedAt > 300) {
                         mouse = nextMouse
                         local = nextMouse
                         inputDispatcher.pointerX = nextMouse.first
                         inputDispatcher.pointerY = nextMouse.second
-                        if (!typed || !first) look(nextMouse)
+                        // Learning where the mouse is must not move a picture that someone just placed.
+                        if (!first || (typing && !typed)) look(nextMouse)
                     }
                 }
                 // Two fingers are placing the picture themselves. A finger on the picture must not
                 // have it move away underneath, so there it waits until the finger lifts.
                 val busy = fingers[0] > if (options.touchMode == TouchControlMode.DIRECT_TOUCH) 0 else 1
-                if (!pending || busy || savedView == null) continue
+                if (!pending || busy || (typing && savedView == null)) continue
                 pending = false
                 val (w, h) = typingArea
                 val (streamW, streamH) = latestStreamSize
                 val scale = minOf(w / streamW, h / streamH) * zoom
                 val (x, y) = TypingViewport.following(typingAnchor[0], typingAnchor[1], w, h,
-                    streamW * scale, streamH * scale, panX, panY) ?: continue
+                    streamW * scale, streamH * scale, panX, panY,
+                    // A line of text would slide with every letter, and a tap already is where it should be.
+                    if (onCaret || options.touchMode == TouchControlMode.DIRECT_TOUCH) FollowStyle.EDGE.room else style.room) ?: continue
                 val next = runCatching {
                     NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
                         NativeCore.touchApplyPinchPanJson(touchHandle, 1f, x - panX, y - panY))
                 }.getOrNull() ?: continue
-                glide.release()
+                glide.release(quick = !onCaret)
                 panX = next.pan_x
                 panY = next.pan_y
             }
@@ -1846,6 +1877,17 @@ fun StreamScreen(
                 .alpha(0f)
                 .focusRequester(kbdFocusRequester)
         )
+
+        // A split window keeps its status bar, whose symbols need the color of the app.
+        val above = if (activity?.isInMultiWindowMode == true) 0 else safeInsets.getTop(density)
+        if (pictureReady && above > 0) PictureTopStrip(primaryTexture, above.toFloat()) {
+            val viewW = canvas.width() - pad.right * density.density
+            val viewH = canvas.height() - pad.bottom * density.density
+            val scale = zoom * minOf(viewW / effectiveStreamW, viewH / effectiveStreamH)
+            val size = Size(effectiveStreamW * scale, effectiveStreamH * scale)
+            PictureTop.place(Rect(Offset(canvas.left + (viewW - size.width) / 2f + panX, canvas.top + (viewH - size.height) / 2f + panY), size),
+                canvas.left + viewW, near = density.density).takeIf { overview == null }
+        }
 
         AndroidView(
             factory = { ctx ->
@@ -2293,9 +2335,12 @@ fun StreamScreen(
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
                         momentum.observe(event, decoded, BUTTON_LEFT in keysDown)
+                        val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+                        stripInUse = momentum.pageOnly && !lifted && event.pointerCount == 1 &&
+                            (stripInUse || decoded.any { it.kind == "high_res_scroll" })
                         lastFinger[0] = event.getX(0)
                         lastFinger[1] = event.getY(0)
-                        applyTouch(decoded)
+                        applyFingers(decoded)
                         true
                     }
                 }).apply { onKey = { button, held -> mouseKey(button, held) } }
@@ -2311,6 +2356,7 @@ fun StreamScreen(
         if (controlsReady) {
             TrackpadControls(pad, landscape, keysDown,
                 strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) }, modifier = placed(canvas))
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, placed(canvas))
             dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, placed(it).glass(Corner.medium)) }
         }
 
@@ -2413,9 +2459,9 @@ fun StreamScreen(
                     }, onScrollSpeed = {
                         momentum.speed = it
                         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
-                    }, follow = followPointer, onFollow = {
-                        followPointer = it
-                        prefs.edit().putBoolean(FOLLOW_POINTER, it).apply()
+                    }, follow = follow, lastFollow = FollowStyle.last(prefs), onFollow = {
+                        follow = it
+                        FollowStyle.save(prefs, it)
                     }, showGestures = { panel = null; showGestureHelp = true })
                 }
             }

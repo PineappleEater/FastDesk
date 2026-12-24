@@ -364,7 +364,7 @@ fn wheel_displacement_is_density_and_refresh_rate_independent() {
                     phase,
                 )
             };
-            for e in pad.process_touches(&[pt(1, 20.), pt(2, 80.)], duration * i / count) {
+            for e in pad.process_touches(&[pt(1, 370.)], duration * i / count) {
                 let HighResScroll {
                     delta_v,
                     delta_h: 0,

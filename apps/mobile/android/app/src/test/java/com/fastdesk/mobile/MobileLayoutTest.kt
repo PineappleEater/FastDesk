@@ -32,6 +32,12 @@ class MobileLayoutTest {
         assertEquals(600f to 300f, TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f))
         assertNull(TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 600f, 300f))
         assertNull(TypingViewport.following(0f, .5f, 400f, 300f, 400f, 900f, 0f, 0f))
+        // Following all the time leaves a little room around the middle.
+        val room = FollowStyle.ALWAYS.room
+        assertNull(TypingViewport.following(.52f, .53f, 400f, 300f, 1600f, 900f, 0f, 0f, room))
+        val (x, y) = TypingViewport.following(.57f, .59f, 400f, 300f, 1600f, 900f, 0f, 0f, room)!!
+        assertEquals(-72f, x, .1f)
+        assertEquals(-51f, y, .1f)
     }
 
     @Test fun oneDesktopKeepsOneReadableColumn() {
@@ -100,5 +106,28 @@ class MobileLayoutTest {
                 assertTrue(typing.bar == null && typing.fold == null && typing.canvas == screen)
             }
         }
+    }
+
+    @Test fun theTopOfThePictureGoesOnBehindTheCamera() {
+        val whole = PictureTop.place(Rect(0f, 0f, 1080f, 1900f), 1080f, 3f)!!
+        assertEquals(PictureTop.Place(0f, 1080f, 0f, 0f, 1f, 0f), whole)
+        // Enlarged and moved: the row at the top of the view, not the first row of the picture.
+        val enlarged = PictureTop.place(Rect(-540f, -950f, 1620f, 2850f), 1080f, 3f)!!
+        assertEquals(PictureTop.Place(0f, 1080f, 0f, .25f, .75f, .25f), enlarged)
+        // Narrower than the view: only above the picture.
+        assertEquals(PictureTop.Place(100f, 340f, 0f, 0f, 1f, 0f), PictureTop.place(Rect(100f, 0f, 340f, 1900f), 1080f, 3f))
+        // A picture that is a little too short: the strip reaches down to it.
+        assertEquals(2f, PictureTop.place(Rect(0f, 2f, 1080f, 1898f), 1080f, 3f)!!.gap)
+        // A bar above the picture stays a bar.
+        assertNull(PictureTop.place(Rect(0f, 600f, 1080f, 1200f), 1080f, 3f))
+        assertNull(PictureTop.place(Rect(0f, -1900f, 1080f, 0f), 1080f, 3f))
+
+        val row = IntArray(PictureTop.PARTS * 2) { 0xff shl 24 or (it shl 16) or (200 shl 8) or 7 }
+        val means = PictureTop.means(row)
+        assertEquals(PictureTop.PARTS, means.size)
+        assertEquals(0xff shl 24 or (200 shl 8) or 7, means.first())
+        assertEquals(row[row.size - 2], means.last())
+        assertEquals(List(PictureTop.PARTS) { -1 }, PictureTop.means(intArrayOf(-1)))
+        assertTrue(PictureTop.means(intArrayOf()).isEmpty())
     }
 }

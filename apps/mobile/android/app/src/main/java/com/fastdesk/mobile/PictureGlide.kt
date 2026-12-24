@@ -18,6 +18,7 @@ internal class PictureGlide(private val animated: () -> Boolean = ValueAnimator:
     private val speed = FloatArray(4)
     private var screen: Any? = null
     private var held = false
+    private var rate = RATE
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var frame by mutableIntStateOf(0)
     var moving = false
@@ -26,8 +27,12 @@ internal class PictureGlide(private val animated: () -> Boolean = ValueAnimator:
     /** The next change comes from a finger. The picture stays under it. */
     fun hold() { held = true }
 
-    /** The next change comes from anything else. */
-    fun release() { held = false }
+    /** The next change comes from anything else. A [quick] one keeps up with a mouse that crosses
+     * the screen in one stroke. */
+    fun release(quick: Boolean = false) {
+        held = false
+        rate = if (quick) RATE * 2 else RATE
+    }
 
     /** Where to draw a picture that belongs at [next]. A new [on], such as another resolution or a
      * turned screen, has nothing to glide from. */
@@ -59,11 +64,11 @@ internal class PictureGlide(private val animated: () -> Boolean = ValueAnimator:
     fun advance(seconds: Float) {
         val now = shown ?: return
         val dt = seconds.coerceIn(0f, 0.05f)
-        val fade = exp(-RATE * dt)
+        val fade = exp(-rate * dt)
         for (i in 0..3) {
             val away = now[i] - goal[i]
-            val drive = speed[i] + RATE * away
-            speed[i] = (speed[i] - RATE * drive * dt) * fade
+            val drive = speed[i] + rate * away
+            speed[i] = (speed[i] - rate * drive * dt) * fade
             now[i] = goal[i] + (away + drive * dt) * fade
         }
         if ((0..3).all { abs(now[it] - goal[it]) <= 0.5f && abs(speed[it]) <= 8f }) {
@@ -92,3 +97,29 @@ internal class PictureGlide(private val animated: () -> Boolean = ValueAnimator:
 
 /** Whether the enlarged picture follows the mouse and the text cursor. */
 internal const val FOLLOW_POINTER = "remote.followPointer"
+internal const val FOLLOW_STYLE = "remote.followStyle"
+
+/** When it does. [room] is how far from the middle the mouse gets before the picture moves, as a
+ * part of the view. Even [ALWAYS] leaves some, so that the picture rests during small movements. */
+internal enum class FollowStyle(val room: Float) {
+    ALWAYS(.1f), EDGE(.3f);
+
+    val title get() = if (this == ALWAYS) words("始终跟随", "Always follow") else words("靠边时跟随", "Follow at the edge")
+    val detail get() = if (this == ALWAYS) words("鼠标保持在画面中间附近", "Keeps the mouse near the middle")
+        else words("鼠标靠近边缘时才移动画面", "Moves the picture when the mouse gets close to the edge")
+
+    companion object {
+        /** Null when the picture stays where it is. */
+        fun saved(prefs: android.content.SharedPreferences): FollowStyle? =
+            if (prefs.getBoolean(FOLLOW_POINTER, true)) last(prefs) else null
+
+        fun last(prefs: android.content.SharedPreferences): FollowStyle =
+            entries.firstOrNull { it.name == prefs.getString(FOLLOW_STYLE, null) } ?: ALWAYS
+
+        fun save(prefs: android.content.SharedPreferences, style: FollowStyle?) = prefs.edit().run {
+            putBoolean(FOLLOW_POINTER, style != null)
+            if (style != null) putString(FOLLOW_STYLE, style.name)
+            apply()
+        }
+    }
+}

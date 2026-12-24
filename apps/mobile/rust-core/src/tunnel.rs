@@ -302,14 +302,98 @@ pub async fn verify_incoming_tunnel_auth(
     }
 }
 
+/// As long as the picture waits before it gives up its own connection.
+const SILENCE: Duration = Duration::from_secs(6);
+
+/// The way to the computer behind every local port. A connection that ended, for example after
+/// the phone slept or changed networks, is dialled again when something next needs it. The picture
+/// does the same on its own connection.
+struct Link {
+    endpoint: Endpoint,
+    addr: EndpointAddr,
+    keys: WorkspaceKeys,
+    conn: Mutex<Connection>,
+    dialing: tokio::sync::Mutex<()>,
+    #[cfg(target_os = "android")]
+    route_watch: Mutex<crate::route_watch::RouteWatch>,
+    closed: AtomicBool,
+}
+
+impl Link {
+    async fn open(endpoint: Endpoint, addr: EndpointAddr, keys: WorkspaceKeys) -> Result<Self, String> {
+        let conn = match Self::dial(&endpoint, &addr, &keys).await {
+            Ok(conn) => conn,
+            Err(e) => {
+                endpoint.close().await;
+                return Err(e);
+            }
+        };
+        Ok(Self {
+            #[cfg(target_os = "android")]
+            route_watch: Mutex::new(crate::route_watch::RouteWatch::subscribe(&endpoint, &conn)),
+            endpoint,
+            addr,
+            keys,
+            conn: Mutex::new(conn),
+            dialing: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
+        })
+    }
+
+    async fn dial(endpoint: &Endpoint, addr: &EndpointAddr, keys: &WorkspaceKeys) -> Result<Connection, String> {
+        let conn = tokio::time::timeout(
+            Duration::from_secs(12),
+            endpoint.connect(addr.clone(), FASTDESK_TUNNEL_ALPN),
+        )
+        .await
+        .map_err(|_| "iroh connect timed out".to_string())?
+        .map_err(|e| format!("iroh connect failed: {e}"))?;
+        if let Err(e) = authenticate_client_connection(endpoint, &conn, keys, addr.id).await {
+            conn.close(1u32.into(), b"auth failed");
+            return Err(e);
+        }
+        Ok(conn)
+    }
+
+    fn current(&self) -> Connection {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The connection in use, or a new one when that has ended. Callers that come together share
+    /// one attempt.
+    async fn live(&self) -> Result<Connection, String> {
+        let conn = self.current();
+        if conn.close_reason().is_none() {
+            return Ok(conn);
+        }
+        let _one = self.dialing.lock().await;
+        let conn = self.current();
+        if conn.close_reason().is_none() {
+            return Ok(conn);
+        }
+        if self.closed.load(Ordering::Relaxed) {
+            return Err("tunnel closed".into());
+        }
+        let next = Self::dial(&self.endpoint, &self.addr, &self.keys).await?;
+        #[cfg(target_os = "android")]
+        {
+            *self.route_watch.lock().unwrap_or_else(|e| e.into_inner()) =
+                crate::route_watch::RouteWatch::subscribe(&self.endpoint, &next);
+        }
+        *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        // The session may have been closed during the dial.
+        if self.closed.load(Ordering::Relaxed) {
+            next.close(0u32.into(), b"client disconnect");
+            return Err("tunnel closed".into());
+        }
+        Ok(next)
+    }
+}
+
 pub struct TunnelSession {
     pub session_id: u64,
     pub peer_endpoint_id: String,
-    pub endpoint: Endpoint,
-    pub conn: Connection,
-    #[cfg(target_os = "android")]
-    route_watch: crate::route_watch::RouteWatch,
-    pub closed: Arc<AtomicBool>,
+    link: Arc<Link>,
     pub shutdown: Arc<Notify>,
     pub tx_bytes: Arc<AtomicU64>,
     pub rx_bytes: Arc<AtomicU64>,
@@ -324,9 +408,10 @@ pub struct TunnelSession {
 
 impl TunnelSession {
     pub fn status(&self) -> TunnelStatus {
-        let connected = !self.closed.load(Ordering::Relaxed) && self.conn.close_reason().is_none();
+        let conn = self.link.current();
+        let connected = !self.link.closed.load(Ordering::Relaxed) && conn.close_reason().is_none();
         let (link_mode, rtt_ms) = if connected {
-            classify_connection_path(&self.conn)
+            classify_connection_path(&conn)
         } else {
             ("offline".into(), 0)
         };
@@ -349,19 +434,18 @@ impl TunnelSession {
     }
 
     pub async fn close(&self) {
-        self.closed.store(true, Ordering::Relaxed);
+        self.link.closed.store(true, Ordering::Relaxed);
         #[cfg(target_os = "android")]
-        self.route_watch.abort();
+        self.link.route_watch.lock().unwrap_or_else(|e| e.into_inner()).abort();
         self.shutdown.notify_waiters();
-        self.conn.close(0u32.into(), b"client disconnect");
-        self.endpoint.close().await;
+        self.link.current().close(0u32.into(), b"client disconnect");
+        self.link.endpoint.close().await;
     }
 }
 
 async fn spawn_tcp_forwarder(
     remote_port: u16,
-    conn: Connection,
-    closed: Arc<AtomicBool>,
+    link: Arc<Link>,
     shutdown: Arc<Notify>,
     tx_bytes: Arc<AtomicU64>,
     rx_bytes: Arc<AtomicU64>,
@@ -383,14 +467,14 @@ async fn spawn_tcp_forwarder(
                 _ = shutdown.notified() => break,
                 res = listener.accept() => {
                     let Ok((stream, _)) = res else { break; };
-                    if closed.load(Ordering::Relaxed) {
+                    if link.closed.load(Ordering::Relaxed) {
                         break;
                     }
-                    let conn = conn.clone();
+                    let link = link.clone();
                     let tx = tx_bytes.clone();
                     let rx = rx_bytes.clone();
                     tokio::spawn(async move {
-                        let _ = handle_tcp_stream(stream, remote_port, conn, tx, rx).await;
+                        let _ = handle_tcp_stream(stream, remote_port, &link, tx, rx).await;
                     });
                 }
             }
@@ -400,14 +484,28 @@ async fn spawn_tcp_forwarder(
     Ok(local_port)
 }
 
+/// Called after sending something. A computer that can be reached acknowledges it at once, however
+/// long its answer takes. Silence means that the link is dead, which QUIC itself would find out
+/// much later. The next request then dials again.
+fn end_if_silent(conn: Connection) {
+    let before = crate::liveness::received(&conn);
+    tokio::spawn(async move {
+        tokio::time::sleep(SILENCE).await;
+        if crate::liveness::received(&conn) == before {
+            conn.close(0u32.into(), b"no answer");
+        }
+    });
+}
+
 async fn handle_tcp_stream(
     stream: TcpStream,
     remote_port: u16,
-    conn: Connection,
+    link: &Link,
     tx_bytes: Arc<AtomicU64>,
     rx_bytes: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let _ = stream.set_nodelay(true);
+    let conn = link.live().await?;
     let (mut q_send, mut q_recv) = conn
         .open_bi()
         .await
@@ -422,6 +520,7 @@ async fn handle_tcp_stream(
 
     let up = tokio::spawn(async move {
         let mut buf = vec![0u8; 16 * 1024];
+        let mut first = true;
         loop {
             match tcp_r.read(&mut buf).await {
                 Ok(0) => {
@@ -431,6 +530,9 @@ async fn handle_tcp_stream(
                 Ok(n) => {
                     if q_send.write_all(&buf[..n]).await.is_err() {
                         break;
+                    }
+                    if std::mem::take(&mut first) {
+                        end_if_silent(conn.clone());
                     }
                     tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
                 }
@@ -676,24 +778,10 @@ impl TunnelRegistry {
         let endpoint =
             build_iroh_endpoint_with_opts(relay_opt, invite_code, secret_key_bytes, false).await?;
         let addr = build_endpoint_addr(&peer.endpoint_id, &peer.direct_addrs, relay_opt)?;
-        let host_id = addr.id;
-
-        let conn = tokio::time::timeout(
-            Duration::from_secs(12),
-            endpoint.connect(addr, FASTDESK_TUNNEL_ALPN),
-        )
-        .await
-        .map_err(|_| "iroh connect timed out".to_string())?
-        .map_err(|e| format!("iroh connect failed: {e}"))?;
-
-        if let Err(e) = authenticate_client_connection(&endpoint, &conn, keys, host_id).await {
-            conn.close(1u32.into(), b"auth failed");
-            endpoint.close().await;
-            return Err(e);
-        }
+        let link = Arc::new(Link::open(endpoint, addr, keys.clone()).await?);
+        let conn = link.current();
 
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let closed = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(Notify::new());
         let tx_bytes = Arc::new(AtomicU64::new(0));
         let rx_bytes = Arc::new(AtomicU64::new(0));
@@ -705,8 +793,7 @@ impl TunnelRegistry {
 
         let local_sidecar_port = spawn_tcp_forwarder(
             sidecar_port,
-            conn.clone(),
-            closed.clone(),
+            link.clone(),
             shutdown.clone(),
             tx_bytes.clone(),
             rx_bytes.clone(),
@@ -714,8 +801,7 @@ impl TunnelRegistry {
         .await?;
         let local_media_http_port = spawn_tcp_forwarder(
             media_http_port,
-            conn.clone(),
-            closed.clone(),
+            link.clone(),
             shutdown.clone(),
             tx_bytes.clone(),
             rx_bytes.clone(),
@@ -723,8 +809,7 @@ impl TunnelRegistry {
         .await?;
         let local_media_https_port = spawn_tcp_forwarder(
             media_https_port,
-            conn.clone(),
-            closed.clone(),
+            link.clone(),
             shutdown.clone(),
             tx_bytes.clone(),
             rx_bytes.clone(),
@@ -732,8 +817,7 @@ impl TunnelRegistry {
         .await?;
         let local_rtsp_port = spawn_tcp_forwarder(
             rtsp_port,
-            conn.clone(),
-            closed.clone(),
+            link.clone(),
             shutdown.clone(),
             tx_bytes.clone(),
             rx_bytes.clone(),
@@ -781,11 +865,7 @@ impl TunnelRegistry {
         let session = Arc::new(TunnelSession {
             session_id,
             peer_endpoint_id: peer.endpoint_id.clone(),
-            #[cfg(target_os = "android")]
-            route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, &conn),
-            endpoint,
-            conn,
-            closed,
+            link,
             shutdown,
             tx_bytes,
             rx_bytes,

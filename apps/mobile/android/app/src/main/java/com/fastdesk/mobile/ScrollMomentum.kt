@@ -33,6 +33,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     private var coasting = false
     /** Moves the picture and then the page after one finger slid over it. */
     var slide: ((Float, Float) -> Unit)? = null
+    /** The scroll strip of the full-screen trackpad moves the page alone, even while the picture is enlarged. */
+    var pageOnly = false
 
     fun stop() {
         scroller.forceFinished(true)
@@ -84,7 +86,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             finish(event, strip = false)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            coasting = sliding
+            coasting = sliding && !pageOnly
             if (sliding) finish(event, strip = false) else { tracker?.recycle(); tracker = null }
         }
     }
@@ -128,7 +130,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
                 val v = sum / event.pointerCount
                 return if (abs(v) >= metrics.scaledMinimumFlingVelocity) v.roundToInt() else 0
             }
-            val vx = if (strip) 0 else speed(true)
+            val vx = if (strip || pageOnly) 0 else speed(true)
             val vy = speed(false)
             if (vx == 0 && vy == 0) return
             lastX = 0f
