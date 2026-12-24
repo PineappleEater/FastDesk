@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-25
+
 ### Fixed
 
 - Chinese, swiped and dictated text typed on a phone or tablet no longer fails for the rest of a session after the connection was lost once. Typing, the clipboard, files, the terminal and unlocking went over a connection of their own, which was never opened again when the picture reconnected. It now comes back by itself with the next request.
