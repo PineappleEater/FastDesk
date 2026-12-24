@@ -746,26 +746,78 @@ pub async fn terminal_delete_session(
     Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })))
 }
 
-/// `POST /v1/input/text` — inject arbitrary Unicode / CJK / IME text directly into the remote desktop.
+/// What a request to type text came to.
+enum Typed {
+    Yes(Value),
+    /// The computer answered that it cannot, so asking again is pointless.
+    Refused(String),
+    /// The connection failed. The text may have been typed or not.
+    Unknown,
+}
+
+/// How long a text waits for a connection that is coming back.
+const TEXT_PATIENCE: Duration = Duration::from_secs(20);
+
+/// `POST /v1/input/text`: types any text on the computer, such as Chinese or a dictated sentence.
+/// A text that got lost with its connection is sent again. The id lets the computer type it once.
 pub async fn sidecar_input_text(
     base_url: &str,
     trust_token: &str,
     text: &str,
 ) -> Result<Value, String> {
-    let base = normalize_base(base_url)?;
+    let url = format!("{}/v1/input/text", normalize_base(base_url)?);
     let client = build_sidecar_http_client(8)?;
-    let url = format!("{base}/v1/input/text");
-    let resp = apply_bearer(client.post(&url), trust_token)
-        .json(&json!({ "text": text }))
-        .send()
-        .await
-        .map_err(|e| format!("POST /v1/input/text failed: {e}"))?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(extract_sidecar_error(status, &body, "/v1/input/text"));
+    let mut id = [0u8; 16];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut id);
+    let body = json!({ "text": text, "id": hex::encode(id) });
+    let deadline = tokio::time::Instant::now() + TEXT_PATIENCE;
+    loop {
+        match type_once(&client, &url, trust_token, &body).await {
+            Typed::Yes(reply) => return Ok(reply),
+            Typed::Refused(reason) => return Err(reason),
+            Typed::Unknown => {}
+        }
+        // A computer with an older version would type a repeated text twice.
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(TEXT_LOST.into());
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            match types_once(&client, &url, trust_token).await {
+                Some(true) => break,
+                Some(false) => return Err(TEXT_LOST.into()),
+                None => {}
+            }
+        }
     }
-    Ok(serde_json::from_str(&body).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+/// The apps say this in the language of the phone.
+pub const TEXT_LOST: &str = "connection_lost";
+pub const TEXT_BLOCKED: &str = "desktop_blocked";
+
+async fn type_once(client: &reqwest::Client, url: &str, trust_token: &str, body: &Value) -> Typed {
+    let Ok(reply) = apply_bearer(client.post(url), trust_token).json(body).send().await else {
+        return Typed::Unknown;
+    };
+    let status = reply.status();
+    let Ok(text) = reply.text().await else { return Typed::Unknown };
+    if status.is_success() {
+        return Typed::Yes(serde_json::from_str(&text).unwrap_or_else(|_| json!({ "ok": true })));
+    }
+    let reason = extract_sidecar_error(status, &text, "/v1/input/text");
+    // Windows accepts no input for its lock screen and for programs that run as administrator.
+    Typed::Refused(if reason.contains("SendInput failed") { TEXT_BLOCKED.into() } else { reason })
+}
+
+/// Whether the computer types a text with the same id only once. None while it cannot be reached.
+async fn types_once(client: &reqwest::Client, url: &str, trust_token: &str) -> Option<bool> {
+    let reply = apply_bearer(client.get(url), trust_token).send().await.ok()?;
+    if !reply.status().is_success() {
+        return Some(false);
+    }
+    let reply: Value = reply.json().await.ok()?;
+    Some(reply["once"] == true)
 }
 
 /// `POST /v1/system/unlock` — unlock a locked Windows 11 desktop over authenticated Sidecar channel.

@@ -214,6 +214,7 @@ struct SharedState {
     transfer_sem: tokio::sync::Semaphore,
     terminals: terminal::TerminalManager,
     commands: exec::Jobs,
+    typed: Mutex<std::collections::VecDeque<String>>,
     self_update: Arc<self_update::SelfUpdateManager>,
     #[cfg(target_os = "macos")]
     mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
@@ -3452,6 +3453,34 @@ const MAX_INPUT_TEXT_BYTES: usize = 4096;
 #[derive(Deserialize)]
 struct InputTextReq {
     text: String,
+    /// Names this text when a phone sends it again after losing the connection.
+    #[serde(default)]
+    id: String,
+}
+
+/// Tells a phone that a text with an id is typed once, however often it comes.
+async fn input_text_info(
+    State(st): State<Arc<SharedState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_auth(&headers, &st.cfg.trust_token)?;
+    Ok(Json(json!({ "once": true })))
+}
+
+/// Remembers the last ids. False when this one was here before.
+fn first_time(typed: &Mutex<std::collections::VecDeque<String>>, id: &str) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    let mut typed = typed.lock().unwrap_or_else(|e| e.into_inner());
+    if typed.iter().any(|known| known == id) {
+        return false;
+    }
+    if typed.len() == 64 {
+        typed.pop_front();
+    }
+    typed.push_back(id.chars().take(64).collect());
+    true
 }
 
 async fn input_text(
@@ -3469,6 +3498,9 @@ async fn input_text(
     let char_count = req.text.chars().count();
     if req.text.is_empty() {
         return Ok(Json(json!({ "ok": true, "chars": 0, "utf16_units": 0 })));
+    }
+    if !first_time(&st.typed, &req.id) {
+        return Ok(Json(json!({ "ok": true, "chars": char_count })));
     }
     let text = req.text;
     let utf16_units = tokio::task::spawn_blocking(move || -> Result<usize, String> {
@@ -3830,7 +3862,7 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/system/unlock", post(system_unlock))
         .route("/v1/system/self-update", post(post_system_self_update))
         .route("/v1/system/self-update/status", get(get_system_self_update_status))
-        .route("/v1/input/text", post(input_text))
+        .route("/v1/input/text", get(input_text_info).post(input_text))
         .route("/v1/wol", post(send_wol))
         .route("/v1/exec", post(run_command))
         .route("/v1/exec/{id}", get(wait_command).delete(stop_command))
@@ -4056,6 +4088,7 @@ async fn async_main() {
         preview_cache: tokio::sync::Mutex::new(None),
         transfer_sem: tokio::sync::Semaphore::new(2),
         commands: exec::Jobs::default(),
+        typed: Mutex::default(),
         terminals: terminal::TerminalManager::new(),
         self_update: Arc::new(self_update::SelfUpdateManager::new()),
         #[cfg(target_os = "macos")]
@@ -4577,6 +4610,7 @@ mod tests {
             preview_cache: tokio::sync::Mutex::new(None),
             transfer_sem: tokio::sync::Semaphore::new(2),
             commands: exec::Jobs::default(),
+            typed: Mutex::default(),
             terminals: terminal::TerminalManager::new(),
             self_update: Arc::new(self_update::SelfUpdateManager::new()),
             #[cfg(target_os = "macos")]
@@ -4584,6 +4618,19 @@ mod tests {
             #[cfg(target_os = "windows")]
             win_host: None,
         })
+    }
+
+    #[test]
+    fn a_text_sent_again_is_typed_once() {
+        let typed = Mutex::default();
+        assert!(first_time(&typed, "a") && first_time(&typed, "b"));
+        assert!(!first_time(&typed, "a") && !first_time(&typed, "b"));
+        // Older phones send no id, and the same word twice means twice.
+        assert!(first_time(&typed, "") && first_time(&typed, ""));
+        for n in 0..64 {
+            assert!(first_time(&typed, &n.to_string()));
+        }
+        assert!(typed.lock().unwrap().len() == 64);
     }
 
     #[tokio::test]
@@ -4926,6 +4973,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(too_big.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+        let info = client.get(format!("{base}/v1/input/text"));
+        let refused = info.try_clone().unwrap().send().await.unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let info: Value = info.header("X-FastDesk-Token", token).send().await.unwrap().json().await.unwrap();
+        assert_eq!(info["once"], true);
 
         // 10. /v1/exec needs the token and returns output and exit code
         let start = json!({ "id": "0123456789abcdef", "command": "echo FASTDESK_EXEC_OK", "wait_secs": 40 });

@@ -1963,8 +1963,22 @@ struct StreamView: View {
             text,
             baseURL: tunnel.sidecarBaseURL,
             trustToken: config.trustToken,
-            failed: { flash(mobileActionLabel("文字没有送达：\($0)", "The text did not arrive: \($0)")) }
+            failed: { flash(Self.notTyped(text, because: $0)) }
         )
+    }
+
+    /// The core has already tried again for a while.
+    private static func notTyped(_ text: String, because reason: String) -> String {
+        let line = text.replacingOccurrences(of: "\n", with: " ")
+        let what = line.count > 16 ? line.prefix(15) + "…" : line
+        switch reason {
+        case "connection_lost":
+            return mobileActionLabel("连接中断，“\(what)”没有输入到电脑", "The connection was lost. “\(what)” was not typed.")
+        case "desktop_blocked":
+            return mobileActionLabel("电脑已锁屏，或正在显示管理员窗口，现在不能输入文字", "The computer is locked or shows an administrator window. It accepts no text now.")
+        default:
+            return mobileActionLabel("“\(what)”没有输入到电脑：\(reason)", "“\(what)” was not typed: \(reason)")
+        }
     }
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {

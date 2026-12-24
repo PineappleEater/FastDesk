@@ -38,6 +38,12 @@ enum LayoutTests {
         precondition(follow(0, 0) == CGPoint(x: 600, y: 300))
         precondition(follow(0, 0, CGPoint(x: 600, y: 300)) == nil)
         precondition(follow(0, 0.5, CGPoint(x: 0, y: 0), CGSize(width: 400, height: 900)) == nil)
+        // Following all the time leaves a little room around the middle.
+        func track(_ x: CGFloat, _ y: CGFloat) -> CGPoint? {
+            TypingViewport.following(CGPoint(x: x, y: y), picture: large, pan: .zero, in: view, room: FollowStyle.always.room)
+        }
+        precondition(track(0.52, 0.53) == nil && track(0.57, 0.59).map { abs($0.x + 72) < 0.01 && abs($0.y + 51) < 0.01 } == true)
+        precondition(track(0, 0) == CGPoint(x: 600, y: 300))
         // The picture arrives without overshoot, and keeps its speed when the goal moves.
         let goal = CGRect(x: -300, y: -200, width: 1200, height: 800)
         for hz in [60.0, 120.0] {

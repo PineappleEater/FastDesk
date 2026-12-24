@@ -32,6 +32,12 @@ class MobileLayoutTest {
         assertEquals(600f to 300f, TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f))
         assertNull(TypingViewport.following(0f, 0f, 400f, 300f, 1600f, 900f, 600f, 300f))
         assertNull(TypingViewport.following(0f, .5f, 400f, 300f, 400f, 900f, 0f, 0f))
+        // Following all the time leaves a little room around the middle.
+        val room = FollowStyle.ALWAYS.room
+        assertNull(TypingViewport.following(.52f, .53f, 400f, 300f, 1600f, 900f, 0f, 0f, room))
+        val (x, y) = TypingViewport.following(.57f, .59f, 400f, 300f, 1600f, 900f, 0f, 0f, room)!!
+        assertEquals(-72f, x, .1f)
+        assertEquals(-51f, y, .1f)
     }
 
     @Test fun oneDesktopKeepsOneReadableColumn() {

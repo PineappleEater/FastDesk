@@ -4,8 +4,14 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Chinese, swiped and dictated text typed on a phone or tablet no longer fails for the rest of a session after the connection was lost once. Typing, the clipboard, files, the terminal and unlocking went over a connection of their own, which was never opened again when the picture reconnected. It now comes back by itself with the next request.
+- A text that gets lost with its connection is sent again for up to 20 seconds, and the computer types it only once. This needs the new version on the computer too; with an older one, a text whose arrival is uncertain is reported instead of sent twice. When a text cannot be typed, the message says which one and why.
+
 ### Changed
 
+- Following the mouse on an enlarged picture has two styles: always, which keeps the mouse near the middle with a little room to move, and only when the mouse gets close to the edge. Hold the tile under Input to choose, or pick one in Settings. Always is the default. With the trackpad layouts, the picture now also follows after you enlarge it with two fingers, and it keeps up with fast strokes.
 - The website and README are rewritten in plain product language around what FastDesk is built for: high bitrates and frame rates, weak networks, and control from phones and tablets. They now show landscape photography and a game, with enlarged comparisons of bitrate and color. The website runs the desktop app's own interface, so visitors can try its colors, transparency, corners and dark mode, and it shows the Liquid Glass panels on the phone and the display filters.
 
 ## [0.3.22] - 2026-12-24

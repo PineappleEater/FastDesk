@@ -70,7 +70,10 @@ size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
 pan on dismissal. While the keyboard is open, the host reports its pointer and, where
 the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
 `supports_pointer`). The picture follows whichever moved last, only as far as needed to keep that point in the
-middle 60%. People can turn this off. It never moves under a finger that touches it. Every move that no
+middle 60%. People can turn this off. On a pad it also follows the mouse whenever the picture is enlarged.
+Hold the tile to choose when the picture moves: always, which keeps the mouse within the middle 20%, or only when
+the mouse gets close to the edge. The caret and taps keep the wider room, so a line of text does not slide with
+every letter. It never moves under a finger that touches it. Every move that no
 finger makes glides there (`PictureGlide`): the keyboard, the pad, a zoom, following. A new resolution or a turned screen is placed at once. With an older host, the
 point comes from absolute touches or accumulated relative movement starting at the centre.
 

@@ -306,6 +306,18 @@ class MoonlightInputDispatcher {
     }
 }
 
+/** Why a text is missing on the computer. The core has already tried again for a while. */
+internal fun notTyped(text: String, reason: String): String {
+    val line = text.replace('\n', ' ')
+    val what = if (line.length > 16) line.take(15) + "…" else line
+    return when (reason) {
+        "connection_lost" -> words("连接中断，“$what”没有输入到电脑", "The connection was lost. “$what” was not typed.")
+        "desktop_blocked" -> words("电脑已锁屏，或正在显示管理员窗口，现在不能输入文字",
+            "The computer is locked or shows an administrator window. It accepts no text now.")
+        else -> words("“$what”没有输入到电脑：$reason", "“$what” was not typed: $reason")
+    }
+}
+
 private val nativeStreamSessions =
     NativeStreamSessionCoordinator(NativeCore::coreStartStream, NativeCore::streamStop)
 
@@ -1143,7 +1155,7 @@ fun StreamScreen(
                 NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw)
             }.getOrNull()
             if (res?.ok == false && !res.error.isNullOrBlank()) {
-                scope.launch { toastMsg = words("文字没有送达：${res.error}", "The text did not arrive: ${res.error}") }
+                scope.launch { toastMsg = notTyped(text, res.error) }
             }
         }
     }
@@ -1491,9 +1503,12 @@ fun StreamScreen(
     // where this device last put it.
     val typingArea by rememberUpdatedState((inputWidth - pad.right * density.density).coerceAtLeast(1f) to
         (inputHeight - pad.bottom * density.density).coerceAtLeast(1f))
-    var followPointer by remember { mutableStateOf(prefs.getBoolean(FOLLOW_POINTER, true)) }
-    LaunchedEffect(typing, streamGeneration, followPointer) {
-        if (!typing || !followPointer) return@LaunchedEffect
+    var follow by remember { mutableStateOf(FollowStyle.saved(prefs)) }
+    // On a pad the picture follows whenever it is enlarged.
+    val enlargedPad = zoom > 1.01f && options.touchMode != TouchControlMode.DIRECT_TOUCH
+    LaunchedEffect(typing, streamGeneration, follow, enlargedPad) {
+        val style = follow
+        if (style == null || !(typing || enlargedPad)) return@LaunchedEffect
         NativeCore.coreWatchPointer(true)
         try {
             var caret: Pair<Float, Float>? = null
@@ -1501,14 +1516,16 @@ fun StreamScreen(
             var local = inputDispatcher.pointerX to inputDispatcher.pointerY
             var movedAt = 0L
             var pending = false
-            fun look(at: Pair<Float, Float>) {
+            var onCaret = false
+            fun look(at: Pair<Float, Float>, isCaret: Boolean = false) {
+                onCaret = isCaret
                 typingAnchor[0] = at.first
                 typingAnchor[1] = at.second
                 pending = true
             }
             while (isActive) {
-                delay(50)
                 val time = android.os.SystemClock.uptimeMillis()
+                delay(if (time - movedAt < 300) 16 else 50)
                 val here = inputDispatcher.pointerX to inputDispatcher.pointerY
                 if (here != local) {
                     local = here
@@ -1521,31 +1538,34 @@ fun StreamScreen(
                     val nextMouse = now[0] to now[1]
                     val typed = nextCaret != caret && now[2] >= 0
                     caret = nextCaret
-                    if (typed) look(nextCaret)
+                    if (typed && typing) look(nextCaret, isCaret = true)
                     // The report is one trip old. While the mouse moves, this device knows better.
                     if (nextMouse != mouse && time - movedAt > 300) {
                         mouse = nextMouse
                         local = nextMouse
                         inputDispatcher.pointerX = nextMouse.first
                         inputDispatcher.pointerY = nextMouse.second
-                        if (!typed || !first) look(nextMouse)
+                        // Learning where the mouse is must not move a picture that someone just placed.
+                        if (!first || (typing && !typed)) look(nextMouse)
                     }
                 }
                 // Two fingers are placing the picture themselves. A finger on the picture must not
                 // have it move away underneath, so there it waits until the finger lifts.
                 val busy = fingers[0] > if (options.touchMode == TouchControlMode.DIRECT_TOUCH) 0 else 1
-                if (!pending || busy || savedView == null) continue
+                if (!pending || busy || (typing && savedView == null)) continue
                 pending = false
                 val (w, h) = typingArea
                 val (streamW, streamH) = latestStreamSize
                 val scale = minOf(w / streamW, h / streamH) * zoom
                 val (x, y) = TypingViewport.following(typingAnchor[0], typingAnchor[1], w, h,
-                    streamW * scale, streamH * scale, panX, panY) ?: continue
+                    streamW * scale, streamH * scale, panX, panY,
+                    // A line of text would slide with every letter, and a tap already is where it should be.
+                    if (onCaret || options.touchMode == TouchControlMode.DIRECT_TOUCH) FollowStyle.EDGE.room else style.room) ?: continue
                 val next = runCatching {
                     NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
                         NativeCore.touchApplyPinchPanJson(touchHandle, 1f, x - panX, y - panY))
                 }.getOrNull() ?: continue
-                glide.release()
+                glide.release(quick = !onCaret)
                 panX = next.pan_x
                 panY = next.pan_y
             }
@@ -2413,9 +2433,9 @@ fun StreamScreen(
                     }, onScrollSpeed = {
                         momentum.speed = it
                         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
-                    }, follow = followPointer, onFollow = {
-                        followPointer = it
-                        prefs.edit().putBoolean(FOLLOW_POINTER, it).apply()
+                    }, follow = follow, lastFollow = FollowStyle.last(prefs), onFollow = {
+                        follow = it
+                        FollowStyle.save(prefs, it)
                     }, showGestures = { panel = null; showGestureHelp = true })
                 }
             }

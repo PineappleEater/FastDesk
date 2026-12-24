@@ -197,13 +197,28 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onScrollSpeed: (Float) -> Unit, follow: Boolean, onFollow: (Boolean) -> Unit, showGestures: () -> Unit
+    onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelTile(Icons.Outlined.Mouse, words("放大时跟随鼠标", "Follow the mouse"), Modifier.weight(1f), follow) { onFollow(!follow) }
+        var styles by remember { mutableStateOf(false) }
+        Box(Modifier.weight(1f)) {
+            PanelTile(Icons.Outlined.Mouse, follow?.title ?: words("跟随鼠标", "Follow the mouse"), on = follow != null,
+                onHold = { styles = true }) { onFollow(if (follow == null) lastFollow else null) }
+            DropdownMenu(styles, onDismissRequest = { styles = false }) {
+                FollowStyle.entries.forEach { style ->
+                    DropdownMenuItem(text = {
+                        Column {
+                            Text(style.title)
+                            Text(style.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }, trailingIcon = if (style == follow) ({ Icon(Icons.Outlined.Check, words("已选", "Selected")) }) else null,
+                        onClick = { styles = false; onFollow(style) })
+                }
+            }
+        }
         PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
     }
 }

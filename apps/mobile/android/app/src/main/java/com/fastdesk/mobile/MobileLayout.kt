@@ -110,11 +110,11 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         /** Where to move the picture after the pointer or the caret moved. Null while it is well in
          * view, so the picture rests while someone types or moves the pointer a little. */
         fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
-                      panX: Float, panY: Float): Pair<Float, Float>? {
+                      panX: Float, panY: Float, room: Float = FollowStyle.EDGE.room): Pair<Float, Float>? {
             // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
             fun moved(point: Float, image: Float, pan: Float, span: Float): Float {
                 val at = (point - 0.5f) * image + pan
-                val near = at.coerceIn(-span * 0.3f, span * 0.3f)
+                val near = at.coerceIn(-span * room, span * room)
                 val bound = ((image - span) / 2f).coerceAtLeast(0f)
                 return if (abs(at - near) < 0.5f) pan else (pan + near - at).coerceIn(-bound, bound)
             }

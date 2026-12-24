@@ -320,6 +320,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 modeChanged = true
                 releaseInput()
                 updateViewportIfNeeded()
+                watchPointer()
             }
         }
     }
@@ -370,6 +371,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var savedForRestore: TypingViewport?
     private var typingAnchor = CGPoint(x: 0.5, y: 0.5)
     private var anchorMoved = false
+    private var anchorIsCaret = false
     private var pointerIsAbsolute = false
     private var pointerMoved: TimeInterval = 0
     private var reported: RustCoreBridge.RemotePointer?
@@ -518,6 +520,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             swallowingIndirectScroll = false
             stopLongPressTimer()
         }
+        watchPointer()
     }
 
     private func pruneTouchDictionary(_ dict: inout [ObjectIdentifier: WeakTouch], event: UIEvent? = nil) {
@@ -612,7 +615,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             watchPointer()
         } else if size == nil, let view = typingView {
             typingView = nil
-            unwatchPointer()
+            watchPointer()
             savedForRestore = view
         } else { return }
         typingLayoutChanged = true
@@ -623,8 +626,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// text caret. A computer with an older version does not; then the mouse is where this device
     /// last put it.
     private func watchPointer() {
-        guard pointerTimer == nil else { return }
-        RustCoreBridge.watchPointer(true)
+        let needed = followsPointer && window != nil
+        guard needed != (pointerTimer != nil) else { return }
+        RustCoreBridge.watchPointer(needed)
+        pointerTimer?.invalidate()
+        pointerTimer = nil
+        guard needed else { return }
         reported = nil
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.readPointer() }
@@ -633,29 +640,32 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         pointerTimer = timer
     }
 
-    private func unwatchPointer() {
-        guard typingView == nil, !focusActive, pointerTimer != nil else { return }
-        pointerTimer?.invalidate()
-        pointerTimer = nil
-        RustCoreBridge.watchPointer(false)
-    }
-
     private func readPointer() {
         if let now = RustCoreBridge.remotePointer(), now != reported {
             let last = reported
             reported = now
             if let caret = now.caret, caret != last?.caret, typingView != nil {
                 typingAnchor = caret
+                anchorIsCaret = true
                 anchorMoved = true
             }
             // The report is one trip old. While the mouse moves, this device knows better.
             if now.mouse != last?.mouse, ProcessInfo.processInfo.systemUptime - pointerMoved > 0.3 {
                 focus.pointer = now.mouse
-                if last != nil || now.caret == nil { typingAnchor = now.mouse }
-                anchorMoved = true
+                if last != nil || now.caret == nil {
+                    typingAnchor = now.mouse
+                    anchorIsCaret = false
+                }
+                // Learning where the mouse is must not move a picture that someone just placed.
+                if last != nil || typingView != nil || focusActive { anchorMoved = true }
             }
         }
         followAnchor()
+    }
+
+    /// While typing, while enlarged for the work at hand, and on a pad whenever the picture is enlarged.
+    private var followsPointer: Bool {
+        typingView != nil || focusActive || (touchMode != .directTouch && currentZoom > 1.01)
     }
 
     /// Keeps what moved last in view: the caret or the mouse.
@@ -663,7 +673,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // Two fingers are placing the picture themselves. A finger on the picture must not have it
         // move away underneath, so there it waits until the finger lifts.
         let busy = touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1
-        guard anchorMoved, !busy, AutoFocus.follows, typingView != nil || focusActive else { return }
+        guard anchorMoved, !busy, AutoFocus.follows, followsPointer else { return }
         if pointerIsAbsolute {
             // The place under a finger or a real mouse is already right. After a tap while typing,
             // leave time for a second one.
@@ -672,9 +682,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         anchorMoved = false
         let area = effectiveCanvasSize
         let point = typingView == nil ? focus.pointer : typingAnchor
-        guard let pan = TypingViewport.following(point, picture: pictureFrame.size, pan: currentPan, in: area),
+        // A line of text would slide with every letter, and a tap already is where it should be.
+        let style = typingView != nil && (anchorIsCaret || pointerIsAbsolute) ? .edge : AutoFocus.followStyle
+        guard let pan = TypingViewport.following(point, picture: pictureFrame.size, pan: currentPan, in: area, room: style.room),
               let event = translator.pinch(scale: 1, dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) else { return }
-        changeFocus(event)
+        changeFocus(event, rate: typingView != nil && anchorIsCaret ? PictureGlide.calm : PictureGlide.quick)
     }
 
     private func adjustTypingView(in area: CGSize) {
@@ -893,6 +905,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     func releaseInput() {
+        // A new connection has to be asked again.
+        if pointerTimer != nil { RustCoreBridge.watchPointer(true) }
         stopScrolling()
         stoppingTouch = nil
         explicitHold = false
@@ -982,9 +996,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if moved {
             pointerMoved = ProcessInfo.processInfo.systemUptime
             typingAnchor = focus.pointer
+            anchorIsCaret = false
             anchorMoved = true
             pointerIsAbsolute = absolute
-            if typingView != nil { followAnchor() }
+            if !focusActive { followAnchor() }
         }
         if active { focusActivity(absolute: absolute, typing: keys) }
     }
@@ -1026,15 +1041,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func changeFocus(_ event: DecodedInputEvent) {
+    private func changeFocus(_ event: DecodedInputEvent, rate: CGFloat = PictureGlide.calm) {
         changingFocus = true
-        glideTo(event)
+        glideTo(event, rate: rate)
         changingFocus = false
     }
 
     /// Every change of the view that is not under a finger goes this way.
-    private func glideTo(_ event: DecodedInputEvent) {
+    private func glideTo(_ event: DecodedInputEvent, rate: CGFloat = PictureGlide.calm) {
         startGlide()
+        glide?.rate = rate
         gliding = true
         dispatchEvents([event])
         gliding = false
@@ -1068,7 +1084,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         focusActive = false
-        unwatchPointer()
+        watchPointer()
     }
 
     private func endFocus() {
@@ -1077,7 +1093,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         focusTimer?.invalidate()
         focusTimer = nil
         focusActive = false
-        unwatchPointer()
+        watchPointer()
     }
 
     func fillVideoArea() {
@@ -1265,6 +1281,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 if !gliding { glide?.shift(from: before, to: pictureFrame) }
                 applyViewportTransform()
                 if changed {
+                    watchPointer()
                     updateViewportIfNeeded()
                     if applyingTypingView {
                         DispatchQueue.main.async { [weak self] in

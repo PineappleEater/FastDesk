@@ -4,7 +4,10 @@ import Foundation
 /// way. A critically damped spring keeps its speed when that happens, so nothing jumps or restarts.
 struct PictureGlide {
     /// Settles in about a third of a second.
-    static let rate: CGFloat = 15
+    static let calm: CGFloat = 15
+    /// Keeps up with a mouse that crosses the screen in one stroke.
+    static let quick: CGFloat = 30
+    var rate = calm
     private(set) var shown: CGRect
     private var speed: (x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat) = (0, 0, 0, 0)
 
@@ -19,11 +22,11 @@ struct PictureGlide {
     /// Returns false once the picture has arrived.
     mutating func advance(to goal: CGRect, seconds: TimeInterval) -> Bool {
         let dt = CGFloat(min(0.05, max(0, seconds)))
-        let fade = CGFloat(exp(-Double(Self.rate * dt)))
+        let fade = CGFloat(exp(-Double(rate * dt)))
         func step(_ at: CGFloat, _ goal: CGFloat, _ speed: inout CGFloat) -> CGFloat {
             let away = at - goal
-            let drive = speed + Self.rate * away
-            speed = (speed - Self.rate * drive * dt) * fade
+            let drive = speed + rate * away
+            speed = (speed - rate * drive * dt) * fade
             return goal + (away + drive * dt) * fade
         }
         shown = CGRect(x: step(shown.minX, goal.minX, &speed.x), y: step(shown.minY, goal.minY, &speed.y),
