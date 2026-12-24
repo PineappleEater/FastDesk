@@ -11,8 +11,8 @@
 
 <p align="center">
   FastDesk is an open-source remote desktop for Windows, macOS, iOS, iPadOS and Android.<br />
-  It is optimized for high bitrates and high frame rates, stays smooth on weak networks,<br />
-  and brings a new way to control your computer from phones and tablets.
+  It is optimized for high bitrates and high frame rates, for weak networks,<br />
+  and for controlling your computer from phones and tablets.
 </p>
 
 <p align="center">
@@ -37,7 +37,7 @@ FastDesk sends the complete color information of every frame. Photos, games and 
 
 | Color format | Refresh rate | Bitrate | Direct latency |
 | :---: | :---: | :---: | :---: |
-| **4:4:4 10-bit** | **Up to 120 Hz** | **Up to 200 Mbps** | **About 30 ms** |
+| **4:4:4 10-bit** | **Up to 144 Hz** | **Up to 200 Mbps** | **About 30 ms** |
 
 With 4:4:4, colored lines a single pixel wide keep their color. Ideal for drafting, design and text.
 
@@ -68,6 +68,7 @@ FastDesk monitors the network continuously. Forward error correction, retransmis
 Measured in December 2026.
 
 - **Latency and frame rate:** a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. Over 24 clicks, the median time from a click to the arrival of the new picture was 31 ms, not counting decoding and display on the Mac. The stream ran at 119 fps.
+- **144 Hz:** the same laptop with its virtual display set to 144 Hz, 2560 × 1600, 4:4:4 10-bit, received by a client on the same laptop. With a full-screen animation running, the client received 143 fps on average over the last 12 seconds of a 26-second test. Macs stream at up to 120 Hz.
 - **Bitrate:** up to 200 Mbps when set by hand. The automatic setting goes up to 80 Mbps with 4:4:4.
 - **Reconnecting:** counted from the moment the route is available again, median of 10 runs.
 - **Weak network:** simulated on one computer with 1.5 Mbps, 200 ms round trip and 0.5% loss. The animation replays the frame rates and delays from that test. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).
@@ -75,7 +76,7 @@ Measured in December 2026.
 
 </details>
 
-## Controls designed for touch
+## Controls optimized for touch
 
 Three touch modes for different tasks. Switch between them at any time.
 
@@ -202,7 +203,7 @@ FastDesk checks the encoders and decoders of both devices when a session starts.
 
 | Role / platform | Status | Details |
 | --- | :---: | --- |
-| Windows 11 host, NVIDIA RTX (NVENC) | Verified | `DXGI → NVENC` zero-copy on the same GPU, and packed RGB transfer for hybrid-graphics laptops (111+ fps). Up to `2560×1600 @ 120 Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264. Virtual display, privacy screen (`WDA_EXCLUDEFROMCAPTURE`), per-display switches, monitor tabs, second window, Session 0 service and lock-screen unlock. |
+| Windows 11 host, NVIDIA RTX (NVENC) | Verified | `DXGI → NVENC` zero-copy on the same GPU, and packed RGB transfer for hybrid-graphics laptops (111+ fps). Up to `2560×1600 @ 144 Hz` HEVC 10-bit 4:4:4 / 4:2:0 / H.264. Virtual display, privacy screen (`WDA_EXCLUDEFROMCAPTURE`), per-display switches, monitor tabs, second window, Session 0 service and lock-screen unlock. |
 | Windows 10/11 host, Intel or AMD GPU | Intel verified, AMD not yet tested | Media Foundation hardware HEVC/H.264 with live bitrate control, verified on an Intel Core Ultra iGPU. AMD reports are welcome. |
 | macOS 13+ host, Apple Silicon | Verified | In-process `ScreenCaptureKit → VideoToolbox`, full-range BT.709 HEVC 10-bit 4:4:4 / 4:2:0 / H.264 and multi-monitor capture. Needs Screen Recording and Accessibility permissions. |
 | macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |
@@ -245,7 +246,7 @@ Measured on Apple Silicon with `ScreenCaptureKit` `32BGRA` IOSurface input and n
 
 FastDesk tries direct connections first. By default, it finds your devices through `http://39.108.69.118:3341` and relays encrypted QUIC traffic through `http://39.108.69.118:3340`, both in Shenzhen.
 
-On the desktop, **Direct P2P Only** turns relaying off. Discovery and STUN requests may still reach public servers. If you disable only the built-in public relay, `iroh`'s default relays are still used when no other relay is available or every automatic probe fails.
+On the desktop, **Direct Only** under **Settings → Network** turns relaying off. Discovery and STUN requests may still reach public servers. If you disable only the built-in public relay, `iroh`'s default relays are still used when no other relay is available or every automatic probe fails.
 
 To run your own relay and discovery service on a Linux VPS, run this from your computer. It deploys over SSH and sets up systemd. Open TCP `3340` (relay) and `3341` (discovery) in the VPS firewall first.
 
@@ -272,7 +273,7 @@ chmod +x fastdesk-server-linux-x64
 ./fastdesk-server-linux-x64 --config /etc/fastdesk/server.toml
 ```
 
-At startup, or with `--print-uri`, the server prints a `fastdesk://relay?data=...` link. Import it under **Workspace → Self-Hosted Relay**. Importing turns relaying on and keeps your existing nodes. To use only your own server, select it in manual mode on each desktop, disable the public nodes and check the **Rendezvous Discovery URL**. A blank URL uses the public discovery service.
+At startup, or with `--print-uri`, the server prints a `fastdesk://relay?data=...` link. Import it with **Add Relay** under **Settings → Network**. Importing turns relaying on and keeps your existing nodes. To use only your own server, select it in manual mode on each desktop, disable the public nodes and check the **Rendezvous Discovery URL** under **Advanced**. A blank URL uses the public discovery service.
 
 ## Build from source
 

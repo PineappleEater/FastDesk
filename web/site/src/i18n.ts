@@ -158,7 +158,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         relayCallout: {
           title: "设备发现与加密中继",
-          body: "默认通过 http://39.108.69.118:3341 发现设备，并启用深圳公共盲中继 http://39.108.69.118:3340。中继仅转发端到端加密的 QUIC 会话流量。桌面端无可选节点或自动探测全部失败时，可能使用 iroh 默认公共中继。「仅点对点直连」关闭中继转发，设备发现和 STUN 探测仍可访问公共服务。",
+          body: "默认通过 http://39.108.69.118:3341 发现设备，并启用深圳公共盲中继 http://39.108.69.118:3340。中继仅转发端到端加密的 QUIC 会话流量。桌面端无可选节点或自动探测全部失败时，可能使用 iroh 默认公共中继。「仅直连」关闭中继转发，设备发现和 STUN 探测仍可访问公共服务。",
         },
       },
       permissions: {
@@ -300,7 +300,7 @@ export const COPY: Record<Lang, SiteCopy> = {
         ],
         relayCallout: {
           title: "Device Discovery and Encrypted Relay Traffic",
-          body: "FastDesk uses http://39.108.69.118:3341 for blinded discovery and enables the Shenzhen public relay http://39.108.69.118:3340 by default. Relays forward end-to-end encrypted QUIC session traffic. The desktop client can fall back to iroh public relays if no candidates remain or all automatic probes fail. Direct P2P Only disables forwarding. Discovery and STUN probes may still contact public services.",
+          body: "FastDesk uses http://39.108.69.118:3341 for blinded discovery and enables the Shenzhen public relay http://39.108.69.118:3340 by default. Relays forward end-to-end encrypted QUIC session traffic. The desktop client can fall back to iroh public relays if no candidates remain or all automatic probes fail. Direct Only disables forwarding. Discovery and STUN probes may still contact public services.",
         },
       },
       permissions: {
