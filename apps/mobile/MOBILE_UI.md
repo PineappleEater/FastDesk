@@ -98,6 +98,12 @@ picture, the full-screen trackpad all pad, and the separate trackpad has both.
 | Tap, then touch and hold | Hold the left button, drag from the tap | Hold the left button and drag |
 | Hold, then slide or lift | Drag, or right-click | Nothing |
 | Tap with two fingers | Right-click there | Right-click at the pointer |
+| Slide two fingers | Move an enlarged picture, or scroll | Scroll. On the full-screen trackpad, move an enlarged picture |
+
+The full-screen trackpad covers the picture, so there two fingers belong to zooming and moving it and
+never scroll. One finger scrolls instead along the right side, in a strip of 48 points marked by a
+thin line. Only a stroke that starts there scrolls, wherever it goes. A tap there still clicks. The strip is
+on the right like the scroll strip of the separate trackpad and the scroll bars of the desktop.
 
 A tap presses the button at once and lets go 180 ms later. A finger that lands in
 between keeps it down, so a drag sends one press and a title bar is not

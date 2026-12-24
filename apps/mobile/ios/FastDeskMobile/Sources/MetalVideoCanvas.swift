@@ -334,6 +334,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
+    /// A finger scrolls along the side of the full-screen trackpad, or has left it.
+    var onScrollStrip: ((Bool) -> Void)?
+    private var stripInUse = false {
+        didSet { if stripInUse != oldValue { onScrollStrip?(stripInUse) } }
+    }
     /// A drag or a double tap ended here and probably selected something.
     var onSelected: ((CGPoint) -> Void)?
     private var selection = SelectionGuess()
@@ -794,6 +799,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
         pictureSlid = false
+        if touchMode == .fullTrackpad {
+            // The scroll strip moves the page alone, even while the picture is enlarged.
+            momentum.start(WheelProjection(velocity: CGPoint(x: 0, y: pan.velocity(in: self).y), rate: ScrollSpeed.coast),
+                           wheel: ScrollMomentum.wheelPerPoint(touchMode))
+            return
+        }
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
                                        rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode)) { [weak self] delta in
@@ -1237,6 +1248,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             default: break
             }
         }
+        stripInUse = touchMode == .fullTrackpad && oneFinger && pictureSlid
         if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
@@ -1435,6 +1447,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
+    var onScrollStrip: ((Bool) -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
@@ -1449,6 +1462,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
+        v.onScrollStrip = onScrollStrip
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         v.onSelected = onSelected
         onViewCreated?(v)
@@ -1464,6 +1478,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
+        uiView.onScrollStrip = onScrollStrip
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         uiView.onSelected = onSelected
     }

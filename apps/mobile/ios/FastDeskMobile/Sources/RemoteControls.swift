@@ -84,10 +84,31 @@ struct TrackpadControls: View {
     let stopScroll: () -> Void
     let coast: (CGFloat) -> Void
     let scroll: (Int16) -> Void
+    var stripInUse = false
     @GestureState private var scrolling = false
     @State private var travel = StripTravel()
 
     var body: some View {
+        if mode == .fullTrackpad { scrollHint } else { separatePad }
+    }
+
+    /// Shows where one finger scrolls. The canvas below takes the touch.
+    private var scrollHint: some View {
+        Capsule()
+            // Reads on a white page and on a dark window.
+            .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
+            .frame(width: stripInUse ? 7 : 4, height: 88)
+            .padding(.trailing, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.15), value: stripInUse)
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+    }
+
+    private var separatePad: some View {
         GeometryReader { proxy in
             let pad = TrackpadLayout(in: proxy.size, video: videoSize, zoom: zoom,
                                      enabled: mode == .trackpadRelative, landscape: landscape, typing: typing)
@@ -242,6 +263,10 @@ struct GestureGuide: View {
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
                 Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
                                        "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."))
+            }
+            Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
+                Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
+                                       "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."))
             }
             Section(mobileActionLabel("画面和触控板都可以", "On both")) {
                 Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",

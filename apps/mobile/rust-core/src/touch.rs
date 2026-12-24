@@ -225,6 +225,8 @@ pub struct TouchInputTranslator {
     // A held button can outlive its contact only at the edge of a full pad.
     edge_deadline: Option<u64>,
     edge_pan_ms: u64,
+    /// The finger went down in the strip of the full-screen trackpad that scrolls.
+    in_scroll_strip: bool,
     // UIKit / ViewConfiguration defaults supplied by the native client.
     hold_ms: u64,
     touch_slop: f32,
@@ -274,6 +276,7 @@ impl TouchInputTranslator {
             direct_dragging: false,
             edge_deadline: None,
             edge_pan_ms: 0,
+            in_scroll_strip: false,
             hold_ms: 500,
             touch_slop: 10.0,
             edge_slop: 20.0,
@@ -709,6 +712,9 @@ impl TouchInputTranslator {
                         self.scroll_axis = ScrollAxis::Both;
                         self.accum_scroll_v = 0.0;
                         self.accum_scroll_h = 0.0;
+                        self.in_scroll_strip = self.mode == TouchMode::FullTrackpad
+                            && !self.second_touch
+                            && pt.x >= self.view_w - SCROLL_STRIP * units;
                     }
                     self.fingers.insert(
                         pt.id,
@@ -1017,6 +1023,11 @@ impl TouchInputTranslator {
                         if !f_moved {
                             return out;
                         }
+                        if self.in_scroll_strip {
+                            self.accum_scroll_v += dy / units * self.scroll_sensitivity;
+                            out.extend(self.whole_scroll());
+                            return out;
+                        }
                         let finger = self.fingers.values_mut().next().unwrap();
                         let delta = (dx / units, dy / units);
                         let gain = self.trackpad_sensitivity / self.zoom;
@@ -1114,7 +1125,9 @@ impl TouchInputTranslator {
                         let dy = mid.1 - y + (1.0 - scale) * (y - self.view_h * 0.5 - self.pan_y);
                         out.push(self.apply_pinch_pan(scale, dx, dy));
                     }
-                } else if pan_dx.hypot(pan_dy) > 0.25 * units
+                } else if self.mode != TouchMode::FullTrackpad
+                    // There two fingers only ever zoom and move the picture. The strip scrolls.
+                    && pan_dx.hypot(pan_dy) > 0.25 * units
                     && (!can_move_view || spread <= travel)
                 {
                     self.two_finger_moved = true;
@@ -1137,6 +1150,8 @@ impl TouchInputTranslator {
 const TAP_REACH: f32 = 8.0;
 /// Width in points of the strip along the edge that moves the picture during a drag.
 const EDGE_PAN_ZONE: f32 = 44.0;
+/// Width in points of the strip along the right side of the full-screen trackpad that scrolls.
+const SCROLL_STRIP: f32 = 48.0;
 /// Points per second with the finger on the edge.
 const EDGE_PAN_SPEED: f32 = 520.0;
 
@@ -1220,12 +1235,11 @@ mod gesture_tests {
     }
 
     #[test]
-    fn a_tap_ends_before_two_fingers_scroll_or_a_far_finger_lands() {
+    fn a_tap_ends_before_two_fingers_or_a_far_finger_land() {
         let mut tr = pad();
         begin_second(&mut tr);
         assert_eq!(tr.process_touches(&[point(2, 90., 30., Began)], 150), [left(UP)]);
-        assert!(matches!(tr.process_touches(&[point(1, 40., 60., Moved), point(2, 90., 60., Moved)], 170)
-            .as_slice(), [MoonlightInputEvent::HighResScroll { .. }]));
+        assert!(tr.process_touches(&[point(1, 40., 60., Moved), point(2, 90., 60., Moved)], 170).is_empty());
 
         let mut tr = pad();
         tr.process_touches(&[point(1, 40., 30., Began)], 0);
@@ -1264,9 +1278,9 @@ mod gesture_tests {
                              [MoonlightInputEvent::MouseMoveRel { .. }]));
             assert!(tr.process_touches(&[point(1, 70., 50., Ended)], time + 60).is_empty());
         }
-        tr.process_touches(&[point(1, 10., 20., Began), point(2, 75., 20., Began)], 800);
-        assert!(matches!(tr.process_touches(&[point(1, 10., 40., Moved),
-            point(2, 75., 40., Moved)], 840).as_slice(), [MoonlightInputEvent::HighResScroll { .. }]));
+        tr.process_touches(&[point(1, 380., 20., Began)], 800);
+        assert!(matches!(tr.process_touches(&[point(1, 380., 40., Moved)], 840).as_slice(),
+                         [MoonlightInputEvent::HighResScroll { .. }]));
         assert_eq!(tr.set_mode_releasing(TouchMode::TrackpadRelative), [left(UP)]);
         assert!(tr.set_drag_lock(false).is_empty());
     }
@@ -1289,6 +1303,44 @@ mod gesture_tests {
         assert!(tr.set_drag_lock(true).is_empty());
         assert!(tr.tick_long_press(1500).is_empty());
         assert_eq!(tr.set_drag_lock(false), [left(UP)]);
+    }
+
+    #[test]
+    fn the_full_pad_scrolls_along_its_right_side_only() {
+        for zoomed in [false, true] {
+            let mut tr = pad();
+            tr.scroll_sensitivity = 1.0;
+            if zoomed {
+                tr.apply_pinch_pan(2.0, 0.0, 0.0);
+            }
+            // One finger along the side scrolls, also when it wanders off or the picture is enlarged.
+            tr.process_touches(&[point(1, 360., 500., Began)], 0);
+            assert_eq!(tr.process_touches(&[point(1, 340., 460., Moved)], 40),
+                [MoonlightInputEvent::HighResScroll { delta_v: -40, delta_h: 0 }]);
+            assert_eq!(tr.process_touches(&[point(1, 200., 450., Moved)], 60),
+                [MoonlightInputEvent::HighResScroll { delta_v: -10, delta_h: 0 }]);
+            assert!(tr.process_touches(&[point(1, 200., 450., Ended)], 80).is_empty());
+            // A stroke that comes from elsewhere moves the pointer all the way, and a tap clicks.
+            tr.process_touches(&[point(1, 300., 500., Began)], 1000);
+            assert!(tr.process_touches(&[point(1, 380., 520., Moved)], 1040).iter()
+                .all(|e| matches!(e, MoonlightInputEvent::MouseMoveRel { .. })));
+            tr.process_touches(&[point(1, 380., 520., Ended)], 1060);
+            tr.process_touches(&[point(1, 370., 500., Began)], 2000);
+            assert_eq!(tr.process_touches(&[point(1, 370., 500., Ended)], 2060), [left(DOWN)]);
+        }
+    }
+
+    #[test]
+    fn two_fingers_on_the_full_pad_zoom_and_move_but_never_scroll() {
+        let mut tr = pad();
+        tr.process_touches(&[point(1, 100., 400., Began), point(2, 200., 400., Began)], 0);
+        assert!(tr.process_touches(&[point(1, 100., 480., Moved), point(2, 200., 480., Moved)], 40).is_empty());
+        // Moving together is no tap either.
+        assert!(tr.process_touches(&[point(1, 100., 480., Ended), point(2, 200., 480., Ended)], 60).is_empty());
+        tr.apply_pinch_pan(2.0, 0.0, 0.0);
+        tr.process_touches(&[point(1, 100., 400., Began), point(2, 200., 400., Began)], 1000);
+        let events = tr.process_touches(&[point(1, 60., 400., Moved), point(2, 160., 400., Moved)], 1040);
+        assert!(!events.is_empty() && events.iter().all(|e| matches!(e, MoonlightInputEvent::ViewportChanged { .. })));
     }
 
     #[test]

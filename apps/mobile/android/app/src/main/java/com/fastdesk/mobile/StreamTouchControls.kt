@@ -7,7 +7,9 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -15,11 +17,13 @@ import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -60,6 +64,17 @@ internal fun TrackpadControls(
                 Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = scheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+/** Shows where one finger scrolls on the full-screen trackpad. The surface below takes the touch. */
+@Composable
+internal fun ScrollHint(inUse: Boolean, modifier: Modifier) {
+    val width by animateDpAsState(if (inUse) 7.dp else 4.dp, label = "scroll strip")
+    Box(modifier, contentAlignment = AbsoluteAlignment.CenterRight) {
+        Box(Modifier.padding(horizontal = 5.dp).size(width, 88.dp).clip(CircleShape)
+            // Reads on a white page and on a dark window.
+            .background(Color(0xFF8C8C8C).copy(alpha = if (inUse) 1f else .7f)).border(.5.dp, Color.White.copy(alpha = .45f), CircleShape))
     }
 }
 

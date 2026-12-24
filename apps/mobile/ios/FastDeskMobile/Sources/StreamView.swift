@@ -1182,6 +1182,7 @@ struct StreamView: View {
     @State private var desktopCanvas = CGSize.zero
     @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
+    @State private var scrollStripInUse = false
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1313,6 +1314,7 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
+                onScrollStrip: { scrollStripInUse = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
                     return closePanel()
@@ -1369,7 +1371,7 @@ struct StreamView: View {
                         inputSession.canvas?.coastStrip(distance)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
-                    })
+                    }, stripInUse: scrollStripInUse)
                 .modifier(Placed(dock.canvas))
                 .allowsHitTesting(panel == nil)
                 .accessibilityHidden(panel != nil)

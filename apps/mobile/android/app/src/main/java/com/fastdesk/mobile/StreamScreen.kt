@@ -388,6 +388,7 @@ fun StreamScreen(
     var copyAt by remember { mutableStateOf<Offset?>(null) }
     val selection = remember { SelectionGuess() }
     val lastFinger = remember { floatArrayOf(0f, 0f) }
+    var stripInUse by remember { mutableStateOf(false) }
     val fingers = remember { intArrayOf(0) }
     val clipboard = remember { context.getSystemService(android.content.ClipboardManager::class.java) }
     /** The clipboard as this device last exchanged it with the computer. */
@@ -935,6 +936,7 @@ fun StreamScreen(
         prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
         NativeCore.touchResetZoomJson(touchHandle)
         momentum.speed = ScrollSpeed.get(prefs, options.touchMode)
+        momentum.pageOnly = options.touchMode == TouchControlMode.FULL_TRACKPAD
         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
         glide.release()
         zoom = 1f
@@ -2313,6 +2315,9 @@ fun StreamScreen(
                             NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
                         }.getOrDefault(emptyList())
                         momentum.observe(event, decoded, BUTTON_LEFT in keysDown)
+                        val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+                        stripInUse = momentum.pageOnly && !lifted && event.pointerCount == 1 &&
+                            (stripInUse || decoded.any { it.kind == "high_res_scroll" })
                         lastFinger[0] = event.getX(0)
                         lastFinger[1] = event.getY(0)
                         applyTouch(decoded)
@@ -2331,6 +2336,7 @@ fun StreamScreen(
         if (controlsReady) {
             TrackpadControls(pad, landscape, keysDown,
                 strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) }, modifier = placed(canvas))
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, placed(canvas))
             dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, placed(it).glass(Corner.medium)) }
         }
 
