@@ -36,30 +36,6 @@ export function useOnScreen(ref: RefObject<Element | null>, margin = "-20% 0px -
   return on;
 }
 
-/** Calls back with 0 to 1 while the element travels through the window. */
-export function useTravel(ref: RefObject<HTMLElement | null>, report: (progress: number, el: HTMLElement) => void) {
-  const latest = useRef(report);
-  latest.current = report;
-  useEffect(() => {
-    const el = ref.current!;
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      const box = el.getBoundingClientRect();
-      latest.current(Math.min(Math.max(-box.top / Math.max(box.height - innerHeight, 1), 0), 1), el);
-    };
-    const ask = () => { frame ||= requestAnimationFrame(measure); };
-    measure();
-    addEventListener("scroll", ask, { passive: true });
-    addEventListener("resize", ask);
-    return () => {
-      cancelAnimationFrame(frame);
-      removeEventListener("scroll", ask);
-      removeEventListener("resize", ask);
-    };
-  }, [ref]);
-}
-
 /** Draws children at their real size and scales them to the width available. */
 export function Fit({ w, h, className = "", style, children }: { w: number; h: number; className?: string; style?: CSSProperties; children: ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);

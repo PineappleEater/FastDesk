@@ -1,287 +1,194 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ClipboardList, FolderOpen, Keyboard, Laptop, LockOpen, Monitor, MonitorOff, Network, Power, SquareTerminal } from "lucide-react";
+import { useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Desktop } from "../demo/Desktop";
-import { AiSwitch, Compare, Console, Displays, Files, Keys, Paths, Privacy } from "../demo/Features";
-import { Fit, stillMotion, useOnScreen, useScene } from "../demo/motion";
-import { Edge, PhoneKeys, Tune, ZoomIn } from "../demo/Details";
+import { Filters } from "../demo/Filters";
+import { useGlassPanels, GlassWindow, LiveApp } from "../demo/Look";
+import { useOnScreen } from "../demo/motion";
 import { ModePhone, useModes } from "../demo/Modes";
-import { HeroPhone, PhoneFrame, SCENES } from "../demo/Phone";
-import { Clicks, Rates, Reconnect, Weak } from "../demo/Speed";
+import { HeroPhone, shot, useTour } from "../demo/Phone";
+import { Quality } from "../demo/Quality";
 import { Tablet } from "../demo/Tablet";
+import { Weak } from "../demo/Weak";
 import { DOWNLOADS, REPO, type PlatformKind } from "../downloads";
-import { HOME, type StepId } from "../homeCopy";
+import { HOME } from "../homeCopy";
 import type { Lang } from "../i18n";
 import { CopyButton } from "./CopyButton";
 import { Scenery } from "./Scenery";
 
 type Theme = "light" | "dark";
-const CODEX = "codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp";
+type Pick = { lang: Lang; theme: Theme };
 
-/** Comes up into place the first time it is seen. */
-function Rise({ children, className = "", as: Tag = "div" }: { children: ReactNode; className?: string; as?: "div" | "header" | "dl" }) {
-  const ref = useRef<HTMLElement>(null);
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    const watch = new IntersectionObserver(([e]) => { if (e.isIntersecting) { setSeen(true); watch.disconnect(); } }, { rootMargin: "0px 0px -12% 0px" });
-    watch.observe(ref.current!);
-    return () => watch.disconnect();
-  }, []);
-  return <Tag ref={ref as never} className={`rise ${seen ? "seen" : ""} ${className}`}>{children}</Tag>;
-}
-
-/** The AI works on the computer, stops to ask, and gets its answer from the phone. Both show one desktop. */
-const HERO = [1500, 2300, 1700, 900, 750, 260, 3800] as const;
-const HERO_STAGE = [0, 1, 2, 3, 3, 4, 5] as const;
-
-function Hero({ lang, theme, children }: { lang: Lang; theme: Theme; children: ReactNode }) {
-  const c = HOME[lang].hero;
-  const section = useRef<HTMLElement>(null);
-  const [ready, setReady] = useState(false);
-  const visible = useOnScreen(section, "0px");
-  const step = useScene(HERO, visible && ready, 3);
-  const stage = HERO_STAGE[step];
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setReady(true), stillMotion() ? 0 : 1500);
-    // The devices leave a little faster than the land behind them.
-    const move = () => section.current?.style.setProperty("--away", String(Math.min(scrollY, 1200)));
-    addEventListener("scroll", move, { passive: true });
-    return () => { clearTimeout(timer); removeEventListener("scroll", move); };
-  }, []);
-
+/** The desktop app and the phone app, both on the same computer. */
+function Stage({ lang, theme }: Pick) {
+  const box = useRef<HTMLDivElement>(null);
+  const tour = useTour(useOnScreen(box, "0px 0px 0px 0px"));
   return (
-    <section ref={section} id="top" className="hero">
-      <Scenery theme={theme} horizon={0.1} enter />
-      <div className="wrap hero-grid">
-        <h1>{c.title.map((line, i) => <span key={line}><span style={{ animationDelay: `${150 + i * 110}ms` }}>{line}</span></span>)}</h1>
-        <div className="hero-text">{children}</div>
-        <div className="hero-stage" role="img" aria-label={c.alt}>
-          <div className="hero-screen"><div className="monitor"><div className="screen"><Fit w={1280} h={800}><Desktop lang={lang} stage={stage} /></Fit></div></div></div>
-          <div className="hero-phone"><HeroPhone lang={lang} theme={theme} stage={stage} finger={step === 4 ? 1 : step === 5 ? 2 : 0} /></div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function Speed({ lang }: { lang: Lang }) {
-  const c = HOME[lang].speed;
-  return (
-    <section id="speed" className="speed wrap">
-      <Rise as="header" className="head"><h2>{c.title}</h2><p>{c.lead}</p></Rise>
-      <div className="speed-clicks">
-        <div><h3>{c.clicks.title}</h3><p>{c.clicks.body}</p></div>
-        <Clicks label={c.clicks.label} unit={c.clicks.unit} middle={c.clicks.middle} />
-      </div>
-      <div className="speed-pair">
-        <div><h3>{c.rates.title}</h3><p>{c.rates.body}</p><Rates fast={c.rates.fast} slow={c.rates.slow} /></div>
-        <div><h3>{c.drop.title}</h3><p>{c.drop.body}</p><Reconnect lang={lang} label={c.drop.label} /></div>
-      </div>
-      <div className="speed-weak">
-        <h3>{c.weak.title}</h3><p>{c.weak.body}</p>
-        <Weak lang={lang} panes={c.weak.panes as Parameters<typeof Weak>[0]["panes"]} />
-      </div>
-      <p className="fine">{c.note}</p>
-    </section>
-  );
-}
-
-function Modes({ lang, theme }: { lang: Lang; theme: Theme }) {
-  const c = HOME[lang].modes;
-  const stage = useRef<HTMLDivElement>(null);
-  const on = useOnScreen(stage, "-25% 0px -25% 0px");
-  const { active, pick } = useModes(on);
-  const [gesture, show] = useState(-1);
-  return (
-    <section id="modes" className="modes wrap">
-      <Rise as="header" className="head"><h2>{c.title}</h2><p>{c.lead}</p></Rise>
-      <div className="modes-tabs" role="group" aria-label={c.label}>
-        {c.items.map((m) => <button key={m.id} type="button" aria-pressed={active === m.id} onClick={() => pick(m.id)}>{m.name}</button>)}
-      </div>
-      <div ref={stage} className="stage modes-stage" aria-hidden="true">
-        <Scenery theme={theme} pan={(c.items.findIndex((m) => m.id === active) - 1) * 4} />
-        {c.items.map((m) => (
-          <div key={m.id} className={active === m.id ? "is-on" : ""} onClick={() => pick(m.id)}>
-            <ModePhone id={m.id} lang={lang} active={active === m.id} playing={on} show={show} />
-          </div>
-        ))}
-      </div>
-      <div className="modes-text">
-        {c.items.map((m) => (
-          <div key={m.id} className={active === m.id ? "is-on" : ""}>
-            <h3>{m.name}</h3>
-            <p>{m.when}</p>
-            <dl>{m.gestures.map(([name, does], i) => <div key={name} className={active === m.id && gesture === i ? "on" : ""}><dt>{name}</dt><dd>{does}</dd></div>)}</dl>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-const ORDER: StepId[] = ["tap", "copy", "type", "page", "agent"];
-
-function Steps({ lang, theme }: { lang: Lang; theme: Theme }) {
-  const c = HOME[lang].steps;
-  const [active, setActive] = useState<StepId>("tap");
-  const list = useRef<HTMLOListElement>(null);
-  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 820px)").matches);
-
-  useEffect(() => {
-    const query = matchMedia("(max-width: 820px)");
-    const change = () => setNarrow(query.matches);
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, []);
-
-  // The step nearest to the middle of the window decides what the phone shows.
-  useEffect(() => {
-    const seen = new IntersectionObserver(
-      (entries) => entries.forEach((e) => e.isIntersecting && setActive((e.target as HTMLElement).dataset.step as StepId)),
-      { rootMargin: "-46% 0px -46% 0px" },
-    );
-    list.current?.querySelectorAll("[data-step]").forEach((el) => seen.observe(el));
-    return () => seen.disconnect();
-  }, []);
-
-  return (
-    <section id="phone" className="steps wrap">
-      <Rise as="header" className="head">
-        <h2>{c.title}</h2>
-        <p>{c.lead}</p>
-      </Rise>
-      <div className="steps-grid">
-        <ol ref={list} className="steps-list">
-          {c.items.map((s) => (
-            <li key={s.id} data-step={s.id} className={active === s.id ? "is-active" : ""}>
-              <h3>{s.title}</h3>
-              <p>{s.body}</p>
-              {s.note ? <p className="fine">{s.note}</p> : null}
-              {narrow ? <InlineStage id={s.id} lang={lang} title={s.title} /> : null}
-            </li>
-          ))}
-        </ol>
-        {narrow ? null : (
-          <div className={`stage stage-sticky at-${active}`} aria-hidden="true">
-            <Scenery theme={theme} pan={(ORDER.indexOf(active) - 2) * 3.2} />
-            <div className="phone-stack">
-              {ORDER.map((id) => {
-                const Scene = SCENES[id];
-                return <PhoneFrame key={id} night={id === "agent"} className={active === id ? "is-on" : ""}><Scene lang={lang} playing={active === id} /></PhoneFrame>;
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function InlineStage({ id, lang, title }: { id: StepId; lang: Lang; title: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const on = useOnScreen(ref);
-  const Scene = SCENES[id];
-  return (
-    <div ref={ref} className={`stage stage-inline at-${id}`} role="img" aria-label={title}>
-      <div className="phone-stack"><PhoneFrame night={id === "agent"} className="is-on"><Scene lang={lang} playing={on} /></PhoneFrame></div>
+    <div ref={box} className="hero-stage" role="img" aria-label={HOME[lang].hero.alt}>
+      <GlassWindow>
+        <img className="p-ui" src={shot(`console-${lang}-${theme}`)} alt="" />
+        <div className="c-preview"><div><Desktop lang={lang} scroll={tour.scroll} game={tour.game} /></div></div>
+      </GlassWindow>
+      <div className="hero-phone"><HeroPhone lang={lang} theme={theme} tour={tour} /></div>
     </div>
   );
 }
 
-const FEATURES = [Displays, Files, Privacy, Keys];
-const DETAILS = [ZoomIn, Edge, PhoneKeys, Tune];
+const Head = ({ title, children }: { title: string; children?: ReactNode }) => (
+  <header className="head"><h2>{title}</h2>{children ? <p>{children}</p> : null}</header>
+);
 
-export function Home({ lang, theme, os, onOpenDocs }: { lang: Lang; theme: Theme; os: PlatformKind; onOpenDocs: (hash?: string) => void }) {
+/** A name with a plain description under it, in columns. */
+const Points = ({ rows, className = "" }: { rows: [string, string][]; className?: string }) => (
+  <dl className={`points ${className}`}>{rows.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}</dl>
+);
+
+function Phones({ lang, theme }: Pick) {
+  const c = HOME[lang].phone;
+  const stage = useRef<HTMLDivElement>(null);
+  const on = useOnScreen(stage, "-25% 0px -25% 0px");
+  const { active, auto, length, pick } = useModes(on);
+  const [gesture, show] = useState(-1);
+  const at = c.items.findIndex((m) => m.id === active);
+  return (
+    <section id="phone" className="part wrap">
+      <Head title={c.title}>{c.lead}</Head>
+      <div className="modes">
+        <div className="modes-list" role="group" aria-label={c.label}>
+          {c.items.map((m) => (
+            <button key={m.id} type="button" aria-pressed={active === m.id} className={active === m.id ? "on" : ""} onClick={() => pick(m.id)}>
+              <span className="modes-time" key={`${active}${auto}`} style={{ "--t": auto && active === m.id ? `${length}ms` : "0s" } as CSSProperties} />
+              <b>{m.name}</b>
+              <span className="modes-more"><span>
+                <span>{m.when}</span>
+                <span className="gestures">{m.gestures.map(([name, does], i) => <span key={name} className={active === m.id && gesture === i ? "on" : ""}><em>{name}</em><i>{does}</i></span>)}</span>
+              </span></span>
+            </button>
+          ))}
+        </div>
+        <div ref={stage} className="stage" aria-hidden="true">
+          <Scenery theme={theme} pan={(at - 1) * 4} />
+          <ModePhone lang={lang} active={active} playing={on} show={show} />
+        </div>
+      </div>
+      <Points rows={c.rows} />
+    </section>
+  );
+}
+
+function Look({ lang, theme }: Pick) {
+  const c = HOME[lang].look;
+  const { phone, tabs } = useGlassPanels({ lang, theme });
+  return (
+    <section id="look" className="part wrap">
+      <Head title={c.title}>{c.lead}</Head>
+      <div className="stage look-stage"><Scenery theme={theme} pan={-3} /><LiveApp lang={lang} theme={theme} /></div>
+      <p className="fine under">{c.live}</p>
+      <Points rows={c.rows} className="four" />
+      <div className="split">
+        <div className="stage"><Scenery theme={theme} pan={4} />{phone}</div>
+        <div className="split-text"><h3>{c.glass.title}</h3><p>{c.glass.body}</p>{tabs}</div>
+      </div>
+      <Filters lang={lang} theme={theme} />
+    </section>
+  );
+}
+
+const ICONS = [Monitor, FolderOpen, ClipboardList, MonitorOff, Keyboard, SquareTerminal, Network, Power, LockOpen];
+
+/** Both ends, the direct line between them and the way round through a relay. */
+function Route({ lang }: { lang: Lang }) {
+  const c = HOME[lang].trust;
+  return (
+    <div className="route" role="img" aria-label={`${c.here}, ${c.direct}, ${c.there}. ${c.relay}: ${c.sealed}`}>
+      <div><Laptop /><b>{c.here}</b></div>
+      <div className="route-lines">
+        <span className="direct"><i /><b>{c.direct}</b></span>
+        <span className="relay"><b>{c.relay}</b><small>{c.sealed}</small></span>
+      </div>
+      <div><Monitor /><b>{c.there}</b></div>
+    </div>
+  );
+}
+
+export function Home({ lang, theme, os, onOpenDocs }: Pick & { os: PlatformKind; onOpenDocs: (hash?: string) => void }) {
   const c = HOME[lang];
   const mine = DOWNLOADS.find((d) => d.id === os) ?? DOWNLOADS[0];
   const ordered = [mine, ...DOWNLOADS.filter((d) => d !== mine)];
-  const docs = (hash: string) => (e: React.MouseEvent) => {
+  const docs = (hash: string) => (e: MouseEvent) => {
     e.preventDefault();
     onOpenDocs(hash);
   };
 
   return (
     <div className="home">
-      <Hero lang={lang} theme={theme}>
-        <p>{c.hero.lead}</p>
-        <div className="actions">
-          <a className="button" href={mine.url}>{mine.button[lang]}</a>
-          <a className="link" href={REPO} target="_blank" rel="noreferrer">{c.hero.source}</a>
-        </div>
-        <p className="fine">{c.hero.facts}</p>
-      </Hero>
-
-      <Speed lang={lang} />
-      <Modes lang={lang} theme={theme} />
-      <Steps lang={lang} theme={theme} />
-      <dl className="four details wrap">
-        {c.details.map((r, i) => {
-          const Demo = DETAILS[i];
-          return <div key={r.title}><dt>{r.title}</dt><dd>{r.body}</dd><dd className="four-demo" aria-hidden="true"><Demo lang={lang} /></dd></div>;
-        })}
-      </dl>
-
-      <section id="ipad" className="ipad">
-        <Tablet lang={lang} theme={theme}>
-          <header className="head wrap">
-            <h2>{c.ipad.title}</h2>
-            <p>{c.ipad.body}</p>
-          </header>
-        </Tablet>
-      </section>
-
-      <section id="desktop" className="desk wrap">
-        <Rise as="header" className="head">
-          <h2>{c.desk.title}</h2>
-          <p>{c.desk.body}</p>
-        </Rise>
-        <Rise><Console lang={lang} theme={theme} alt={c.desk.alt} /></Rise>
-        <dl className="four">
-          {c.desk.list.map((r, i) => {
-            const Demo = FEATURES[i];
-            return <div key={r.title}><dt>{r.title}</dt><dd>{r.body}</dd><dd className="four-demo" aria-hidden="true"><Demo lang={lang} theme={theme} /></dd></div>;
-          })}
-        </dl>
-        <div className="chroma">
-          <div>
-            <h3>{c.desk.chromaTitle}</h3>
-            <p>{c.desk.chromaBody}</p>
-            <p className="fine">{c.desk.chromaNote}</p>
+      <section id="top" className="hero">
+        <Scenery theme={theme} horizon={0.1} enter />
+        <div className="wrap">
+          <h1>{c.hero.title}</h1>
+          <p className="hero-lead">{c.hero.lead.split(/(?<=，)/).map((part) => <span key={part}>{part}</span>)}</p>
+          <div className="actions">
+            <a className="button" href={mine.url}>{mine.button[lang]}</a>
+            <a className="button quiet" href={REPO} target="_blank" rel="noreferrer">{c.hero.source}</a>
           </div>
-          <Compare lang={lang} full={c.desk.full} half={c.desk.half} label={c.desk.compare} />
+          <p className="fine">{c.hero.facts}</p>
+          <Stage lang={lang} theme={theme} />
         </div>
       </section>
 
-      <section id="ai" className="ai wrap">
-        <Rise>
-          <h2>{c.ai.title}</h2>
-          <p>{c.ai.body}</p>
-          <ul>{c.ai.points.map((p) => <li key={p}>{p}</li>)}</ul>
-          <div className="command">
-            <span>{c.ai.command}</span>
-            <code>{CODEX}</code>
-            <CopyButton text={CODEX} label={c.ai.copy} done={c.ai.copied} />
-          </div>
-          <a className="link" href="/docs#ai" onClick={docs("ai")}>{c.ai.link}</a>
-        </Rise>
-        <div className="ai-shot"><Scenery theme={theme} pan={5} /><AiSwitch lang={lang} theme={theme} alt={c.ai.alt} /></div>
+      <section id="quality" className="part wrap">
+        <Head title={c.quality.title}>{c.quality.lead}</Head>
+        <Quality lang={lang} />
+        <dl className="specs">{c.quality.specs.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+        <Points rows={c.quality.rows} />
       </section>
 
-      <section id="trust" className="trust wrap">
-        <h2>{c.trust.title}</h2>
-        <Paths copy={c.trust.paths} />
-        <dl>
-          {c.trust.rows.map((r) => (
-            <div key={r.title}><dt>{r.title}</dt><dd>{r.body}</dd></div>
-          ))}
-        </dl>
+      <section id="weak" className="part wrap">
+        <Head title={c.weak.title}>{c.weak.lead}</Head>
+        <Weak lang={lang} panes={c.weak.panes as Parameters<typeof Weak>[0]["panes"]} />
+        <p className="fine under">{c.weak.demo}{lang === "zh" ? "。" : ". "}<a className="link" href={`${REPO}/blob/main/docs/WEAK_NETWORK_TESTING.md`} target="_blank" rel="noreferrer">{c.weak.link}</a></p>
+        <Points rows={c.weak.rows} />
+      </section>
+
+      <Phones lang={lang} theme={theme} />
+
+      <section id="ipad" className="part wrap">
+        <Head title={c.ipad.title}>{c.ipad.lead}</Head>
+        <div className="stage ipad-stage"><Scenery theme={theme} pan={-5} /><Tablet lang={lang} theme={theme} alt={c.ipad.alt} /></div>
+      </section>
+
+      <Look lang={lang} theme={theme} />
+
+      <section id="more" className="part wrap">
+        <Head title={c.more.title} />
+        <dl className="points icons">{c.more.rows.map(([name, text], i) => { const Icon = ICONS[i]; return <div key={name}><dt><Icon />{name}</dt><dd>{text}</dd></div>; })}</dl>
+      </section>
+
+      <section id="ai" className="part wrap">
+        <div className="split turned">
+          <div className="split-text">
+            <h2>{c.ai.title}</h2>
+            <p>{c.ai.lead}</p>
+            <Points rows={c.ai.rows} className="stacked" />
+            <div className="command">
+              <span>{c.ai.command}</span>
+              <code>codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp</code>
+              <CopyButton label={lang === "zh" ? "复制" : "Copy"} done={lang === "zh" ? "已复制" : "Copied"} text="codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-desktop --mcp" />
+            </div>
+            <a className="link" href="/docs#ai" onClick={docs("ai")}>{c.ai.link}</a>
+          </div>
+          <div className="stage"><Scenery theme={theme} pan={5} /><div className="ai-page"><img src={shot(`ai1-${lang}-${theme}`)} alt={c.ai.alt} width={932} height={860} loading="lazy" /></div></div>
+        </div>
+      </section>
+
+      <section id="trust" className="part wrap">
+        <Head title={c.trust.title}>{c.trust.lead}</Head>
+        <Route lang={lang} />
+        <Points rows={c.trust.rows} className="four" />
       </section>
 
       <section id="downloads" className="downloads">
         <div className="wrap">
-          <Rise as="header" className="head">
-            <h2>{c.download.title}</h2>
-            <p>{c.download.lead}</p>
-          </Rise>
+          <Head title={c.download.title}>{c.download.lead}</Head>
           <ul>
             {ordered.map((d) => (
               <li key={d.id}>
@@ -300,6 +207,10 @@ export function Home({ lang, theme, os, onOpenDocs }: { lang: Lang; theme: Theme
             <a className="link" href="/docs#quickstart" onClick={docs("quickstart")}>{c.download.help}</a>
             <a className="link" href={`${REPO}/releases`} target="_blank" rel="noreferrer">{c.download.all}</a>
           </p>
+          <div id="faq" className="faq">
+            <h2>{c.faq.title}</h2>
+            <div>{c.faq.items.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div>
+          </div>
         </div>
         <Scenery theme={theme} horizon={0.02} className="ending" />
       </section>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModeId } from "../homeCopy";
 import type { Lang } from "../i18n";
-import { Cursor, Handbook, Menu, Sheet, Taskbar, Terminal, Window } from "./Desktop";
+import { Cursor, Game, Menu, Page, Sheet, Taskbar, Window } from "./Desktop";
 import { pace, stillMotion, useScene } from "./motion";
 import { Finger, Picture, PhoneFrame, shot } from "./Phone";
 
@@ -10,7 +10,7 @@ import { Finger, Picture, PhoneFrame, shot } from "./Phone";
 type SceneProps = { lang: Lang; playing: boolean; show: (gesture: number) => void };
 type Beat = readonly [ms: number, gesture: number];
 const times = (beats: readonly Beat[]) => beats.map((b) => b[0]);
-const title = (lang: Lang) => ({ web: lang === "zh" ? "浏览器" : "Browser", sheet: lang === "zh" ? "十二月开支" : "December expenses", term: lang === "zh" ? "终端" : "Terminal" });
+const title = (lang: Lang) => ({ web: lang === "zh" ? "浏览器" : "Browser", sheet: lang === "zh" ? "十二月开支" : "December expenses" });
 
 /** Reports the gesture on show, so that the list below can mark it. */
 function useBeats(beats: readonly Beat[], list: readonly number[], playing: boolean, rest: number, show: (g: number) => void) {
@@ -19,7 +19,7 @@ function useBeats(beats: readonly Beat[], list: readonly number[], playing: bool
   return step;
 }
 
-// Slide to scroll, tap and hold to select a sentence, tap an icon in the taskbar.
+// Slide to scroll, tap and hold to select a sentence, tap the game in the taskbar.
 const DIRECT: readonly Beat[] = [[700, -1], [380, 0], [750, 0], [650, 0], [600, 1], [150, 1], [170, 1], [1150, 1], [1100, 1], [650, 2], [200, 2], [1900, 2], [500, -1]];
 const DIRECT_MS = times(DIRECT);
 function Direct({ lang, playing, show }: SceneProps) {
@@ -42,8 +42,8 @@ function Direct({ lang, playing, show }: SceneProps) {
     <>
       <div ref={root} className="p-measure">
         <Picture h={765}>
-          <Window title={names.web} max className={step === 7 ? "d-selecting" : ""}><Handbook lang={lang} scroll={step >= 2 && step <= 11 ? 130 : 0} marked={step === 7 || step === 8 ? 1 : 0} /></Window>
-          <div className={`m-over ${opened ? "on" : ""}`}><Window title={names.term} dark max><Terminal lang={lang} stage={3} /></Window></div>
+          <Window title={names.web} max className={step === 7 ? "d-selecting" : ""}><Page lang={lang} scroll={step >= 2 && step <= 11 ? 250 : 0} marked={step === 7 || step === 8 ? 1 : 0} /></Window>
+          <div className={`m-over ${opened ? "on" : ""}`}><Window title="Veloren" dark max><Game /></Window></div>
           <Taskbar lang={lang} on={opened ? 3 : 2} />
         </Picture>
         <span className={`p-copy ${step === 8 ? "on" : ""}`} style={{ top: line.top - 66 }}>{lang === "zh" ? "复制" : "Copy"}</span>
@@ -68,7 +68,7 @@ function Pad({ lang, playing, show }: SceneProps) {
   return (
     <>
       <Picture h={505}>
-        <Window title={names.web} max><Handbook lang={lang} /></Window>
+        <Window title={names.web} max><Page lang={lang} /></Window>
         <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 9 && step <= 10 ? 3 : undefined} /></Window></div>
         <Taskbar lang={lang} on={sheet ? 4 : 2} />
         <Menu lang={lang} x={182} y={204} on={step === 10} />
@@ -119,10 +119,18 @@ export function useModes(playing: boolean) {
     const timer = window.setTimeout(() => setActive(MODES[(MODES.indexOf(active) + 1) % MODES.length]), total * pace());
     return () => clearTimeout(timer);
   }, [active, playing, picked]);
-  return { active, pick: (id: ModeId) => { setPicked(true); setActive(id); } };
+  return { active, auto: playing && !picked && !stillMotion(), length: LENGTH[active].reduce((a, b) => a + b, 0), pick: (id: ModeId) => { setPicked(true); setActive(id); } };
 }
 
-export function ModePhone({ id, lang, active, playing, show }: { id: ModeId; lang: Lang; active: boolean; playing: boolean; show: (gesture: number) => void }) {
-  const Scene = SCENE[id];
-  return <PhoneFrame className={active ? "is-on" : ""}><Scene lang={lang} playing={playing && active} show={show} /></PhoneFrame>;
+/** One phone that shows all three modes; only the chosen one is visible. */
+export function ModePhone({ lang, active, playing, show }: { lang: Lang; active: ModeId; playing: boolean; show: (gesture: number) => void }) {
+  return (
+    <PhoneFrame>
+      {MODES.map((id) => {
+        const Scene = SCENE[id];
+        return <div key={id} className={`m-scene ${id === active ? "on" : ""}`}><Scene lang={lang} playing={playing && id === active} show={id === active ? show : quiet} /></div>;
+      })}
+    </PhoneFrame>
+  );
 }
+const quiet = () => {};

@@ -8,7 +8,7 @@
 <path d="M27 180H265" stroke="#d9d5de"/>
 <text x="27" y="213" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Up to 120 Hz, 10-bit 4:4:4</text>
 <rect x="709" y="1" width="290" height="246" rx="14" fill="#fbf9fa" stroke="#d9d5de"/>
-<text x="735" y="48" font-size="20" font-weight="600" fill="#16141b" text-anchor="start">The device in your hands</text>
+<text x="735" y="48" font-size="20" font-weight="600" fill="#16141b" text-anchor="start">Your device</text>
 <path d="M735 72H973" stroke="#d9d5de"/>
 <text x="735" y="105" font-size="17" font-weight="400" fill="#5d5966" text-anchor="start">Decodes in hardware</text>
 <path d="M735 126H973" stroke="#d9d5de"/>
