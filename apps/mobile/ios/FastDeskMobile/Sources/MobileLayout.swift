@@ -145,18 +145,23 @@ struct PictureTop: Equatable {
     /// The stretch of the view that the picture covers.
     let x: CGFloat
     let width: CGFloat
+    /// What the picture leaves free below the top of the view, less than a point.
+    let gap: CGFloat
     let colors: [SIMD3<UInt8>]
 
     struct Place: Equatable {
         let x: CGFloat
         let width: CGFloat
+        let gap: CGFloat
         /// The first two points in view, in pixels of the picture.
         let pixels: CGRect
 
-        /// Nil while the picture does not reach the top of the view.
+        /// Nil while the picture does not reach the top of the view. The size of a desktop is a
+        /// multiple of 8, so the picture can miss it by a part of a point.
         init?(picture: CGRect, area: CGSize, pixels size: CGSize) {
             x = max(0, picture.minX)
             width = min(area.width, picture.maxX) - x
+            gap = max(0, picture.minY)
             guard width >= 1, picture.minY < 1, picture.maxY > 2, size.width >= 1, size.height >= 1 else { return nil }
             let across = size.width / picture.width, down = size.height / picture.height
             let left = min(size.width - 1, ((x - picture.minX) * across).rounded(.down))

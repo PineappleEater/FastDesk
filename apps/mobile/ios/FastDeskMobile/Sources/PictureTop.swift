@@ -12,12 +12,14 @@ extension PictureTop {
         // Core Image counts rows from the bottom.
         let bounds = CGRect(x: place.pixels.minX, y: CGFloat(CVPixelBufferGetHeight(picture)) - place.pixels.maxY,
                             width: place.pixels.width, height: place.pixels.height)
+        let image = CIImage(cvPixelBuffer: picture)
         return await withCheckedContinuation { done in
             queue.async {
                 var rgba = [UInt8](repeating: 0, count: w * h * 4)
-                context.render(CIImage(cvPixelBuffer: picture), toBitmap: &rgba, rowBytes: w * 4,
+                context.render(image, toBitmap: &rgba, rowBytes: w * 4,
                                bounds: bounds, format: .RGBA8, colorSpace: space)
-                done.resume(returning: PictureTop(x: place.x, width: place.width, colors: means(rgba, width: w, height: h)))
+                done.resume(returning: PictureTop(x: place.x, width: place.width, gap: place.gap,
+                                                      colors: means(rgba, width: w, height: h)))
             }
         }
     }
@@ -33,16 +35,18 @@ struct PictureTopStrip: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let top {
-                LinearGradient(colors: top.colors.map {
-                    Color(.displayP3, red: Double($0.x) / 255, green: Double($0.y) / 255, blue: Double($0.z) / 255)
+                // Every color stands in the middle of the part it came from.
+                LinearGradient(stops: top.colors.enumerated().map { index, color in
+                    Gradient.Stop(color: Color(.displayP3, red: Double(color.x) / 255, green: Double(color.y) / 255, blue: Double(color.z) / 255),
+                                  location: (Double(index) + 0.5) / Double(top.colors.count))
                 }, startPoint: .leading, endPoint: .trailing)
-                .frame(width: top.width, height: height)
+                .frame(width: top.width, height: height + top.gap)
                 .offset(x: top.x)
                 .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(height: height)
+        .frame(height: height, alignment: .top)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .task {

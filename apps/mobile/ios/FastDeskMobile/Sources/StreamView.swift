@@ -1299,12 +1299,6 @@ struct StreamView: View {
             .frame(width: 1, height: 1)
             .opacity(0.01)
 
-            if streamHasVideo, above > 0 {
-                PictureTopStrip(height: above) { await inputSession.canvas?.topEdge() }
-                    .frame(width: dock.canvas.width)
-                    .offset(x: dock.canvas.minX, y: -above)
-            }
-
             MetalVideoCanvas(
                 landscape: landscape,
                 typingWindow: typingWindow,
@@ -1330,6 +1324,12 @@ struct StreamView: View {
             )
             .allowsHitTesting(streamHasVideo && !switchingDisplay)
             .modifier(Placed(dock.canvas))
+
+            if streamHasVideo, above > 0 {
+                PictureTopStrip(height: above) { await inputSession.canvas?.topEdge() }
+                    .frame(width: dock.canvas.width)
+                    .offset(x: dock.canvas.minX, y: -above)
+            }
 
             // Lock screen button and messages
             VStack(spacing: 6) {

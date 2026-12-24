@@ -6,6 +6,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,11 +23,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** Fills the [height] pixels above the picture with the colors of its top edge. [place] tells where that edge is. */
 @Composable
@@ -45,7 +52,7 @@ internal fun PictureTopStrip(texture: TextureView?, height: Float, place: () -> 
                         val from = (at.from * COLUMNS).toInt().coerceIn(0, COLUMNS - 1)
                         val count = (at.to * COLUMNS).toInt().coerceIn(from + 1, COLUMNS) - from
                         it.getPixels(row, 0, COLUMNS, from, (at.row * ROWS).toInt().coerceIn(0, ROWS - 1), count, 1)
-                        PictureTop(at.left, at.right, PictureTop.means(row.copyOf(count)))
+                        PictureTop(at.left, at.right, at.gap, PictureTop.means(row.copyOf(count)))
                     }
                 if (next != shown) {
                     before = shown
@@ -56,15 +63,20 @@ internal fun PictureTopStrip(texture: TextureView?, height: Float, place: () -> 
             }
         }
     }
-    Spacer(Modifier.drawBehind {
+    // A gradient draws nothing but black in a place without a size.
+    Spacer(Modifier.offset { IntOffset(0, -height.roundToInt()) }.fillMaxWidth()
+        .height(with(LocalDensity.current) { height.toDp() }).drawBehind {
         val new = shown ?: before ?: return@drawBehind
         val old = before ?: new
         val part = mix.value
         val left = old.left + (new.left - old.left) * part
         val right = old.right + (new.right - old.right) * part
         drawRect(
-            Brush.horizontalGradient(new.colors.indices.map { lerp(Color(old.colors[it]), Color(new.colors[it]), part) }, left, right),
-            Offset(left, -height), Size(right - left, height),
+            // Every color stands in the middle of the part it came from.
+            Brush.horizontalGradient(*Array(new.colors.size) {
+                (it + 0.5f) / new.colors.size to lerp(Color(old.colors[it]), Color(new.colors[it]), part)
+            }, startX = left, endX = right),
+            Offset(left, 0f), Size(right - left, size.height + ceil(new.gap)),
             alpha = if (shown == null) 1f - part else if (before == null) part else 1f)
     })
 }

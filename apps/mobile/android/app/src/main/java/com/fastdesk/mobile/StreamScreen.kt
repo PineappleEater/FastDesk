@@ -1886,7 +1886,7 @@ fun StreamScreen(
             val scale = zoom * minOf(viewW / effectiveStreamW, viewH / effectiveStreamH)
             val size = Size(effectiveStreamW * scale, effectiveStreamH * scale)
             PictureTop.place(Rect(Offset(canvas.left + (viewW - size.width) / 2f + panX, canvas.top + (viewH - size.height) / 2f + panY), size),
-                canvas.left + viewW).takeIf { overview == null }
+                canvas.left + viewW, near = density.density).takeIf { overview == null }
         }
 
         AndroidView(

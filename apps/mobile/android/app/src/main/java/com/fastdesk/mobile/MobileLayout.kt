@@ -126,20 +126,22 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
 }
 
 /** The colors along the top edge of the picture, from [left] to [right] in pixels. They go on behind
- * the camera, where the picture itself must not: the desktop would lose its topmost buttons there. */
-internal data class PictureTop(val left: Float, val right: Float, val colors: List<Int>) {
+ * the camera, where the picture itself must not: the desktop would lose its topmost buttons there.
+ * [gap] is what the picture leaves free below the top of the view, less than a pixel or two. */
+internal data class PictureTop(val left: Float, val right: Float, val gap: Float, val colors: List<Int>) {
     /** The part of the picture at the top of the view, as shares of its width and height. */
-    data class Place(val left: Float, val right: Float, val from: Float, val to: Float, val row: Float)
+    data class Place(val left: Float, val right: Float, val gap: Float, val from: Float, val to: Float, val row: Float)
 
     companion object {
         const val PARTS = 16
 
-        /** Null while the picture does not reach the top of the view. [picture] lies in the view, which is [width] wide. */
-        fun place(picture: Rect, width: Float): Place? {
+        /** Null while the picture does not reach the top of the view. [picture] lies in the view, which is
+         * [width] wide. The size of a desktop is a multiple of 8, so the picture can miss the top by [near]. */
+        fun place(picture: Rect, width: Float, near: Float): Place? {
             val left = maxOf(0f, picture.left)
             val right = minOf(width, picture.right)
-            if (right - left < 1f || picture.top >= 1f || picture.bottom <= 2f) return null
-            return Place(left, right, (left - picture.left) / picture.width, (right - picture.left) / picture.width,
+            if (right - left < 1f || picture.top >= near || picture.bottom <= 2f) return null
+            return Place(left, right, maxOf(0f, picture.top), (left - picture.left) / picture.width, (right - picture.left) / picture.width,
                 maxOf(0f, -picture.top) / picture.height)
         }
 

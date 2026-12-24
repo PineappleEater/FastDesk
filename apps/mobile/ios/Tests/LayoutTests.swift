@@ -162,6 +162,8 @@ enum LayoutTests {
         // Narrower than the view: only above the picture.
         let narrow = place(100, 0, 240, 806)!
         precondition(narrow.x == 100 && narrow.width == 240 && narrow.pixels.width == 1100)
+        // A picture that is a little too short: the strip reaches down to it.
+        precondition(whole.gap == 0 && place(0, 0.5, 440, 805)!.gap == 0.5)
         // A bar above the picture stays a bar.
         precondition(place(0, 279, 440, 248) == nil && place(0, -806, 440, 806) == nil && place(440, 0, 440, 806) == nil)
 
