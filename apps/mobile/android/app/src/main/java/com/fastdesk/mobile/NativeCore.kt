@@ -167,6 +167,8 @@ object NativeCore {
     external fun touchSetScrollSpeed(handle: Long, wheelPerPixel: Float)
     external fun touchSetPointerSpeed(handle: Long, speed: Float)
     external fun touchSlidePictureJson(handle: Long, dx: Float, dy: Float): String
+    /** Moves an enlarged picture along with the mouse. Unlike fingers this may go past its border. */
+    external fun touchFollowJson(handle: Long, panX: Float, panY: Float): String
     external fun touchCoastPictureJson(handle: Long, dx: Float, dy: Float): String
     external fun shortcutEventsJson(shortcutName: String): String
 
@@ -207,12 +209,11 @@ object NativeCore {
     external fun coreWatchPointer(enabled: Boolean): Boolean
     /** Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
     external fun corePointer(): FloatArray?
-    /** The mouse of the computer: x and y as fractions of the desktop, how it is drawn (see
-     * [RemoteCursor.Drawn]), its shape, and a number that rises with every change. */
+    /** The mouse of the computer: x and y as fractions of the desktop, and a number that rises with
+     * every change. */
     external fun cursor(): DoubleArray?
-    /** Blocks until the mouse changes again, or for [patienceMs]. */
+    /** Blocks until the mouse moves again, or for [patienceMs]. */
     external fun cursorWait(seen: Long, patienceMs: Int): Long
-    external fun cursorShape(id: Long): ByteArray?
 
     // v0.3.0: Encrypted LAN mDNS discovery & Wake-on-LAN
     external fun discoverLanPeers(

@@ -67,30 +67,18 @@ compatibility stream do not get live resize commands.
 
 Opening the keyboard changes only the local crop. Keep the previous reading
 size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
-pan on dismissal. While the keyboard is open, the host reports the text caret where
-the focused app tells it (`WatchPointer`, `PointerAt`, only for hosts with
+pan on dismissal. While the keyboard is open, the host reports its pointer and, where
+the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
 `supports_pointer`). The picture follows the caret or the mouse, whichever moved last, only as far as needed to keep that point in the
 middle 60%. People can turn this off. On a pad it also follows the mouse whenever the picture is enlarged.
 Hold the tile to choose when the picture moves: always, or only when
-the mouse gets close to the edge. Always means that the mouse is as far across the view as it is across the desktop,
-so both reach the edge together. The caret and taps keep the wider room, so a line of text does not slide with
+the mouse gets close to the edge. Always means that the mouse is as far across the view as it is across the desktop.
+At the edge of the desktop the picture goes past its border and leaves an empty strip, so that the mouse stays 72 points
+away from the edge of the screen (`TypingViewport.margin`, `follow` in the phone core). Fingers only take that back: with the
+full-screen trackpad they stop at the border. The mouse itself is part of the video. Its position comes from the same reports, or from
+the motion sent when an older host has none. The caret and taps keep the wider room, so a line of text does not slide with
 every letter. It never moves under a finger that touches it. Every move that no
-finger makes glides there (`PictureGlide`): the keyboard, a zoom, a mouse that the computer moved. A new resolution or a turned screen is placed at once.
-
-## The mouse
-
-The phone draws the mouse itself (`LocalCursor`, `CursorShape`, `CursorAt`, only for hosts with
-`supports_cursor`). In the video it would arrive a round trip after the finger, while the picture that follows it
-moves at once. `cursor.rs` in the phone core decides where the mouse is, and both apps draw that position and move the picture in
-the same frame.
-
-- The phone turns the motion of a pad into places. Its own acceleration applies (`motion.rs`), not the one of Windows.
-- The computer has the last word when the finger rests, but only with a report that includes every motion sent
-  before (`CursorAt.moves`). On a slow network reports arrive seconds late.
-- When an app keeps moving the mouse itself, or hides it as games do, the computer gets plain relative motion.
-- The mouse is never drawn smaller than 24 points. A real mouse connected to the phone hides its own pointer.
-- After two fingers moved the picture away from the mouse, the next stroke starts at the near edge of the view.
-- With an older host the mouse stays in the video and the picture follows its reports.
+finger makes glides there (`PictureGlide`): the keyboard, a zoom, following. A new resolution or a turned screen is placed at once.
 
 ## Unlocking
 

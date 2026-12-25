@@ -96,7 +96,7 @@ fn intermittent_subpixel_steps_accumulate_without_cross_axis_drift() {
     let mut motion = super::PointerMotion::new(0);
     let mut distance = 0;
     for i in 1..=20 {
-        let (dx, dy) = motion.translate((0.25, 0.), i * 100, super::Reach { slow: 0.8, fast: 9. }, false, 1.);
+        let (dx, dy) = motion.translate((0.25, 0.), i * 100, 2560, false, 1.);
         distance += dx;
         assert_eq!(dy, 0);
     }
@@ -551,34 +551,6 @@ fn losing_drag_owner_releases_once_and_suppresses_the_remaining_pair() {
 }
 
 #[test]
-fn a_led_pointer_brings_its_own_acceleration() {
-    // The computer adds its acceleration to relative motion. To a place it cannot.
-    let travel = |mode, leads, speed: f32| {
-        let mut pad = TouchInputTranslator::new(mode, 440., 956., 3840, 2160);
-        pad.set_gesture_metrics(500, 10., 20., 300, 48., 3.);
-        pad.leads_pointer = leads;
-        let mut moved = 0;
-        for i in 0..40u64 {
-            let x = speed * i as f32 * 0.008;
-            let phase = if i == 0 { Began } else { Moved };
-            for event in pad.process_touches(&[contact(1, x, 900., phase)], i * 8) {
-                if let MouseMoveRel { dx, .. } = event {
-                    moved += i32::from(dx);
-                }
-            }
-        }
-        moved as f32 / (speed * 39. * 0.008)
-    };
-    for mode in [TrackpadRelative, FullTrackpad] {
-        let (slow, fast) = (travel(mode, true, 60.), travel(mode, true, 1200.));
-        assert!((0.6..=2.0).contains(&slow), "{mode:?} {slow}");
-        assert!((9.0..=16.0).contains(&fast), "{mode:?} {fast}");
-    }
-    let steady = travel(TrackpadRelative, false, 60.) / travel(TrackpadRelative, false, 1200.);
-    assert!((0.8..=1.1).contains(&steady), "{steady}");
-}
-
-#[test]
 fn a_picture_that_two_fingers_let_go_coasts_to_its_border() {
     for mode in [TrackpadRelative, FullTrackpad, DirectTouch] {
         let mut pad = TouchInputTranslator::new(mode, 400., 300., 1600, 1200);
@@ -593,4 +565,28 @@ fn a_picture_that_two_fingers_let_go_coasts_to_its_border() {
         assert_eq!(moved(pad.coast_picture(150., 0.)), None);
         assert_eq!(moved(pad.coast_picture(f32::NAN, 0.)), None);
     }
+}
+
+#[test]
+fn only_the_mouse_takes_the_picture_past_its_border() {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 400., 300., 1600, 1200);
+    // The whole desktop is in view, so there is nothing to follow.
+    pad.follow(70., 70.);
+    assert_eq!((pad.pan_x, pad.pan_y), (0., 0.));
+    pad.apply_pinch_pan(2., 500., 0.);
+    assert_eq!((pad.pan_x, pad.pan_y), (200., 0.));
+    pad.follow(272., -222.);
+    assert_eq!((pad.pan_x, pad.pan_y), (272., -222.));
+    // Fingers do not make it jump back, and take it no further.
+    pad.apply_pinch_pan(1., 30., 10.);
+    assert_eq!((pad.pan_x, pad.pan_y), (272., -212.));
+    pad.apply_pinch_pan(1., -40., -50.);
+    assert_eq!((pad.pan_x, pad.pan_y), (232., -212.));
+    pad.apply_pinch_pan(1., -100., 100.);
+    pad.apply_pinch_pan(1., 500., -500.);
+    assert_eq!((pad.pan_x, pad.pan_y), (200., -150.));
+    // The whole picture again, without a strip.
+    pad.follow(272., 0.);
+    pad.apply_pinch_pan(0.1, 0., 0.);
+    assert_eq!((pad.zoom, pad.pan_x, pad.pan_y), (1., 0., 0.));
 }

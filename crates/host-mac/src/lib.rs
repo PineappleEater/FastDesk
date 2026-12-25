@@ -1,5 +1,4 @@
-use fastdesk_core_proto::control::{CoreInputEvent, CursorPlace, HostCapabilities, StreamSpec};
-use fastdesk_core_proto::cursor::{CursorNow, CursorShape};
+use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
 use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend, PointerSpot};
 use fastdesk_core_proto::wire::{
     VideoCodec, VideoFrameMeta, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444,
@@ -140,18 +139,6 @@ extern "C" {
     fn fd_host_mac_list_displays(out_arr: *mut FdMacDisplayInfo, max_count: i32) -> i32;
     fn fd_host_mac_capture_force_idr(handle: *mut c_void);
     fn fd_host_mac_capture_set_bitrate(handle: *mut c_void, bitrate_kbps: i32);
-    fn fd_host_mac_capture_cursor_in_picture(handle: *mut c_void, enabled: bool);
-    fn fd_host_mac_cursor_shape_number() -> i32;
-    fn fd_host_mac_cursor_visible() -> bool;
-    fn fd_host_mac_cursor_shape(
-        bgra: *mut u8,
-        cap: usize,
-        w: *mut i32,
-        h: *mut i32,
-        hot_x: *mut f64,
-        hot_y: *mut f64,
-        scale: *mut f64,
-    ) -> bool;
     fn fd_host_mac_capture_stop(handle: *mut c_void);
     fn fd_host_mac_probe_hevc444() -> bool;
     fn fd_host_mac_has_screen_permission() -> bool;
@@ -609,21 +596,6 @@ struct MacCoreEncoderSession {
     cur_dims: Mutex<(u32, u32, u32)>,
     capture_audio: bool,
     input_tx: std::sync::mpsc::Sender<MacInputCmd>,
-    local_cursor: AtomicBool,
-    /// The last shape of the mouse, by the number the system gave it and the width of the display.
-    #[allow(clippy::type_complexity)]
-    cursor_shape: Mutex<(Option<(i32, u32)>, Option<Arc<CursorShape>>)>,
-}
-
-/// `across` is the width of the display in points.
-#[cfg(target_os = "macos")]
-fn current_shape(across: f64) -> Option<CursorShape> {
-    let mut bgra = vec![0u8; 512 * 512 * 4];
-    let (mut w, mut h, mut hot_x, mut hot_y, mut scale) = (0, 0, 0.0, 0.0, 1.0);
-    if !unsafe { fd_host_mac_cursor_shape(bgra.as_mut_ptr(), bgra.len(), &mut w, &mut h, &mut hot_x, &mut hot_y, &mut scale) } {
-        return None;
-    }
-    CursorShape::new(&bgra, w as usize, h as usize, (hot_x as i32, hot_y as i32), across * scale)
 }
 
 #[cfg(target_os = "macos")]
@@ -668,37 +640,6 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             at: PointerSpot::fraction((x, y), area)?,
             caret: if found > 1 { PointerSpot::fraction((cx, cy), area) } else { None },
         })
-    }
-
-    fn set_local_cursor(&self, enabled: bool) {
-        self.local_cursor.store(enabled, Ordering::Relaxed);
-        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
-        if !g.is_null() {
-            unsafe { fd_host_mac_capture_cursor_in_picture(*g, !enabled) };
-        }
-    }
-
-    fn cursor(&self) -> Option<CursorNow> {
-        let id = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-        let (mut l, mut t, mut w, mut h, mut x, mut y) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        let none = std::ptr::null_mut();
-        if unsafe { fd_host_mac_pointer(id, &mut l, &mut t, &mut w, &mut h, &mut x, &mut y, none, none) } == 0 {
-            return None;
-        }
-        let at = PointerSpot::fraction((x, y), (l, t, w, h));
-        let place = if at.is_none() {
-            CursorPlace::Elsewhere
-        } else if unsafe { fd_host_mac_cursor_visible() } {
-            CursorPlace::Shown
-        } else {
-            CursorPlace::Hidden
-        };
-        let number = unsafe { fd_host_mac_cursor_shape_number() };
-        let mut known = self.cursor_shape.lock().unwrap_or_else(|e| e.into_inner());
-        if known.0 != Some((number, w as u32)) {
-            *known = (Some((number, w as u32)), current_shape(w).map(Arc::new));
-        }
-        Some(CursorNow { place, at: at.unwrap_or((0x8000, 0x8000)), shape: known.1.clone() })
     }
 
     fn active_display_id(&self) -> String {
@@ -838,8 +779,6 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             if !rb.is_null() {
                 let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
                 *g = rb;
-                drop(g);
-                self.set_local_cursor(self.local_cursor.load(Ordering::Relaxed));
             }
             return Err("切换 macOS 显示器失败".into());
         }
@@ -848,7 +787,6 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
             *g = next;
         }
-        self.set_local_cursor(self.local_cursor.load(Ordering::Relaxed));
         if let Ok(mut cg) = self.active_cg_id.lock() {
             *cg = resolved_cg;
         }
@@ -948,7 +886,6 @@ impl CoreMediaBackend for MacCoreBackend {
             supports_input_seq: true,
             supports_clipboard: true,
             supports_pointer: true,
-            supports_cursor: true,
         }
     }
 
@@ -1094,8 +1031,6 @@ impl CoreMediaBackend for MacCoreBackend {
                     cur_dims: Mutex::new((enc_w, enc_h, enc_fps)),
                     capture_audio,
                     input_tx: self.input_tx.clone(),
-                    local_cursor: AtomicBool::new(false),
-                    cursor_shape: Mutex::default(),
                 }),
             ))
         }

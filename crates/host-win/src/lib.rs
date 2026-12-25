@@ -1,7 +1,5 @@
 #[cfg(target_os = "windows")]
-use fastdesk_core_proto::control::{CursorPlace, DesktopState};
-#[cfg(target_os = "windows")]
-use fastdesk_core_proto::cursor::{CursorNow, CursorShape};
+use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
 use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend, PointerSpot};
 use fastdesk_core_proto::wire::VideoCodec;
@@ -88,9 +86,7 @@ extern "C" {
         audio_cb: Option<extern "C" fn(*mut c_void, *const u8, usize)>,
         ctx: *mut c_void,
     ) -> *mut c_void;
-    fn fd_host_win_capture_cursor_in_picture(handle: *mut c_void, enabled: i32);
-    fn fd_host_win_capture_cursor(handle: *mut c_void, out: *mut WinCursor, bgra: *mut u8, cap: usize) -> i32;
-    fn fd_host_win_system_cursor(x: *mut i32, y: *mut i32) -> i32;
+    fn fd_host_win_capture_pointer(handle: *mut c_void, x: *mut i32, y: *mut i32, w: *mut i32, h: *mut i32) -> i32;
     fn fd_host_win_caret(x: *mut i32, y: *mut i32) -> i32;
     fn fd_host_win_capture_reconfigure_display(
         handle: *mut c_void,
@@ -930,23 +926,6 @@ fn spawn_win_input_worker() -> std::sync::mpsc::Sender<WinInputCmd> {
     tx
 }
 
-/// `FdWinCursor` in win_capture_encode.cpp.
-#[cfg(target_os = "windows")]
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct WinCursor {
-    visible: i32,
-    x: i32,
-    y: i32,
-    src_w: i32,
-    src_h: i32,
-    shape: i32,
-    w: i32,
-    h: i32,
-    hot_x: i32,
-    hot_y: i32,
-}
-
 #[cfg(target_os = "windows")]
 struct WinCoreEncoderSession {
     raw: Mutex<*mut c_void>,
@@ -957,8 +936,6 @@ struct WinCoreEncoderSession {
     active_display_id: Mutex<String>,
     input_rect: Mutex<(i32, i32, i32, i32)>,
     input_tx: std::sync::mpsc::Sender<WinInputCmd>,
-    /// The last shape of the mouse under the number that the capture gave it.
-    cursor_shape: Mutex<(i32, Option<Arc<CursorShape>>)>,
     deferred_display: Mutex<Option<(DisplayMode, u32, u32, u32, Option<u32>)>>,
     secondary_display: bool,
     /// The display is released once: a late `Drop` must not touch a newer session's display.
@@ -976,41 +953,8 @@ pub fn release_kept_display() {
 #[cfg(target_os = "windows")]
 const KEEP_DISPLAY_MS: i32 = 10_000;
 
-/// On the edge of the captured display the mouse can be a pixel outside.
-#[cfg(target_os = "windows")]
-fn captured_fraction(now: &WinCursor) -> Option<(u16, u16)> {
-    let (w, h) = (now.src_w, now.src_h);
-    let at = (now.x.clamp(0, w.max(1)), now.y.clamp(0, h.max(1)));
-    PointerSpot::fraction((at.0.into(), at.1.into()), (0.0, 0.0, w.into(), h.into()))
-}
-
 #[cfg(target_os = "windows")]
 impl WinCoreEncoderSession {
-    fn screen_fraction(&self, x: i32, y: i32) -> Option<(u16, u16)> {
-        let (l, t, w, h) = self.input_rect.lock().map(|g| *g).unwrap_or_default();
-        PointerSpot::fraction((x.into(), y.into()), (l.into(), t.into(), w.into(), h.into()))
-    }
-
-    fn captured_cursor(&self, with_shape: bool) -> Option<(WinCursor, Option<Arc<CursorShape>>)> {
-        let raw = self.raw.lock().unwrap_or_else(|e| e.into_inner());
-        if raw.is_null() {
-            return None;
-        }
-        let mut now = WinCursor::default();
-        if unsafe { fd_host_win_capture_cursor(*raw, &mut now, std::ptr::null_mut(), 0) } == 0 {
-            return None;
-        }
-        let mut known = self.cursor_shape.lock().unwrap_or_else(|e| e.into_inner());
-        if with_shape && known.0 != now.shape {
-            // Larger shapes than this are not captured.
-            let mut bgra = vec![0u8; 512 * 512 * 4];
-            unsafe { fd_host_win_capture_cursor(*raw, &mut now, bgra.as_mut_ptr(), bgra.len()) };
-            let shape = CursorShape::new(&bgra, now.w as usize, now.h as usize, (now.hot_x, now.hot_y), now.src_w.into());
-            *known = (now.shape, shape.map(Arc::new));
-        }
-        Some((now, known.1.clone()))
-    }
-
     fn stop_session(&self, keep_display_ms: i32) {
         let ptr = {
             let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
@@ -1061,38 +1005,19 @@ impl CoreEncoderSession for WinCoreEncoderSession {
     }
 
     fn pointer(&self) -> Option<PointerSpot> {
-        let (now, _) = self.captured_cursor(false)?;
-        let at = (now.visible != 0).then(|| captured_fraction(&now)).flatten()?;
-        let (mut x, mut y) = (0, 0);
+        let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
+        {
+            let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+            if g.is_null() || unsafe { fd_host_win_capture_pointer(*g, &mut x, &mut y, &mut w, &mut h) } == 0 {
+                return None;
+            }
+        }
+        let at = PointerSpot::fraction((x.into(), y.into()), (0.0, 0.0, w.into(), h.into()))?;
+        let (l, t, w, h) = self.input_rect.lock().map(|g| *g).unwrap_or_default();
         let caret = (unsafe { fd_host_win_caret(&mut x, &mut y) } != 0)
-            .then(|| self.screen_fraction(x, y))
+            .then(|| PointerSpot::fraction((x.into(), y.into()), (l.into(), t.into(), w.into(), h.into())))
             .flatten();
         Some(PointerSpot { at, caret })
-    }
-
-    fn set_local_cursor(&self, enabled: bool) {
-        let g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
-        if !g.is_null() {
-            unsafe { fd_host_win_capture_cursor_in_picture(*g, i32::from(!enabled)) };
-        }
-    }
-
-    fn cursor(&self) -> Option<CursorNow> {
-        let (now, shape) = self.captured_cursor(true)?;
-        if now.visible != 0 {
-            return Some(CursorNow { place: CursorPlace::Shown, at: captured_fraction(&now)?, shape });
-        }
-        // The capture says the same for a mouse that an app hides, that left for another display,
-        // or that a display without a hardware cursor has in its picture.
-        let (mut x, mut y) = (0, 0);
-        let (place, at) = if unsafe { fd_host_win_system_cursor(&mut x, &mut y) } == 0 {
-            (CursorPlace::Hidden, captured_fraction(&now)?)
-        } else if let Some(at) = self.screen_fraction(x, y) {
-            (CursorPlace::InPicture, at)
-        } else {
-            (CursorPlace::Elsewhere, captured_fraction(&now)?)
-        };
-        Some(CursorNow { place, at, shape })
     }
 
     fn active_display_id(&self) -> String {
@@ -1602,7 +1527,6 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_input_seq: true,
             supports_clipboard: true,
             supports_pointer: true,
-            supports_cursor: true,
         }
     }
 
@@ -1756,7 +1680,6 @@ impl CoreMediaBackend for WinCoreBackend {
                         active_display_id: Mutex::new(target_id),
                         input_rect: Mutex::new((rl, rt, rw, rh)),
                         input_tx: self.input_tx.clone(),
-                        cursor_shape: Mutex::default(),
                         deferred_display: Mutex::new(None),
                         secondary_display: true,
                         display_released: AtomicBool::new(false),
@@ -1900,7 +1823,6 @@ impl CoreMediaBackend for WinCoreBackend {
                     active_display_id: Mutex::new(resolved_active_id),
                     input_rect: Mutex::new(applied.rect),
                     input_tx: self.input_tx.clone(),
-                    cursor_shape: Mutex::default(),
                     deferred_display: Mutex::new(deferred_display),
                     secondary_display: false,
                     display_released: AtomicBool::new(false),

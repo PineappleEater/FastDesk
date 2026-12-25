@@ -278,6 +278,8 @@ size_t fastdesk_mobile_touch_slide_picture(
     FdInputEvent *out_events_ptr,
     size_t out_capacity
 );
+/* Moves an enlarged picture along with the mouse. Unlike fingers this may go past its border. */
+FdInputEvent fastdesk_mobile_touch_follow(FdTouchTranslator *ptr, float pan_x, float pan_y);
 /* Continues after two fingers let go of an enlarged picture. False when it is at its border. */
 bool fastdesk_mobile_touch_coast_picture(FdTouchTranslator *ptr, float dx, float dy, FdInputEvent *out);
 
@@ -468,20 +470,10 @@ bool fastdesk_mobile_core_watch_pointer(bool enabled);
 /* Four floats: mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
 bool fastdesk_mobile_core_pointer(float *out);
 
-typedef struct {
-    double x; /* Fractions of the desktop. */
-    double y;
-    uint32_t shape;
-    uint8_t drawn; /* 0 in the picture, 1 to be drawn here, 2 nowhere */
-} FdCursor;
-
-/* The mouse of the computer. Returns a number that rises with every change. */
-uint64_t fastdesk_mobile_cursor(FdCursor *out);
-/* Blocks until the mouse changes again, or for patience_ms. */
+/* Two numbers: the mouse of the computer as fractions of the desktop. Returns a number that rises with every change. */
+uint64_t fastdesk_mobile_cursor(double *out);
+/* Blocks until the mouse moves again, or for patience_ms. */
 uint64_t fastdesk_mobile_cursor_wait(uint64_t seen, uint32_t patience_ms);
-/* Six little-endian 16-bit numbers (width, height, hot spot, span of the desktop in 1/65535,
- * nothing), then premultiplied BGRA. Empty for an unknown shape. */
-FdByteBuffer fastdesk_mobile_cursor_shape(uint32_t id);
 
 /* End-to-end encrypted desktop unlock over QUIC Stream 0 (ControlMessage::UnlockDesktop). */
 char *fastdesk_mobile_core_unlock_desktop(const char *password);

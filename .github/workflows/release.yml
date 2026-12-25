@@ -433,7 +433,8 @@ jobs:
 
   publish-release:
     needs: [macos-dmg, windows-installer, linux-relay-server, android-apk, ios-ipa]
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    # One failed platform does not hold back the others. A cancelled run publishes nothing.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -497,6 +498,9 @@ jobs:
                   "size": size,
                   "sha256": digest,
               })
+
+          if not assets:
+              raise SystemExit("No packages were built. An empty release would become the latest one and break every download.")
 
           with open(os.path.join(root, "SHA256SUMS.txt"), "w") as f:
               f.write("\n".join(sums) + "\n")

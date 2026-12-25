@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 pub mod magnet;
 mod motion;
-use motion::{PointerMotion, Reach};
+use motion::PointerMotion;
 
 #[cfg(test)]
 mod trackpad_tests;
@@ -188,9 +188,9 @@ pub struct TouchInputTranslator {
     pub pan_x: f32,
     pub pan_y: f32,
     pub trackpad_sensitivity: f32,
-    /// This device says where the mouse goes, so the pointer acceleration of the computer has no part
-    /// in it. Otherwise that comes on top.
-    pub leads_pointer: bool,
+    /// How far the picture lies past its border because it followed the mouse there. Fingers can only
+    /// make this less.
+    beyond: (f32, f32),
     /// UIKit points or Android physical pixels per logical point.
     pub trackpad_units_per_point: f32,
     pub scroll_sensitivity: f32,
@@ -254,7 +254,7 @@ impl TouchInputTranslator {
             pan_x: 0.0,
             pan_y: 0.0,
             trackpad_sensitivity: 1.0,
-            leads_pointer: false,
+            beyond: (0.0, 0.0),
             trackpad_units_per_point: 1.0,
             scroll_sensitivity: 2.4,
             drag_lock_active: false,
@@ -413,6 +413,7 @@ impl TouchInputTranslator {
             self.zoom = 1.0;
             self.pan_x = 0.0;
             self.pan_y = 0.0;
+            self.beyond = (0.0, 0.0);
             return;
         }
         let (_, _, fit_w, fit_h) = self.fit_rect();
@@ -420,14 +421,28 @@ impl TouchInputTranslator {
         let scaled_h = fit_h * self.zoom;
         // Where fingers touch the picture, even a letterboxed edge can be brought to the
         // viewport centre. The full-screen trackpad has no need for that, so its picture
-        // stops at the border and never leaves an empty strip beside it.
+        // stops at the border. Only the mouse takes it further, see `follow`.
+        let border = (((scaled_w - self.view_w) * 0.5).max(0.0), ((scaled_h - self.view_h) * 0.5).max(0.0));
         let (max_pan_x, max_pan_y) = if self.mode == TouchMode::FullTrackpad {
-            ((scaled_w - self.view_w).max(0.0) * 0.5, (scaled_h - self.view_h).max(0.0) * 0.5)
+            (border.0 + self.beyond.0, border.1 + self.beyond.1)
         } else {
             (scaled_w * 0.5, scaled_h * 0.5)
         };
         self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
         self.pan_y = self.pan_y.clamp(-max_pan_y, max_pan_y);
+        self.beyond = ((self.pan_x.abs() - border.0).max(0.0), (self.pan_y.abs() - border.1).max(0.0));
+    }
+
+    /// Moves the picture along with the mouse. An empty strip may appear beside it: at the edge of the
+    /// desktop the mouse would otherwise end at the edge of the screen, where nobody sees it.
+    pub fn follow(&mut self, pan_x: f32, pan_y: f32) -> MoonlightInputEvent {
+        if self.zoom > 1.0 && pan_x.is_finite() && pan_y.is_finite() {
+            let (_, _, w, h) = self.fit_rect();
+            self.pan_x = pan_x.clamp(-w * self.zoom * 0.5, w * self.zoom * 0.5);
+            self.pan_y = pan_y.clamp(-h * self.zoom * 0.5, h * self.zoom * 0.5);
+            self.beyond = (self.view_w, self.view_h);
+        }
+        self.apply_pinch_pan(1.0, 0.0, 0.0)
     }
 
     pub fn view_to_stream_coords(&self, view_x: f32, view_y: f32) -> (i16, i16) {
@@ -1046,24 +1061,17 @@ impl TouchInputTranslator {
                         let finger = self.fingers.values_mut().next().unwrap();
                         let delta = (dx / units, dy / units);
                         let gain = self.trackpad_sensitivity / self.zoom;
-                        // A remote pixel per physical pixel at most, and never more than a 1:1
-                        // visible stroke.
-                        let native = self.display_scale.min(
-                            (self.stream_w as f32 / (self.view_w / units))
-                                .max(self.stream_h as f32 / (self.view_h / units)),
-                        );
-                        let below = self.mode == TouchMode::TrackpadRelative;
-                        let (ix, iy) = if below && !self.leads_pointer {
+                        let (ix, iy) = if self.mode == TouchMode::TrackpadRelative {
+                            // Fixed control/display ratio. A remote pixel per physical
+                            // pixel at most, and never more than a 1:1 visible stroke.
+                            let native = self.display_scale.min(
+                                (self.stream_w as f32 / (self.view_w / units))
+                                    .max(self.stream_h as f32 / (self.view_h / units)),
+                            );
                             finger.motion.linear(delta, gain * native)
                         } else {
-                            let long = f32::from(self.stream_w.max(self.stream_h));
-                            let reach = if self.leads_pointer {
-                                Reach { slow: if below { (0.6 * native).max(0.8) } else { 0.8 }, fast: (long / 220.0).clamp(4.0, 16.0) }
-                            } else {
-                                Reach { slow: 0.8, fast: (long / 285.0).clamp(4.0, 12.0) }
-                            };
                             finger.motion.translate(
-                                delta, now_ms, reach,
+                                delta, now_ms, self.stream_w.max(self.stream_h),
                                 self.direct_dragging || self.drag_lock_active, gain,
                             )
                         };

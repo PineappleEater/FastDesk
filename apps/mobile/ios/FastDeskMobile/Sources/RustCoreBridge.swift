@@ -759,29 +759,10 @@ enum RustCoreBridge {
     }
 
     /// The mouse of the computer, as a fraction of the desktop.
-    struct RemoteCursor: Equatable {
-        enum Drawn: UInt8 {
-            /// The computer has it in the picture. Its position arrives later than the finger moves.
-            case inPicture, here
-            /// An app hides it, or it is on another display.
-            case nowhere
-        }
-        var at = CGPoint(x: 0.5, y: 0.5)
-        var drawn = Drawn.inPicture
-        var shape: UInt32 = 0
-    }
-
-    static func remoteCursor() -> RemoteCursor {
-        var now = FdCursor()
-        _ = fastdesk_mobile_cursor(&now)
-        return RemoteCursor(at: CGPoint(x: now.x, y: now.y), drawn: .init(rawValue: now.drawn) ?? .inPicture, shape: now.shape)
-    }
-
-    static func remoteCursorShape(_ id: UInt32) -> CursorShape? {
-        let buffer = fastdesk_mobile_cursor_shape(id)
-        defer { fastdesk_mobile_free_bytes(buffer) }
-        guard let ptr = buffer.ptr, buffer.len > 12 else { return nil }
-        return CursorShape(Data(bytes: ptr, count: buffer.len))
+    static func remoteCursor() -> CGPoint {
+        var at = [0.5, 0.5]
+        _ = fastdesk_mobile_cursor(&at)
+        return CGPoint(x: at[0], y: at[1])
     }
 
     static func coreUnlockDesktop(password: String) async throws {
@@ -1161,6 +1142,12 @@ final class TouchTranslatorWrapper {
             fastdesk_mobile_touch_slide_picture(handle, Float(delta.x), Float(delta.y), outBuf.baseAddress, outBuf.count)
         }
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    /// Moves an enlarged picture along with the mouse. Unlike fingers this may go past its border.
+    func follow(to pan: CGPoint) -> DecodedInputEvent? {
+        guard let handle else { return nil }
+        return RustCoreBridge.decodeCEvent(fastdesk_mobile_touch_follow(handle, Float(pan.x), Float(pan.y)))
     }
 
     /// Continues after two fingers let go of an enlarged picture. Nil when it is at its border.

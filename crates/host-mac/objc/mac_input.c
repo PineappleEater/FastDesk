@@ -438,8 +438,7 @@ void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
 
 // Where the pointer is, and the middle of the text caret when the focused app tells.
 // Both are global points, like the rectangle of the display, which 0 means the main one.
-// Returns 0 without a pointer, 1 with it, 2 with both. Asking for the caret can take a while, so
-// without a place for it nobody asks.
+// Returns 0 without a pointer, 1 with it, 2 with both.
 int fd_host_mac_pointer(uint32_t display, double *left, double *top, double *width, double *height,
                         double *x, double *y, double *cx, double *cy) {
     const CGRect area = CGDisplayBounds(display ? display : CGMainDisplayID());
@@ -454,7 +453,6 @@ int fd_host_mac_pointer(uint32_t display, double *left, double *top, double *wid
     *x = pt.x;
     *y = pt.y;
     int found = 1;
-    if (!cx || !cy) return found;
     AXUIElementRef system = AXUIElementCreateSystemWide();
     if (!system) return found;
     AXUIElementSetMessagingTimeout(system, 0.15f);

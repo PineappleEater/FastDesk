@@ -111,15 +111,22 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
          * of the view. */
         private const val ROOM = .3f
 
+        /** How close the mouse gets to the border of the view, in dp. At the edge of the desktop an empty
+         * strip then appears beside the picture. Without it the mouse would end where nobody sees it. */
+        private const val MARGIN = 72f
+
+        fun margin(span: Float, density: Float) = minOf(MARGIN * density, span * .2f)
+
         /** Where to move the picture after the pointer or the caret moved. Null while it is well in
-         * view, so the picture rests while someone types or moves the pointer a little. */
+         * view, so the picture rests while someone types or moves the pointer a little. The mouse gets
+         * its margin with [density], the caret needs none. */
         fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
-                      panX: Float, panY: Float): Pair<Float, Float>? {
+                      panX: Float, panY: Float, density: Float = 0f): Pair<Float, Float>? {
             // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
             fun moved(point: Float, image: Float, pan: Float, span: Float): Float {
                 val at = (point - 0.5f) * image + pan
                 val near = at.coerceIn(-span * ROOM, span * ROOM)
-                val bound = ((image - span) / 2f).coerceAtLeast(0f)
+                val bound = ((image - span) / 2f + margin(span, density)).coerceAtLeast(0f)
                 return if (at == near) pan else (pan + near - at).coerceIn(-bound, bound)
             }
             val x = moved(pointX, imageW, panX, w)
@@ -128,16 +135,17 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
         }
 
         /** Where the picture belongs next when it always follows. At home the mouse is as far across
-         * the view as it is across the desktop. Then both arrive at the edge together, and the picture
-         * never has to catch up. Two fingers may have put it elsewhere. That fades as the mouse moves
+         * the view, inside its margins, as it is across the desktop. So the picture never has to catch
+         * up. Two fingers may have put it elsewhere. That fades as the mouse moves
          * on, slower than the mouse itself, which therefore never seems to turn back. */
         fun carried(oldX: Float, oldY: Float, x: Float, y: Float, w: Float, h: Float, imageW: Float, imageH: Float,
-                    panX: Float, panY: Float): Pair<Float, Float> {
+                    panX: Float, panY: Float, density: Float): Pair<Float, Float> {
             fun axis(old: Float, point: Float, image: Float, pan: Float, span: Float): Float {
-                val overflow = (image - span).coerceAtLeast(0f)
-                val home = (0.5f - point) * overflow
-                val away = pan - (0.5f - old) * overflow
-                val step = abs(point - old) * minOf(image, span) * 0.5f
+                // How far the picture moves while the mouse crosses the desktop.
+                val way = (image - span + 2 * margin(span, density)).coerceAtLeast(0f)
+                val home = (0.5f - point) * way
+                val away = pan - (0.5f - old) * way
+                val step = abs(point - old) * (image - way) * 0.5f
                 if (abs(away) <= step) return home
                 val next = home + if (away > 0) away - step else away + step
                 // It must not leave the view meanwhile.

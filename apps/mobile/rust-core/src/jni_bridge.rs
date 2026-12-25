@@ -682,7 +682,6 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchProcessJson(
     };
     let raw = get_str(&mut env, &points_json);
     let pts: Vec<TouchPoint> = serde_json::from_str(&raw).unwrap_or_default();
-    t.leads_pointer = crate::cursor::leads();
     let events = t.process_touches(&pts, now_ms.max(0) as u64);
     ret_str(
         &mut env,
@@ -771,6 +770,21 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSlidePictureJson
         &mut env,
         serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
     )
+}
+
+/// Moves an enlarged picture along with the mouse. Unlike fingers this may go past its border.
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchFollowJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    pan_x: jfloat,
+    pan_y: jfloat,
+) -> jstring {
+    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
+        return ret_str(&mut env, "{}".into());
+    };
+    ret_str(&mut env, serde_json::to_string(&t.follow(pan_x, pan_y)).unwrap_or_else(|_| "{}".into()))
 }
 
 /// Continues after two fingers let go of an enlarged picture.
@@ -1163,21 +1177,19 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_corePointer(
     out.into_raw()
 }
 
-/// The mouse of the computer: x and y as fractions of the desktop, how it is drawn (0 in the
-/// picture, 1 here, 2 nowhere), its shape, and a number that rises with every change.
+/// The mouse of the computer as fractions of the desktop, and a number that rises with every change.
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursor(
     env: JNIEnv,
     _cls: JClass,
 ) -> jni::sys::jdoubleArray {
-    let (view, count) = crate::cursor::view();
-    let Ok(out) = env.new_double_array(5) else { return std::ptr::null_mut() };
-    let now = [view.at.0, view.at.1, f64::from(view.drawn as u8), f64::from(view.shape), count as f64];
-    let _ = env.set_double_array_region(&out, 0, &now);
+    let ((x, y), count) = crate::cursor::place();
+    let Ok(out) = env.new_double_array(3) else { return std::ptr::null_mut() };
+    let _ = env.set_double_array_region(&out, 0, &[x, y, count as f64]);
     out.into_raw()
 }
 
-/// Blocks until the mouse changes again, or for `patience_ms`.
+/// Blocks until the mouse moves again, or for `patience_ms`.
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursorWait(
     _env: JNIEnv,
@@ -1186,19 +1198,6 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursorWait(
     patience_ms: jint,
 ) -> jlong {
     crate::cursor::wait(seen.max(0) as u64, std::time::Duration::from_millis(patience_ms.max(0) as u64)) as jlong
-}
-
-/// Six little-endian 16-bit numbers (width, height, hot spot, span of the desktop in 1/65535,
-/// nothing), then premultiplied BGRA.
-#[no_mangle]
-pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursorShape(
-    env: JNIEnv,
-    _cls: JClass,
-    id: jlong,
-) -> jni::sys::jbyteArray {
-    crate::cursor::shape(id as u32)
-        .and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
-        .map_or(std::ptr::null_mut(), |array| array.into_raw())
 }
 
 #[no_mangle]

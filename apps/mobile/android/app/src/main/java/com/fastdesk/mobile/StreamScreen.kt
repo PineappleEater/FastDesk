@@ -14,7 +14,6 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -353,9 +352,8 @@ fun StreamScreen(
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
     val glide = remember { PictureGlide() }
-    var cursor by remember { mutableStateOf(RemoteCursor(.5f, .5f, RemoteCursor.Drawn.IN_PICTURE, 0)) }
-    /** Brings the mouse along when two fingers moved the picture away from it. */
-    var fetchCursor by remember { mutableStateOf<((List<MoonlightInputEventDto>) -> List<MoonlightInputEventDto>)?>(null) }
+    // Where the mouse of the computer is, as a fraction of the desktop.
+    var cursor by remember { mutableStateOf(Offset(.5f, .5f)) }
     LaunchedEffect(glide) { glide.run() }
     var systemKeyboardActive by remember { mutableStateOf(false) }
     var imeWasVisibleDuringSession by remember { mutableStateOf(false) }
@@ -531,8 +529,7 @@ fun StreamScreen(
             panX = it.pan_x
             panY = it.pan_y
         }
-        val input = events.filter { it.kind != "viewport_changed" }
-        inputDispatcher.sendEvents(fetchCursor?.invoke(input) ?: input)
+        inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
         offerCopyAfter(events)
     }
 
@@ -1533,46 +1530,45 @@ fun StreamScreen(
         val scale = minOf(w / streamW, h / streamH) * zoom
         return Size(streamW * scale, streamH * scale)
     }
-    fun movePicture(x: Float, y: Float, how: () -> Unit) {
+    fun movePicture(x: Float, y: Float, quick: Boolean) {
         val next = runCatching {
-            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(),
-                NativeCore.touchApplyPinchPanJson(touchHandle, 1f, x - panX, y - panY))
+            NativeCore.json.decodeFromString(MoonlightInputEventDto.serializer(), NativeCore.touchFollowJson(touchHandle, x, y))
         }.getOrNull() ?: return
-        how()
+        glide.release(quick)
         panX = next.pan_x
         panY = next.pan_y
     }
 
-    // The finger, someone at the computer or an app moved the mouse, or it looks different.
+    // Whether the computer said where its mouse is since it was asked. Before that it is a guess.
+    val reported = remember { booleanArrayOf(false) }
+    // The finger, someone at the computer or an app moved the mouse.
     fun cursorChanged() {
         val before = cursor
-        val now = RemoteCursor.now()
+        val now = NativeCore.cursor()?.takeIf { it.size == 3 }?.let { Offset(it[0].toFloat(), it[1].toFloat()) } ?: return
+        if (now == before) return
         cursor = now
-        if (now.drawn != before.drawn) touchOverlayView?.let {
-            // A real mouse would show twice.
-            it.pointerIcon = if (now.drawn == RemoteCursor.Drawn.HERE) android.view.PointerIcon.getSystemIcon(it.context, android.view.PointerIcon.TYPE_NULL) else null
-        }
-        val mine = android.os.SystemClock.uptimeMillis() - inputDispatcher.movedAt < 300
-        // Learning where the mouse is must not move a picture that someone just placed.
-        if ((now.x == before.x && now.y == before.y) || now.drawn == RemoteCursor.Drawn.NOWHERE || !(mine || now.drawn == before.drawn)) return
         typingAnchor[0] = now.x
         typingAnchor[1] = now.y
         anchor.caret = false
+        val mine = android.os.SystemClock.uptimeMillis() - inputDispatcher.movedAt < 300
+        // Learning where the mouse is must not move a picture that someone just placed.
+        val learned = !reported[0] && !mine && !typing
+        reported[0] = true
         if (mine && inputDispatcher.movedToPlace) {
             anchor.moved = typing
             return
         }
         val style = follow
-        if (style == null || !(typing || enlargedPad) || fingersHoldPicture() || (typing && savedView == null)) return
+        if (learned || style == null || !(typing || enlargedPad) || fingersHoldPicture() || (typing && savedView == null)) return
         val (w, h) = typingArea
         val picture = pictureSize()
         val (x, y) = (if (style == FollowStyle.ALWAYS) {
-            TypingViewport.carried(before.x, before.y, now.x, now.y, w, h, picture.width, picture.height, panX, panY)
+            TypingViewport.carried(before.x, before.y, now.x, now.y, w, h, picture.width, picture.height, panX, panY, density.density)
         } else {
-            TypingViewport.following(now.x, now.y, w, h, picture.width, picture.height, panX, panY)
+            TypingViewport.following(now.x, now.y, w, h, picture.width, picture.height, panX, panY, density.density)
         }) ?: return
-        // Under the finger both move as one. What comes from the computer arrives in leaps.
-        movePicture(x, y) { if (mine && now.drawn == RemoteCursor.Drawn.HERE) glide.hold() else glide.release(quick = true) }
+        // The mouse arrives in leaps with the picture, a round trip after the finger.
+        movePicture(x, y, quick = true)
     }
     // Not `::cursorChanged`: two references to a local function are equal, so the first one, with the
     // zoom of its time, would stay.
@@ -1586,34 +1582,11 @@ fun StreamScreen(
         }
     }
 
-    // Two fingers moved the picture away from the mouse. The next stroke starts where the eye is.
-    SideEffect {
-        fetchCursor = fetch@{ events ->
-            val picture = pictureSize()
-            val (w, h) = typingArea
-            val left = (w - picture.width) / 2f + panX
-            val top = (h - picture.height) / 2f + panY
-            val atX = left + cursor.x * picture.width
-            val atY = top + cursor.y * picture.height
-            if (cursor.drawn != RemoteCursor.Drawn.HERE || !enlargedPad || inputDispatcher.leftHeld || keysDown.isNotEmpty()
-                || android.os.SystemClock.uptimeMillis() - inputDispatcher.movedAt < 300
-                || events.none { it.kind == "mouse_move_rel" } || (atX in 0f..w && atY in 0f..h)) return@fetch events
-            val (streamW, streamH) = latestStreamSize
-            val x = ((atX.coerceIn(w * .1f, w * .9f) - left) / picture.width * streamW).toInt().coerceIn(0, streamW)
-            val y = ((atY.coerceIn(h * .1f, h * .9f) - top) / picture.height * streamH).toInt().coerceIn(0, streamH)
-            // The picture stays: only the mouse moves here.
-            cursor = cursor.copy(x = x.toFloat() / streamW, y = y.toFloat() / streamH)
-            listOf(MoonlightInputEventDto(kind = "mouse_move_abs", x = x.toShort(), y = y.toShort(),
-                ref_w = streamW.toShort(), ref_h = streamH.toShort())) + events
-        }
-    }
-
-    // The computer reports the text caret while someone types. One with an older version, or with the
-    // mouse in its picture, also reports the mouse that way.
-    val inPicture by remember { derivedStateOf { cursor.drawn == RemoteCursor.Drawn.IN_PICTURE } }
-    val watching = typing || (enlargedPad && follow != null && inPicture)
+    // The computer reports the mouse, and the text caret while someone types.
+    val watching = typing || (enlargedPad && follow != null)
     LaunchedEffect(watching, typing, streamGeneration) {
         if (!watching) return@LaunchedEffect
+        reported[0] = false
         NativeCore.coreWatchPointer(true)
         try {
             var caret: Pair<Float, Float>? = null
@@ -1637,7 +1610,7 @@ fun StreamScreen(
                 val picture = pictureSize()
                 // Only at the edge: a line of text would slide with every letter.
                 val (x, y) = TypingViewport.following(typingAnchor[0], typingAnchor[1], w, h, picture.width, picture.height, panX, panY) ?: continue
-                movePicture(x, y) { glide.release(quick = !anchor.caret) }
+                movePicture(x, y, quick = !anchor.caret)
             }
         } finally {
             NativeCore.coreWatchPointer(false)
@@ -2027,11 +2000,6 @@ fun StreamScreen(
                     translationY = at.center.y - size.height / 2f
                 }
         )
-        if (pictureReady && overview == null) {
-            Canvas(placed(canvas).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()) {
-                drawCursor(cursor, shownPicture(size))
-            }
-        }
 
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
         AndroidView(
