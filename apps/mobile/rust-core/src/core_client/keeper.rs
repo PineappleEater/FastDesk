@@ -46,6 +46,8 @@ struct Keeper {
     place: String,
     since: Instant,
     search: Option<Search>,
+    /// Beside a search, which can take ten seconds. A session that gets nothing any more does not last that long.
+    rescue: Option<Search>,
 }
 
 /// `line` is the one the session runs on, `wanted` the one it should run on.
@@ -56,7 +58,7 @@ pub(super) fn start(req: CoreStreamStartRequest, keys: WorkspaceKeys, target: Ta
     }
     *manager().lines.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, ask));
     let place = format!("{} {}", target.id, req.network.as_deref().unwrap_or_default());
-    let mut keeper = Keeper { req, keys, target, previous: line.clone(), line, gen, place, since: Instant::now(), search: None };
+    let mut keeper = Keeper { req, keys, target, previous: line.clone(), line, gen, place, since: Instant::now(), search: None, rescue: None };
     if let Line::Relay(Some(url)) = &keeper.line {
         keeper.target.relay = parse_relay_url(url).ok().flatten();
     }
@@ -110,6 +112,7 @@ impl Keeper {
                     None => return,
                 },
                 (why, found) = finished(&mut self.search) => self.arrive(why, found).await,
+                (why, found) = finished(&mut self.rescue) => self.arrive(why, found).await,
                 _ = look.tick() => if !self.look() { return },
             }
         }
@@ -121,7 +124,12 @@ impl Keeper {
     }
 
     fn search(&mut self, why: Why, task: impl std::future::Future<Output = Result<Route, String>> + Send + 'static) {
-        self.search = Some(Search { why, task: shared_runtime().spawn(task) });
+        let search = Some(Search { why, task: shared_runtime().spawn(task) });
+        if why == Why::Silent {
+            self.rescue = search;
+        } else {
+            self.search = search;
+        }
     }
 
     fn ask(&mut self, line: Line) {
@@ -177,6 +185,9 @@ impl Keeper {
             Why::Asked => {
                 let wanted = self.line.name();
                 if !moved {
+                    if self.line == Line::Direct {
+                        self.rest();
+                    }
                     self.line = self.previous.clone();
                 }
                 lines::update_status(|s| {
@@ -202,11 +213,14 @@ impl Keeper {
         if !h.road.direct && health.rtt_ms > 0 {
             lines::update_status(|s| s.relay_ms = Some(health.rtt_ms));
         }
-        if self.search.is_some() {
+        if self.rescue.is_some() {
             return true;
         }
         if health.silent {
+            // Only the user's own wish goes on. A better path can wait.
+            self.search.take_if(|search| search.why != Why::Asked);
             self.search(Why::Silent, detour(Arc::clone(&h.road), self.target.clone(), auto));
+        } else if self.search.is_some() {
         } else if auto && h.road.direct && health.bad >= PATIENCE && self.target.relay.is_some() {
             self.rest();
             lines::update_status(|s| s.direct = "poor".into());
