@@ -2,8 +2,9 @@
 //! a whole round trip, while the enlarged picture that follows it would move at once. Here both use
 //! the same position: this device decides where the mouse goes and tells the computer.
 //!
-//! The computer still has the last word. When the finger rests, its report counts. When it moves the
-//! mouse itself meanwhile, or hides it as games do, it gets plain relative motion again.
+//! The computer still has the last word. When the finger rests, its report counts, as soon as it
+//! includes everything sent before: a slow network can deliver one seconds late. When the computer
+//! moves the mouse itself meanwhile, or hides it as games do, it gets plain relative motion again.
 
 use crate::touch::MoonlightInputEvent;
 use serde::{Deserialize, Serialize};
@@ -20,8 +21,10 @@ pub enum CursorPlace {
     InPicture,
 }
 
-/// How long the computer may still report what it did before the last motion, plus one round trip.
-const SETTLE: Duration = Duration::from_millis(250);
+/// The finger rests.
+const SETTLE: Duration = Duration::from_millis(150);
+/// A motion that got lost on the way would never be reported.
+const GIVE_UP: Duration = Duration::from_secs(8);
 /// How far from the way of the finger a report may be, as a part of the desktop.
 const STRAY: f64 = 0.03;
 const STRAYS: u8 = 4;
@@ -42,6 +45,8 @@ pub struct CursorShape {
 struct Report {
     place: CursorPlace,
     at: (f64, f64),
+    /// How many motions from here it includes.
+    moves: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +79,11 @@ pub struct Cursor {
     /// Where this device put the mouse lately.
     trail: VecDeque<(Instant, (f64, f64))>,
     moved: Option<Instant>,
-    /// When this device began to lead the mouse, or the finger began to move it.
-    since: Option<Instant>,
+    /// Motions sent on this connection, and before this stroke.
+    sent: u32,
+    sent_before: u32,
     strays: u8,
     yielded: bool,
-    round_trip: Duration,
 }
 
 impl Default for Cursor {
@@ -92,21 +97,24 @@ impl Default for Cursor {
             report: None,
             trail: VecDeque::new(),
             moved: None,
-            since: None,
+            sent: 0,
+            sent_before: 0,
             strays: 0,
             yielded: false,
-            round_trip: Duration::from_millis(100),
         }
     }
 }
 
 impl Cursor {
-    fn settle(&self) -> Duration {
-        SETTLE + self.round_trip
+    fn moving(&self, now: Instant) -> bool {
+        self.moved.is_some_and(|at| now.saturating_duration_since(at) < SETTLE)
     }
 
-    fn moving(&self, now: Instant) -> bool {
-        self.moved.is_some_and(|at| now.saturating_duration_since(at) < self.settle())
+    /// When the report that waits counts. None while the computer still has motions to catch up with
+    /// and may yet do so.
+    fn due(&self) -> Option<Instant> {
+        let (report, moved) = (self.report.as_ref()?, self.moved?);
+        Some(moved + if after(report.moves, self.sent) { SETTLE } else { GIVE_UP })
     }
 
     /// This device says where the mouse goes, instead of by how much.
@@ -124,11 +132,13 @@ impl Cursor {
             .map(|event| match *event {
                 MoonlightInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
                     self.begin_stroke(now);
+                    self.sent = self.sent.wrapping_add(1);
                     self.go((f64::from(x) / f64::from(ref_w.max(1)), f64::from(y) / f64::from(ref_h.max(1))), now);
                     *event
                 }
                 MoonlightInputEvent::MouseMoveRel { dx, dy } => {
                     self.begin_stroke(now);
+                    self.sent = self.sent.wrapping_add(1);
                     let to = (self.at.0 + f64::from(dx) / w, self.at.1 + f64::from(dy) / h);
                     if !self.leads() {
                         self.moved = Some(now);
@@ -160,7 +170,7 @@ impl Cursor {
         if self.moved.is_none_or(|at| now.saturating_duration_since(at) > YIELD) {
             self.yielded = false;
         }
-        self.since = Some(now);
+        self.sent_before = self.sent;
         self.strays = 0;
         self.trail.clear();
         self.trail.push_back((now, self.at));
@@ -182,13 +192,13 @@ impl Cursor {
         }
     }
 
-    pub fn report(&mut self, place: CursorPlace, at: (f64, f64), shape: u32, now: Instant) {
+    pub fn report(&mut self, place: CursorPlace, at: (f64, f64), shape: u32, moves: u32, now: Instant) {
         self.shape = shape;
-        self.report = Some(Report { place, at });
-        let led = self.leads() && self.moving(now);
+        self.report = Some(Report { place, at, moves });
+        let led = self.leads() && self.due().is_some_and(|due| now < due);
         match place {
             CursorPlace::Shown if led => {
-                let started = self.since.is_some_and(|at| now.saturating_duration_since(at) > self.settle());
+                let started = after(moves, self.sent_before.wrapping_add(1));
                 self.strays = if started && self.strayed(at) { self.strays + 1 } else { 0 };
                 if self.strays >= STRAYS {
                     self.yielded = true;
@@ -205,7 +215,7 @@ impl Cursor {
                     self.at = at;
                 }
                 self.place = Some(place);
-                self.since = Some(now);
+                self.sent_before = self.sent;
                 self.trail.clear();
                 self.trail.push_back((now, self.at));
             }
@@ -222,9 +232,8 @@ impl Cursor {
         self.place = Some(report.place);
     }
 
-    /// The finger rests and the computer had time to answer.
     fn settle_down(&mut self, now: Instant) {
-        if self.report.is_some() && !self.moving(now) {
+        if self.due().is_some_and(|due| now >= due) {
             self.adopt();
         }
     }
@@ -252,6 +261,11 @@ impl Cursor {
     }
 }
 
+/// Whether the count `a` has reached `b`. Both start again at 0 after a very long session.
+fn after(a: u32, b: u32) -> bool {
+    a.wrapping_sub(b) < u32::MAX / 2
+}
+
 fn away(a: (f64, f64), b: (f64, f64)) -> f64 {
     (a.0 - b.0).abs().max((a.1 - b.1).abs())
 }
@@ -274,15 +288,11 @@ fn change<T>(action: impl FnOnce(&mut Cursor) -> T) -> T {
 
 /// A new connection. The place stays for a computer that cannot report it.
 pub fn begin() {
-    change(|cursor| *cursor = Cursor { at: cursor.at, round_trip: cursor.round_trip, ..Default::default() });
+    change(|cursor| *cursor = Cursor { at: cursor.at, ..Default::default() });
 }
 
 pub fn watch(enabled: bool) {
     change(|cursor| cursor.watched = enabled);
-}
-
-pub fn set_round_trip(ms: u32) {
-    change(|cursor| cursor.round_trip = Duration::from_millis(ms.min(1500).into()));
 }
 
 pub fn add_shape(id: u32, shape: CursorShape) {
@@ -295,8 +305,8 @@ pub fn add_shape(id: u32, shape: CursorShape) {
     });
 }
 
-pub fn report(place: CursorPlace, at: (f64, f64), shape: u32) {
-    change(|cursor| cursor.report(place, at, shape, Instant::now()));
+pub fn report(place: CursorPlace, at: (f64, f64), shape: u32, moves: u32) {
+    change(|cursor| cursor.report(place, at, shape, moves, Instant::now()));
 }
 
 pub fn watched_at(at: (f64, f64)) {
@@ -305,6 +315,12 @@ pub fn watched_at(at: (f64, f64)) {
 
 pub fn steer(events: &[MoonlightInputEvent], desktop: (u32, u32)) -> Vec<MoonlightInputEvent> {
     change(|cursor| cursor.steer(events, desktop, Instant::now()))
+}
+
+/// These events from `steer` did not leave.
+pub fn unsent(events: &[MoonlightInputEvent]) {
+    let moves = events.iter().filter(|e| matches!(e, MoonlightInputEvent::MouseMoveAbs { .. } | MoonlightInputEvent::MouseMoveRel { .. })).count();
+    change(|cursor| cursor.sent = cursor.sent.wrapping_sub(moves as u32));
 }
 
 pub fn leads() -> bool {
@@ -334,10 +350,7 @@ pub fn wait(seen: u64, patience: Duration) -> u64 {
         if *count != seen || now >= end {
             return *count;
         }
-        let rest = match cursor.moved.filter(|_| cursor.report.is_some()) {
-            Some(at) => (at + cursor.settle()).saturating_duration_since(now),
-            None => patience,
-        };
+        let rest = cursor.due().map_or(patience, |due| due.saturating_duration_since(now));
         let nap = rest.min(end - now).max(Duration::from_millis(1));
         guard = CHANGED.wait_timeout(guard, nap).unwrap_or_else(|e| e.into_inner()).0;
     }
@@ -377,8 +390,12 @@ mod tests {
         fn now(&self) -> Instant {
             self.start + Duration::from_millis(self.ms)
         }
+        /// From a computer that is up to date.
         fn report(&mut self, place: CursorPlace, at: (f64, f64)) {
-            self.cursor.report(place, at, 7, self.now());
+            self.report_after(place, at, self.cursor.sent);
+        }
+        fn report_after(&mut self, place: CursorPlace, at: (f64, f64), moves: u32) {
+            self.cursor.report(place, at, 7, moves, self.now());
         }
         /// One motion event per 10 ms.
         fn stroke(&mut self, steps: usize, dx: i16) -> Vec<MoonlightInputEvent> {
@@ -403,15 +420,45 @@ mod tests {
         let sent = stage.stroke(20, 10);
         assert!(matches!(sent[0], MouseMoveAbs { ref_w: 32000, ref_h: 16000, x: 16160, y: 8000 }), "{:?}", sent[0]);
         // What the computer saw 120 ms ago.
-        for at in [0.5, 0.505, 0.54] {
-            stage.report(Shown, (at, 0.5));
+        for (at, moves) in [(0.5, 0), (0.505, 1), (0.54, 8)] {
+            stage.report_after(Shown, (at, 0.5), moves);
             assert!(away(stage.rest(0).at, (0.6, 0.5)) < 1e-9);
         }
         assert_eq!(stage.rest(0).drawn, Drawn::Here);
         // After a rest the computer is right, even by a pixel.
         stage.report(Shown, (0.5995, 0.5));
-        assert!(away(stage.rest(200).at, (0.6, 0.5)) < 1e-9);
-        assert_eq!(stage.rest(200).at, (0.5995, 0.5));
+        assert!(away(stage.rest(100).at, (0.6, 0.5)) < 1e-9);
+        assert_eq!(stage.rest(100).at, (0.5995, 0.5));
+    }
+
+    #[test]
+    fn a_report_that_comes_seconds_late_waits_for_the_rest() {
+        let mut stage = Stage::new(Some(Shown));
+        stage.stroke(20, 10);
+        for (ms, moves) in [(400, 3), (900, 9), (900, 19)] {
+            stage.ms += ms;
+            stage.report_after(Shown, (0.5 + 0.005 * f64::from(moves), 0.5), moves);
+            assert!(away(stage.rest(0).at, (0.6, 0.5)) < 1e-9);
+        }
+        // The next stroke starts there too, and the old way is no sign of someone else at the mouse.
+        stage.stroke(20, -10);
+        for moves in 16..=20 {
+            stage.report_after(Shown, (0.7, 0.9), moves);
+        }
+        assert!(stage.cursor.leads() && away(stage.rest(0).at, (0.5, 0.5)) < 1e-9);
+        stage.report(Shown, (0.501, 0.5));
+        assert_eq!(stage.rest(200).at, (0.501, 0.5));
+        // One motion never arrived.
+        stage.stroke(2, 10);
+        stage.report_after(Shown, (0.4, 0.4), stage.cursor.sent - 1);
+        assert!(away(stage.rest(5000).at, (0.511, 0.5)) < 1e-9);
+        assert_eq!(stage.rest(5000).at, (0.4, 0.4));
+    }
+
+    #[test]
+    fn the_count_goes_on_past_its_end() {
+        assert!(after(3, 3) && after(4, 3) && !after(3, 4));
+        assert!(after(1, u32::MAX) && !after(u32::MAX, 1));
     }
 
     #[test]
@@ -423,7 +470,7 @@ mod tests {
         let mut stage = Stage::new(Some(Elsewhere));
         assert_eq!(stage.rest(0).drawn, Drawn::Nowhere);
         assert!(matches!(stage.stroke(1, 10)[0], MouseMoveAbs { .. }));
-        stage.report(Elsewhere, (0.5, 0.5));
+        stage.report_after(Elsewhere, (0.5, 0.5), 0);
         assert_eq!(stage.rest(10).drawn, Drawn::Here);
     }
 
@@ -449,7 +496,7 @@ mod tests {
         // Reports from before this device took over again are no reason to give up.
         for at in [0.62, 0.63, 0.64, 0.65, 0.66] {
             stage.stroke(1, 1);
-            stage.report(Shown, (at, 0.7));
+            stage.report_after(Shown, (at, 0.7), 5);
         }
         assert!(stage.cursor.leads());
     }

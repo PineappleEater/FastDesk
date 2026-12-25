@@ -1574,7 +1574,9 @@ fun StreamScreen(
         // Under the finger both move as one. What comes from the computer arrives in leaps.
         movePicture(x, y) { if (mine && now.drawn == RemoteCursor.Drawn.HERE) glide.hold() else glide.release(quick = true) }
     }
-    val latestCursorChanged by rememberUpdatedState(::cursorChanged)
+    // Not `::cursorChanged`: two references to a local function are equal, so the first one, with the
+    // zoom of its time, would stay.
+    val latestCursorChanged by rememberUpdatedState { cursorChanged() }
     LaunchedEffect(Unit) {
         var seen = 0L
         while (isActive) {

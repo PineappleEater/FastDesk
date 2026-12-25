@@ -452,6 +452,9 @@ pub enum ControlMessage {
         place: CursorPlace,
         /// 0 while no shape is known.
         shape: u32,
+        /// How many of the viewer's mouse motions on this connection it already includes.
+        #[serde(default)]
+        moves: u32,
     },
     DisplayList {
         #[serde(default)]

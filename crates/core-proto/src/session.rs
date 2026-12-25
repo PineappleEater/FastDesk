@@ -4,6 +4,7 @@ use crate::control::{
     read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
     HostCapabilities, ServerHello, StreamSpec,
 };
+use crate::control::CursorPlace;
 use crate::cursor::CursorNow;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
@@ -1491,6 +1492,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 }
             }
         });
+        let moves = Arc::new(AtomicU32::new(0));
+        let moves_in = Arc::clone(&moves);
         let input_task = tokio::spawn(async move {
             while let Ok(mut recv_uni) = conn_in.accept_uni().await {
                 let backend_c = Arc::clone(&backend_in);
@@ -1501,6 +1504,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 let ctrl_clip_c = Arc::clone(&ctrl_ack_base);
                 let latest_seq_c = Arc::clone(&latest_seq_in);
                 let ack_notify_c = Arc::clone(&ack_notify);
+                let moves_c = Arc::clone(&moves_in);
                 tokio::spawn(async move {
                     let mut magic = [0u8; 1];
                     if recv_uni.read_exact(&mut magic).await.is_err() {
@@ -1572,6 +1576,9 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             if !enc_c.handle_input(ev) {
                                 backend_c.handle_input(ev);
                             }
+                            if matches!(ev, CoreInputEvent::MouseMoveAbs { .. } | CoreInputEvent::MouseMoveRel { .. }) {
+                                moves_c.fetch_add(1, Ordering::Release);
+                            }
                             if let Some(seq) = seq_opt {
                                 latest_seq_c.store(seq, Ordering::Release);
                                 ack_notify_c.notify_one();
@@ -1623,6 +1630,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             tokio::spawn(async move {
                 let mut known = HashSet::new();
                 let mut last = None;
+                // The capture sees a motion up to a few frames after it was handed to the system.
+                let mut lately = [0u32; 4];
                 loop {
                     // Whoever asks again wants to hear it again.
                     match draws_cursor.has_changed() {
@@ -1634,17 +1643,21 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         if draws_cursor.changed().await.is_err() { break; }
                         continue;
                     }
+                    lately.rotate_left(1);
+                    lately[3] = moves.load(Ordering::Acquire);
                     let source = Arc::clone(&encoder);
                     let Ok(now) = tokio::task::spawn_blocking(move || source.cursor()).await else { break };
                     if let Some(CursorNow { place, at, shape }) = now {
                         let id = shape.as_ref().map_or(0, |s| s.id);
-                        if last != Some((place, at, id)) {
-                            last = Some((place, at, id));
+                        // A game that hides the mouse is not interested in where it would be.
+                        let moves = if place == CursorPlace::Hidden { 0 } else { lately[0] };
+                        if last != Some((place, at, id, moves)) {
+                            last = Some((place, at, id, moves));
                             let mut w = ctrl.lock().await;
                             if let Some(shape) = shape.filter(|_| known.insert(id)) {
                                 if write_json_frame(&mut *w, &shape.message()).await.is_err() { break; }
                             }
-                            let now = ControlMessage::CursorAt { x: at.0, y: at.1, place, shape: id };
+                            let now = ControlMessage::CursorAt { x: at.0, y: at.1, place, shape: id, moves: lately[0] };
                             if write_json_frame(&mut *w, &now).await.is_err() { break; }
                         }
                     }
@@ -3023,7 +3036,6 @@ impl CoreClientSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::CursorPlace;
     use crate::wire::{
         VideoCodec, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444, VIDEO_FLAG_FULL_RANGE,
         VIDEO_FLAG_KEYFRAME,
@@ -3591,7 +3603,7 @@ mod tests {
             while let Ok(Some(msg)) = tokio::time::timeout_at(until.into(), streams.control_rx.recv()).await {
                 match msg {
                     ControlMessage::CursorShape { id, .. } => shapes.push(id),
-                    ControlMessage::CursorAt { x: 5, y: 6, place: CursorPlace::Shown, shape } => places.push(shape),
+                    ControlMessage::CursorAt { x: 5, y: 6, place: CursorPlace::Shown, shape, .. } => places.push(shape),
                     _ => {}
                 }
             }

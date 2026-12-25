@@ -503,6 +503,8 @@ pub enum ControlMessage {
         y: u16,
         place: CursorPlace,
         shape: u32,
+        #[serde(default)]
+        moves: u32,
     },
     DisplayList {
         #[serde(default)]
@@ -2124,9 +2126,9 @@ async fn establish_core_session(
                         cursor::add_shape(id, CursorShape { width, height, hot, span, pixels });
                     }
                 }
-                ControlMessage::CursorAt { x, y, place, shape } => {
+                ControlMessage::CursorAt { x, y, place, shape, moves } => {
                     let part = |v: u16| f64::from(v) / 65535.0;
-                    cursor::report(place, (part(x), part(y)), shape);
+                    cursor::report(place, (part(x), part(y)), shape, moves);
                 }
                 ControlMessage::PointerAt { x, y, caret } => {
                     let part = |v: u16| f32::from(v) / 65535.0;
@@ -2255,7 +2257,6 @@ async fn establish_core_session(
             let window = sampled.elapsed().as_millis().max(1) as u64;
             sampled = Instant::now();
             if let Some(rtt_ms) = stream_engine::core_rtt(my_gen, ms) {
-                cursor::set_round_trip(rtt_ms);
                 let (loss_ppm, nacked) = {
                     let mut g = sess_ping.reassembler.lock().unwrap_or_else(|e| e.into_inner());
                     (g.take_loss_ppm(), g.smoothness_stats().0)

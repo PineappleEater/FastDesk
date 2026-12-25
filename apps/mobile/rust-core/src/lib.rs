@@ -1740,7 +1740,7 @@ mod tests {
                                     id: 9, width: 1, height: 2, hot: (-1, 1), span: 655, pixels: "AQID/wQFBv8=".into(),
                                 };
                                 let place = ControlMessage::CursorAt {
-                                    x: 32768, y: 16384, place: cursor::CursorPlace::Shown, shape: 9,
+                                    x: 32768, y: 16384, place: cursor::CursorPlace::Shown, shape: 9, moves: 0,
                                 };
                                 for msg in [shape, place] {
                                     write_json_frame(&mut *ctrl_send.lock().await, &msg).await.unwrap();
