@@ -90,6 +90,9 @@ fn now_unix_us() -> u64 {
 const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
 const MAX_SEND_DELAY: Duration = Duration::from_millis(120);
 const MIN_KBPS: u32 = 400;
+const BBR_PAUSE: Duration = Duration::from_millis(150);
+/// One parity shard for so many where each leg of the way repairs its own losses.
+const FEC_GROUP_OVER_UDP_RELAY: u8 = 10;
 const RATE_WINDOW: Duration = Duration::from_millis(400);
 
 fn selected_rtt(conn: &Connection) -> Option<Duration> {
@@ -143,6 +146,9 @@ struct RateLimit {
     wanted: u32,
     limit: Option<u32>,
     changed: Option<Instant>,
+    slow_since: Option<Instant>,
+    /// How often the queue was full. The first time only says how fast a new connection was so far.
+    cuts: u32,
 }
 
 impl RateLimit {
@@ -154,7 +160,16 @@ impl RateLimit {
     fn observe(&mut self, waiting: Duration, carried_kbps: Option<u32>, now: Instant) -> Option<u32> {
         let before = self.target();
         let since = self.changed.map(|at| now.saturating_duration_since(at));
+        if waiting <= MAX_SEND_DELAY {
+            self.slow_since = None;
+        }
+        let (step, pause) = if self.cuts > 1 { (5, Duration::from_secs(1)) } else { (6, Duration::from_millis(400)) };
         if waiting > MAX_SEND_DELAY {
+            let slow_since = *self.slow_since.get_or_insert(now);
+            // BBR holds back for a moment every five seconds to measure the round trip.
+            if waiting < MAX_SEND_DELAY * 3 / 2 && now.saturating_duration_since(slow_since) < BBR_PAUSE {
+                return None;
+            }
             let carried = carried_kbps?;
             if since.is_some_and(|t| t < RATE_WINDOW) {
                 return None;
@@ -162,8 +177,9 @@ impl RateLimit {
             // Leave room for parity shards, headers and the backlog itself.
             self.limit = Some((carried * 6 / 10).clamp(MIN_KBPS, before.max(MIN_KBPS)));
             self.changed = Some(now);
-        } else if waiting < MAX_SEND_DELAY / 3 && since.is_some_and(|t| t >= Duration::from_secs(1)) {
-            self.limit = self.limit.map(|limit| limit * 5 / 4).filter(|limit| *limit < self.wanted);
+            self.cuts += 1;
+        } else if waiting < MAX_SEND_DELAY / 3 && since.is_some_and(|t| t >= pause) {
+            self.limit = self.limit.map(|limit| limit * step / 4).filter(|limit| *limit < self.wanted);
             self.changed = self.limit.map(|_| now);
         }
         Some(self.target()).filter(|next| *next != before)
@@ -445,12 +461,12 @@ impl CoreFrameSink {
         let weak = Arc::downgrade(&inner);
         rt.spawn(async move {
             // Hybrid Adaptive Video Transport (best of both worlds!):
-            // 1. DIRECT LAN / Wi-Fi (`!is_relay`): Paced QUIC Datagrams + 25% Stride-Interleaved XOR-FEC
+            // 1. DIRECT LAN / Wi-Fi, and a relay over UDP: Paced QUIC Datagrams + 25% Stride-Interleaved XOR-FEC
             //    -> survives up to 15-30 consecutive dropped Wi-Fi packets in 0.0ms with ZERO 72ms QUIC PTO HoL stall!
-            // 2. RELAY (`is_relay`): Persistent GOP-Framed QUIC Uni-Stream (`MAGIC_GOP_VIDEO_STREAM`)
+            // 2. RELAY over TCP (`over_tcp`): Persistent GOP-Framed QUIC Uni-Stream (`MAGIC_GOP_VIDEO_STREAM`)
             //    -> ZERO datagram burst loss over TCP-backed Relay, ZERO 25% FEC bandwidth tax, 100+ FPS!
             let mut active_stream: Option<(u32, SendStream)> = None;
-            let mut cached_is_relay = true;
+            let (mut over_tcp, mut relayed) = (true, true);
             let mut last_path_check_gen = 0u32;
             let mut frames_since_path_check = 0u32;
             let mut keyframe_leaving = false;
@@ -480,7 +496,8 @@ impl CoreFrameSink {
 
                 // Refresh live Direct vs Relay classification on connection swap or every 24 frames (~200ms)
                 if cur_gen != last_path_check_gen || frames_since_path_check >= 24 {
-                    cached_is_relay = fastdesk_p2p::tunnel::inspect_connection_path(&conn).is_relay;
+                    let path = fastdesk_p2p::tunnel::inspect_connection_path(&conn);
+                    (over_tcp, relayed) = (path.over_tcp, path.is_relay);
                     last_path_check_gen = cur_gen;
                     frames_since_path_check = 0;
                 } else {
@@ -489,9 +506,12 @@ impl CoreFrameSink {
 
                 // Path A: Direct UDP -> Paced Stride-Interleaved XOR-FEC Datagrams (0ms HoL loss recovery!)
                 let max_dgram = conn.max_datagram_size().unwrap_or(0);
-                let fec_g = st.fec_group_size.load(Ordering::Relaxed);
+                let fec_g = match st.fec_group_size.load(Ordering::Relaxed) {
+                    group if relayed && !over_tcp && group > 0 => group.max(FEC_GROUP_OVER_UDP_RELAY),
+                    group => group,
+                };
                 let direct_cap = video_shard_capacity(max_dgram, fec_g)
-                    .filter(|_| !cached_is_relay && payload.len() <= 180_000);
+                    .filter(|_| !over_tcp && payload.len() <= 180_000);
 
                 if let Some(shard_cap) = direct_cap {
                     if let Some((_, mut old)) = active_stream.take() {
@@ -550,7 +570,7 @@ impl CoreFrameSink {
                         continue;
                     }
                     // Transient PMTU / datagram send error -> fall through seamlessly to reliable stream
-                } else if !cached_is_relay && payload.len() > 180_000 {
+                } else if !over_tcp && payload.len() > 180_000 {
                     // Giant (>180 KB) direct IDR: deliver reliably in-order via one-shot uni-stream
                     // and await queue handoff before subsequent P-frames.
                     if let Some((_, mut old)) = active_stream.take() {
@@ -898,7 +918,13 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
     pub async fn handle_connection(self: Arc<Self>, conn: Connection, host_ep_bytes: [u8; 32]) {
         let started = Instant::now();
         let from: String = conn.remote_id().to_string().chars().take(8).collect();
-        fastdesk_p2p::diag::note(&format!("host {from} connected"));
+        let path = fastdesk_p2p::tunnel::inspect_connection_path(&conn);
+        let way = match (path.is_relay, path.over_tcp) {
+            (true, true) => "relay over TCP",
+            (true, false) => "relay over UDP",
+            _ => &path.link_mode,
+        };
+        fastdesk_p2p::diag::note(&format!("host {from} connected, {way}"));
         self.serve(conn.clone(), host_ep_bytes).await;
         let reason = tokio::time::timeout(Duration::from_millis(300), conn.closed()).await;
         fastdesk_p2p::diag::note(&format!(
@@ -2996,6 +3022,27 @@ mod tests {
         let steps = (2..30).filter_map(|s| rate.observe(short, Some(0), at(s * 1_000))).collect::<Vec<_>>();
         assert_eq!((steps[0], *steps.last().unwrap()), (500, 10_000));
         assert!(rate.limit.is_none());
+    }
+
+    #[test]
+    fn a_new_connection_finds_its_rate_quickly_and_a_short_wait_costs_nothing() {
+        let (mut rate, t) = (RateLimit { wanted: 4_000, ..Default::default() }, Instant::now());
+        let at = |ms| t + Duration::from_millis(ms);
+        let (short, long) = (Duration::from_millis(5), Duration::from_millis(200));
+        // The first keyframe meets a small window, which says little about the line.
+        assert_eq!(rate.observe(long, Some(1_500), at(200)), Some(900));
+        assert_eq!(rate.observe(short, Some(0), at(600)), Some(1_350));
+        assert_eq!(rate.observe(short, Some(0), at(1_000)), Some(2_025));
+        // BBR measures the round trip.
+        let pause = Duration::from_millis(140);
+        assert_eq!(rate.observe(pause, Some(1_500), at(1_100)), None);
+        assert_eq!(rate.observe(pause, Some(1_500), at(1_200)), None);
+        assert_eq!(rate.observe(short, Some(0), at(1_250)), None);
+        assert_eq!(rate.observe(pause, Some(1_500), at(1_300)), None);
+        // It lasts, so the line is full. From here on the rate goes up slowly.
+        assert_eq!(rate.observe(pause, Some(2_000), at(1_500)), Some(1_200));
+        assert_eq!(rate.observe(short, Some(0), at(2_000)), None);
+        assert_eq!(rate.observe(short, Some(0), at(2_500)), Some(1_500));
     }
 
     #[test]

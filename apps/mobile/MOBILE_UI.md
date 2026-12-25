@@ -201,6 +201,10 @@ live on separate endpoints, because iroh leaves the relay for any direct path th
 A direct path is tried out with a second of traffic. It has to lose at most 3% and be within
 25 ms or 10 ms faster than the relay. A bad one is left alone for a minute, then longer, up to half an hour.
 
+The relay is one route for the user, over UDP or TCP. A connection tries both and takes UDP if the relay and the
+computer have it. A session over TCP looks for UDP again after a minute, then less and less often, and one over UDP goes
+back to TCP when the picture gets bad there.
+
 The filters use the names, the numbers and the default strength of the computer app (`displayFilter.ts`,
 `metal_window.m`) and change nothing on the computer. On iOS the app decodes the video itself while a filter is on
 (`PictureFilter.swift`), and leaves that to the system otherwise. On Android 13 and later the system applies a

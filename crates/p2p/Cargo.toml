@@ -11,6 +11,7 @@ bytes = "1.11"
 chacha20poly1305 = "0.10"
 dirs = "6"
 fastdesk-proto = { path = "../proto" }
+fastdesk-udp-relay = { path = "../udp-relay", features = ["iroh"] }
 fastdesk-workspace-sync = { path = "../workspace-sync" }
 fastdesk-transport = { path = "../transport" }
 hex = "0.4"

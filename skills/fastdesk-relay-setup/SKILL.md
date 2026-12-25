@@ -66,13 +66,13 @@ bash scripts/setup-relay.sh \
 
 ## 3. 云厂商防火墙与本地放行清单
 
-如果本地 `/health` 正常但公网 `curl http://<IP>:3341/health` 超时，需要放通以下 TCP 端口（或告知用户操作路径）：
+如果本地 `/health` 正常但公网 `curl http://<IP>:3341/health` 超时，需要放通以下端口（或告知用户操作路径）。UDP `3340` 是中继的 UDP 通道，不放行也能用，但线路丢包时画面会卡：
 
 - **服务器本机 UFW / firewalld**：
-  - `sudo ufw allow 3340/tcp && sudo ufw allow 3341/tcp`（若启用了 UFW）
+  - `sudo ufw allow 3340 && sudo ufw allow 3341/tcp`（若启用了 UFW）
 - **云控制台安全组 / 防火墙**：
-  - **AWS Lightsail**：Instance → Networking → IPv4 Firewall → Add rule（TCP `3340`、TCP `3341`）
-  - **阿里云 / 腾讯云轻量**：防火墙 / 安全组 → 添加规则 → 协议 TCP，端口 `3340`、`3341`
+  - **AWS Lightsail**：Instance → Networking → IPv4 Firewall → Add rule（TCP `3340`、TCP `3341`、UDP `3340`）
+  - **阿里云 / 腾讯云轻量**：防火墙 / 安全组 → 添加规则 → 协议 TCP，端口 `3340`、`3341`；再加一条协议 UDP，端口 `3340`
   - **Oracle Cloud (OCI)**：VCN Security List 放行 Ingress `3340, 3341` **且** Ubuntu 节点清掉默认 `iptables REJECT`
   - **带域名 HTTPS（Caddy 反代）**：只需放行 `80/tcp` 与 `443/tcp`，无需暴露 `3340/3341`
 

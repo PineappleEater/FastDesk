@@ -204,6 +204,7 @@ if curl -fsS --max-time 5 "http://${SERVER_IP}:${PORT_RV}/health" 2>/dev/null; t
 else
   echo "WARNING: External probe http://${SERVER_IP}:${PORT_RV}/health timed out. Open TCP ports ${PORT_RELAY} and ${PORT_RV} in your cloud firewall / UFW."
 fi
+echo "Also open UDP port ${PORT_RELAY}. Devices then keep a smooth picture when the line loses packets."
 
 RELAY_URI="$(python3 - << PY
 import base64, json

@@ -16,10 +16,12 @@ enum Why {
     Asked,
     /// Nothing arrives any more.
     Silent,
-    /// The direct path got worse than the relay.
+    /// The direct path got worse than the relay, or the relay over UDP worse than over TCP.
     Poor,
     /// A direct path may be better than the relay.
     Better,
+    /// The relay may be there over UDP as well.
+    Udp,
 }
 
 struct Search {
@@ -197,6 +199,7 @@ impl Keeper {
                 });
             }
             Why::Better if !moved => self.rest(),
+            Why::Udp if !moved => self.rest_udp(),
             _ => {}
         }
     }
@@ -205,11 +208,22 @@ impl Keeper {
         lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.place, Instant::now());
     }
 
+    /// Whether UDP reaches the relay depends on the network as well.
+    fn rest_udp(&self) {
+        lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.udp_place(), Instant::now());
+    }
+
+    fn udp_place(&self) -> String {
+        format!("{} over udp", self.place)
+    }
+
     /// False once the session is over.
     fn look(&mut self) -> bool {
         let Some(h) = self.current() else { return false };
         let health = *h.health.lock().unwrap_or_else(|e| e.into_inner());
         let auto = self.line == Line::Auto;
+        let over_tcp = !h.road.direct && h.road.udp.is_none();
+        let is_over = |place: &str| lines::rests().lock().unwrap_or_else(|e| e.into_inner()).is_over(place, Instant::now());
         if !h.road.direct && health.rtt_ms > 0 {
             lines::update_status(|s| s.relay_ms = Some(health.rtt_ms));
         }
@@ -226,9 +240,16 @@ impl Keeper {
             lines::update_status(|s| s.direct = "poor".into());
             let target = self.target.clone();
             self.search(Why::Poor, async move { lines::via_relay(&target, CORE_ALPN, true).await });
-        } else if auto && !h.road.direct && self.since.elapsed() >= SETTLE && health.rtt_ms > 0 && !h.overview.busy() {
-            let over = lines::rests().lock().unwrap_or_else(|e| e.into_inner()).is_over(&self.place, Instant::now());
-            if over {
+        } else if h.road.udp.is_some() && health.bad >= PATIENCE * 2 {
+            // Some networks slow down UDP on purpose.
+            self.rest_udp();
+            let target = self.target.clone();
+            self.search(Why::Poor, async move { lines::via_tcp(&target, CORE_ALPN, true).await });
+        } else if !h.road.direct && self.since.elapsed() >= SETTLE && health.rtt_ms > 0 && !h.overview.busy() {
+            if over_tcp && is_over(&self.udp_place()) {
+                let target = self.target.clone();
+                self.search(Why::Udp, async move { lines::via_udp(&target, CORE_ALPN).await });
+            } else if auto && is_over(&self.place) {
                 let target = self.target.clone();
                 self.search(Why::Better, async move { lines::scout(&target, CORE_ALPN, Some(health.rtt_ms)).await });
             }
