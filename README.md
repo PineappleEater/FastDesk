@@ -49,7 +49,7 @@ With 4:4:4, colored lines a single pixel wide keep their color. Ideal for drafti
 - **Virtual display.** Creates a display in the shape of your screen, so the picture fills it without black bars.
 - **Game mouse mode.** Relative mouse movement for 3D games that turn the camera.
 
-## Smooth on weak networks
+## Smooth on weak networks, automatic reconnection
 
 FastDesk monitors the network continuously. Forward error correction, retransmission and adaptive bitrate keep control responsive when bandwidth is limited.
 
@@ -69,7 +69,7 @@ Measured in December 2026.
 
 - **Latency and frame rate:** a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. Over 24 clicks, the median time from a click to the arrival of the new picture was 31 ms, not counting decoding and display on the Mac. The stream ran at 119 fps.
 - **144 Hz:** the same laptop with its virtual display set to 144 Hz, 2560 × 1600, 4:4:4 10-bit, received by a client on the same laptop. With a full-screen animation running, the client received 143 fps on average over the last 12 seconds of a 26-second test. Macs stream at up to 120 Hz.
-- **Bitrate:** up to 200 Mbps when set by hand. The automatic setting goes up to 80 Mbps with 4:4:4.
+- **Bitrate:** up to 200 Mbps automatically by default (8 Mbps in the mobile Smooth preset).
 - **Reconnecting:** counted from the moment the route is available again, median of 10 runs.
 - **Weak network:** simulated on one computer with 1.5 Mbps, 200 ms round trip and 0.5% loss. The animation replays the frame rates and delays from that test. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).
 - **Picture comparisons:** each pair was encoded from the same source, then enlarged without retouching.
@@ -82,23 +82,23 @@ Three touch modes for different tasks. Switch between them at any time.
 
 | Direct touch | Trackpad | Full trackpad |
 | :---: | :---: | :---: |
-| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, tap and hold to select a sentence, tap the taskbar to open a game" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: slide over the left button to move the pointer, rest on it to click, open a menu with the right button, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
-| Browse pages and tap buttons just as in a phone app | Both buttons are part of the pad. Rest for a quarter of a second to press, and you feel it | Your finger never covers the target, for precise work |
+| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, tap and hold to select a sentence, tap the taskbar to open a game" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: slide to move the pointer, click the left button to open the sheet, right button for the menu, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
+| Browse pages and tap buttons just as in a phone app | Dedicated left and right buttons with a scroll strip, like a laptop trackpad | Your finger never covers the target, for precise work |
 
-### Three-finger gestures
+### Compatible with Mac and Windows trackpad gestures
 
-Swipe as you would on a laptop's trackpad, with Windows and with Mac. It works anywhere on the screen, not only on the pad, and in all three touch modes.
+Swipe with three fingers anywhere on the screen for Task View, Mission Control and switching desktops, across all three touch modes.
 
 <img src="assets/github/swipes-en.webp" alt="A phone connected to Windows and a tablet connected to a Mac: three fingers up show all windows, sideways switch windows and desktops, down shows the desktop or the windows of the app" width="100%" />
 
 | Gesture | Windows | Mac |
 | --- | --- | --- |
-| Three fingers up | Task View shows all windows | Mission Control shows all windows |
-| Three fingers left or right | Switch windows, keep sliding to pick another | Switch desktops and full-screen apps |
-| Three fingers down | Show the desktop | Show all windows of the app |
+| Three fingers up | Task View | Mission Control |
+| Three fingers left or right | Switch windows | Switch desktops and full-screen apps |
+| Three fingers down | Show the desktop | Application windows |
 | Four fingers left or right | Switch virtual desktops | Switch desktops and full-screen apps |
 
-After a swipe up or down, swipe the other way to go back. An iPad keeps four fingers for itself unless you turn that off under Settings → Multitasking & Gestures.
+An iPad keeps four fingers for itself unless you turn that off under Settings → Multitasking & Gestures.
 
 ### More for touch
 
@@ -109,7 +109,7 @@ After a swipe up or down, swipe the other way to go back. An iPad keeps four fin
 - **Zoom while working.** Enlarges the area around the pointer as you move or type. For iPhone and iPad.
 - **Scroll speed.** Adjust the scroll speed separately for each touch mode.
 
-### A layout made for iPad
+### Two-handed layout optimized for iPad
 
 The picture sits in the center with buttons and trackpad on either side, within reach of both hands. External keyboards and mice are supported.
 
@@ -118,7 +118,7 @@ The picture sits in the center with buttons and trackpad on either side, within 
   <img src="assets/github/ipad-en-light.webp" alt="FastDesk on an iPad showing a Windows desktop, with controls and the left button on the left and the trackpad and scroll strip on the right" width="100%" />
 </picture>
 
-## Liquid Glass and a personal look
+## Native Liquid Glass and customizable look
 
 On macOS 26, iOS 26 and later, FastDesk uses the system's native Liquid Glass. Adjust the accent color, window background, transparency and corners to your taste.
 
@@ -139,7 +139,7 @@ The control center, display and input panels on the phone are made of Liquid Gla
   <img src="assets/github/glass-en-light.webp" alt="The control center, display and input panels of the phone app floating above the remote picture" width="100%" />
 </picture>
 
-## Everything you need for remote work
+## Complete tools for remote control
 
 <table>
   <tr>

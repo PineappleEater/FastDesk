@@ -54,30 +54,29 @@ function Direct({ lang, playing, show }: SceneProps) {
   );
 }
 
-// Slide from the pad onto the left key, rest until it goes down. Slide back over the key, then rest on the right one. Slide along the strip.
-const PAD: readonly Beat[] = [[700, -1], [350, 0], [850, 0], [250, 1], [280, 1], [900, 1], [350, 0], [850, 0], [350, 1], [300, 1], [280, 1], [1400, 1], [500, 2], [800, 2], [350, 2], [800, 2], [900, 2], [400, -1]];
+// Move on the pad, press the left key, move again, press the right key, scroll with the strip.
+const PAD: readonly Beat[] = [[700, -1], [350, 0], [850, 0], [320, 1], [260, 1], [260, 1], [900, 1], [350, 0], [800, 0], [350, 1], [260, 1], [260, 1], [1400, 1], [450, 2], [800, 2], [350, 2], [800, 2], [850, 2], [350, -1]];
 const PAD_MS = times(PAD);
 function Pad({ lang, playing, show }: SceneProps) {
-  const step = useBeats(PAD, PAD_MS, playing, 11, show);
+  const step = useBeats(PAD, PAD_MS, playing, 12, show);
   const names = title(lang);
-  const sheet = step >= 5 && step <= 16;
-  const scroll = step >= 15 && step <= 16 ? 250 : step >= 13 && step <= 14 ? 130 : 0;
-  const finger = step < 2 || step === 17 ? [62, 650] : step < 7 ? [165, 838] : step < 11 ? [62, 640] : [403, [13, 15, 16].includes(step) ? 690 : 800];
-  const pointer = step < 2 || step === 17 ? [130, 330] : step < 7 ? [272, 576] : [170, 253];
-  const left = step === 4, right = step === 10;
+  const sheet = step >= 6 && step <= 17;
+  const scroll = step >= 16 && step <= 17 ? 250 : step >= 14 && step <= 15 ? 130 : 0;
+  const finger = step < 2 || step === 18 ? [120, 750] : step === 2 ? [250, 680] : step <= 5 ? [101, 840] : step <= 7 ? [250, 680] : step === 8 ? [170, 650] : step <= 11 ? [282, 840] : [403, [14, 16, 17].includes(step) ? 690 : 800];
+  const pointer = step < 2 || step === 18 ? [130, 330] : step < 8 ? [272, 576] : [170, 253];
+  const left = step === 5, right = step === 11;
   return (
     <>
       <Picture h={546}>
         <Window title={names.web} max><Page lang={lang} /></Window>
-        <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 10 && step <= 11 ? 2 : undefined} /></Window></div>
+        <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 11 && step <= 12 ? 2 : undefined} /></Window></div>
         <Taskbar lang={lang} on={sheet ? 4 : 2} />
-        <Menu lang={lang} x={182} y={204} on={step === 11} />
+        <Menu lang={lang} x={182} y={204} on={step === 12} />
       </Picture>
       <Cursor className={left || right ? "press" : ""} x={pointer[0]} y={pointer[1]} />
       <img className="p-ui" src={shot(`ui-pad-${lang}-light`)} alt="" loading="lazy" />
       <span className={`m-key ${left || right ? "on" : ""} ${right ? "right" : ""}`} />
-      <Finger x={finger[0]} y={finger[1]} on={(step >= 1 && step <= 7 && step !== 5) || (step >= 12 && step <= 15)} down={[2, 3, 4, 7, 13, 15].includes(step)} />
-      <Finger x={282} y={840} on={step === 9 || step === 10} down={right} />
+      <Finger x={finger[0]} y={finger[1]} on={(step >= 1 && step <= 11 && step !== 6) || (step >= 13 && step <= 16)} down={[2, 4, 5, 8, 10, 11, 14, 16].includes(step)} />
     </>
   );
 }
