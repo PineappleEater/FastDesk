@@ -40,15 +40,17 @@ class MobileLayoutTest {
     @Test fun theMouseIsAsFarAcrossTheViewAsAcrossTheDesktop() {
         // The same numbers as LayoutTests.swift.
         fun carry(from: Float, to: Float, pan: Float) =
-            TypingViewport.carried(from, .5f, to, .5f, 400f, 300f, 1600f, 900f, pan, 0f).first
+            TypingViewport.carried(from, .5f, to, .5f, 400f, 300f, 1600f, 900f, pan, 0f, 1f).first
         fun seen(x: Float, pan: Float) = (x - .5f) * 1600f + pan + 200f
-        for (i in 0..20) assertEquals(i * 20f, seen(i / 20f, carry(.5f, i / 20f, 0f)), .01f)
+        // At the edge of the desktop the mouse still has its margin.
+        fun across(x: Float) = 72f + x * 256f
+        for (i in 0..20) assertEquals(across(i / 20f), seen(i / 20f, carry(.5f, i / 20f, 0f)), .01f)
         // Two fingers put the picture elsewhere. On the way back the mouse never turns around, stays in
         // view, and the picture rests whenever the mouse does.
         for (start in listOf(-190f, -60f, 40f, 185f)) for ((from, to) in listOf(.3f to .95f, .7f to .05f)) {
             var x = from
-            val at = (from - .5f) * 400f
-            var pan = (.5f - from) * 1200f + start.coerceIn(-184f - at, 184f - at)
+            val at = across(from) - 200f
+            var pan = at - (from - .5f) * 1600f + start.coerceIn(-184f - at, 184f - at)
             assertEquals(pan, carry(x, x, pan), .01f)
             val step = (to - from) / 200
             repeat(200) {
@@ -58,18 +60,17 @@ class MobileLayoutTest {
                 pan = next
                 assertTrue(seen(x, pan) in 0f..400f)
             }
-            assertTrue(abs(seen(x, pan) - x * 400f) < abs(start) / 2 + .1f)
+            assertTrue(abs(seen(x, pan) - across(x)) < abs(start) / 2 + .1f)
         }
     }
 
-    @Test fun theMouseIsNeverTooSmallToFindAndItsTipStaysOnTheSpot() {
-        val small = CursorPlacement.frame(Size(24f, 38f), Offset(2f, 3f), 24f / 3840, .5f, .2f,
-            Rect(Offset(-100f, -50f), Size(440f, 275f)), 1f)
-        assertEquals(24f, small.height, .01f)
-        assertEquals(120f - 48f / 38, small.left, .01f)
-        assertEquals(5f - 72f / 38, small.top, .01f)
-        val near = CursorPlacement.frame(Size(24f, 38f), Offset.Zero, 24f / 3840, 0f, 0f, Rect(0f, 0f, 4400f, 2750f), 1f)
-        assertEquals(27.5f, near.width, .01f)
+    @Test
+    fun onlyTheMouseGetsAMargin() {
+        val mouse = TypingViewport.following(1f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f, 1f)!!
+        assertEquals(400f - 72f, 800f + mouse.first + 200f, .01f)
+        assertEquals(60f, -450f + mouse.second + 150f, .01f)
+        val caret = TypingViewport.following(1f, 0f, 400f, 300f, 1600f, 900f, 0f, 0f)!!
+        assertEquals(-600f to 300f, caret)
     }
 
     @Test fun oneDesktopKeepsOneReadableColumn() {

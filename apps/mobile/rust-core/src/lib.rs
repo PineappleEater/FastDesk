@@ -1280,7 +1280,6 @@ mod tests {
                 supports_vfr: true,
                 supports_clipboard: false,
                 supports_pointer: false,
-                supports_cursor: false,
             },
             negotiated: StreamSpec::default(),
             displays: vec![RemoteDisplayInfo {
@@ -1510,7 +1509,6 @@ mod tests {
                                 supports_vfr: true,
                                 supports_clipboard: hello.client_name != "Test legacy Core",
                                 supports_pointer: false,
-                                supports_cursor: true,
                             },
                             negotiated: hello.requested.clone(),
                             displays: vec![
@@ -1735,18 +1733,6 @@ mod tests {
                                     }).await.unwrap();
                                 continue;
                             }
-                            if matches!(msg, ControlMessage::LocalCursor { enabled: true }) {
-                                let shape = ControlMessage::CursorShape {
-                                    id: 9, width: 1, height: 2, hot: (-1, 1), span: 655, pixels: "AQID/wQFBv8=".into(),
-                                };
-                                let place = ControlMessage::CursorAt {
-                                    x: 32768, y: 16384, place: cursor::CursorPlace::Shown, shape: 9, moves: 0,
-                                };
-                                for msg in [shape, place] {
-                                    write_json_frame(&mut *ctrl_send.lock().await, &msg).await.unwrap();
-                                }
-                                continue;
-                            }
                             let is_set_disp = matches!(msg, ControlMessage::SetDisplay { .. });
                             rc.lock().unwrap().push(msg);
                             if is_set_disp {
@@ -1844,20 +1830,6 @@ mod tests {
                 }
             }
             assert_eq!(&buf[..len], AUDIO_FRAME);
-
-            // The host said where its mouse is, so motion becomes a place.
-            let mouse = tokio::task::spawn_blocking(|| {
-                let mut seen = 0;
-                loop {
-                    let (view, count) = cursor::view();
-                    if view.drawn == cursor::Drawn::Here { break view }
-                    assert_ne!(cursor::wait(count, Duration::from_secs(5)), seen, "the mouse was never reported");
-                    seen = count;
-                }
-            }).await.unwrap();
-            assert!((mouse.at.0 - 0.5).abs() < 0.001 && (mouse.at.1 - 0.25).abs() < 0.001 && mouse.shape == 9);
-            assert_eq!(cursor::shape(9).unwrap(), [1, 0, 2, 0, 255, 255, 1, 0, 143, 2, 0, 0, 1, 2, 3, 255, 4, 5, 6, 255]);
-            assert!(cursor::shape(8).is_none());
 
             // 3. Send touch/mouse/keyboard input via unified send_input_events -> Stream 1
             let sent = send_input_events(&[
@@ -1967,14 +1939,10 @@ mod tests {
             assert_eq!(ffi::fastdesk_mobile_core_audio_generation(), generation);
 
             // Verify host received input and controls
-            let (w, h) = (f64::from(st.width), f64::from(st.height));
-            assert!(received_inputs.lock().unwrap().iter().any(|e| match *e {
-                CoreInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                    let near = |part: i16, whole: u16, goal: f64| (f64::from(part) / f64::from(whole) - goal).abs() < 0.0002;
-                    near(x, ref_w, 0.5 + 12.0 / w) && near(y, ref_h, 0.25 - 8.0 / h)
-                }
-                _ => false,
-            }));
+            assert!(received_inputs.lock().unwrap().iter().any(|e| matches!(
+                e,
+                CoreInputEvent::MouseMoveRel { dx: 12, dy: -8 }
+            )));
             let ctrls = received_controls.lock().unwrap();
             assert!(ctrls.iter().any(|c| matches!(
                 c,

@@ -12,7 +12,6 @@
 
 pub mod abr;
 pub mod control;
-pub mod cursor;
 pub mod input_queue;
 pub mod session;
 pub mod guest;

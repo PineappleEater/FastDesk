@@ -38,21 +38,25 @@ enum LayoutTests {
         precondition(follow(0, 0) == CGPoint(x: 600, y: 300))
         precondition(follow(0, 0, CGPoint(x: 600, y: 300)) == nil)
         precondition(follow(0, 0.5, CGPoint(x: 0, y: 0), CGSize(width: 400, height: 900)) == nil)
-        // Following all the time: the mouse is as far across the view as across the desktop.
+        // Following all the time: the mouse is as far across the view as across the desktop, and at its
+        // edge it still has its margin.
+        let margin = TypingViewport.margin(view.width)
+        func across(_ x: CGFloat) -> CGFloat { margin + x * (view.width - 2 * margin) }
         func carry(_ from: CGFloat, _ to: CGFloat, _ pan: CGFloat) -> CGFloat {
             TypingViewport.carried(from: CGPoint(x: from, y: 0.5), to: CGPoint(x: to, y: 0.5), picture: large,
                                    pan: CGPoint(x: pan, y: 0), in: view).x
         }
         func seen(_ x: CGFloat, _ pan: CGFloat) -> CGFloat { (x - 0.5) * large.width + pan + view.width / 2 }
         for x in stride(from: 0.0, through: 1, by: 0.05) {
-            precondition(abs(seen(x, carry(0.5, x, 0)) - x * view.width) < 0.01)
+            precondition(abs(seen(x, carry(0.5, x, 0)) - across(x)) < 0.01)
         }
         // Two fingers put the picture elsewhere. On the way back the mouse never turns around, stays in
         // view, and the picture rests whenever the mouse does.
         for start in [-190.0, -60, 40, 185] {
             for (from, to) in [(0.3, 0.95), (0.7, 0.05)] {
                 var x = from, pan = TypingViewport.home(CGPoint(x: from, y: 0.5), picture: large, in: view).x
-                pan += min(view.width * 0.46 - (from - 0.5) * view.width, max(-view.width * 0.46 - (from - 0.5) * view.width, start))
+                let at = across(from) - view.width / 2
+                pan += min(view.width * 0.46 - at, max(-view.width * 0.46 - at, start))
                 precondition(abs(carry(x, x, pan) - pan) < 0.01)
                 let step = (to - from) / 200
                 for _ in 0..<200 {
@@ -62,17 +66,18 @@ enum LayoutTests {
                     pan = next
                     precondition(seen(x, pan) > 0 && seen(x, pan) < view.width)
                 }
-                precondition(abs(seen(x, pan) - x * view.width) < abs(start) / 2 + 0.01)
+                precondition(abs(seen(x, pan) - across(x)) < abs(start) / 2 + 0.01)
             }
         }
-        // The mouse is never too small to find, and its tip stays on the spot.
-        let shown = CGRect(x: -100, y: -50, width: 440, height: 275)
-        let tiny = CursorPlacement.frame(size: CGSize(width: 24, height: 38), hot: CGPoint(x: 2, y: 3), span: 24.0 / 3840,
-                                         at: CGPoint(x: 0.5, y: 0.2), picture: shown)
-        precondition(abs(tiny.height - 24) < 0.01 && abs(tiny.minX + 2 * 24 / 38 - 120) < 0.01 && abs(tiny.minY + 3 * 24 / 38 - 5) < 0.01)
-        let near = CursorPlacement.frame(size: CGSize(width: 24, height: 38), hot: .zero, span: 24.0 / 3840,
-                                         at: .zero, picture: CGRect(x: 0, y: 0, width: 4400, height: 2750))
-        precondition(abs(near.width - 27.5) < 0.01 && abs(near.height - 27.5 * 38 / 24) < 0.01)
+        // Following at the edge keeps the same margin. The text cursor needs none.
+        let corner = CGPoint(x: 1, y: 0), away = CGPoint(x: 0, y: 0)
+        let edge = TypingViewport.following(corner, picture: large, pan: away, in: view, mouse: true)!
+        precondition(abs(seen(1, edge.x) - (view.width - margin)) < 0.01)
+        let caret = TypingViewport.following(corner, picture: large, pan: away, in: view)!
+        precondition(abs(seen(1, caret.x) - view.width) < 0.01)
+        // A picture that is only a little smaller than the view moves no more than the margin needs.
+        let small = CGSize(width: view.width - 2 * margin, height: view.height)
+        precondition(TypingViewport.home(corner, picture: small, in: view).x == 0)
         // The picture arrives without overshoot, and keeps its speed when the goal moves.
         let goal = CGRect(x: -300, y: -200, width: 1200, height: 800)
         for hz in [60.0, 120.0] {

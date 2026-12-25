@@ -28,8 +28,7 @@ enum ScrollSpeed {
     }
 }
 
-/// How far the mouse goes for a finger on a trackpad. The setting of the computer has no part in it,
-/// because the phone says where the mouse is.
+/// How far the mouse goes for a finger on a trackpad. The pointer speed of the computer comes on top.
 enum PointerSpeed {
     static let key = "remote.pointerSpeed"
     static let range = 0.5...2.0

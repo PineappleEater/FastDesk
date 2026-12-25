@@ -9,14 +9,6 @@ pub(super) struct PointerMotion {
     remainder: (f32, f32),
 }
 
-/// Remote pixels per point of the finger. Slow motion stays precise even on a 4K desktop, and at high
-/// speed a stroke across a phone crosses the desktop.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Reach {
-    pub(super) slow: f32,
-    pub(super) fast: f32,
-}
-
 impl PointerMotion {
     pub(super) fn new(down_ms: u64) -> Self {
         Self {
@@ -38,7 +30,7 @@ impl PointerMotion {
         &mut self,
         delta: (f32, f32),
         now_ms: u64,
-        reach: Reach,
+        long_edge: u16,
         dragging: bool,
         sensitivity: f32,
     ) -> (i16, i16) {
@@ -70,10 +62,13 @@ impl PointerMotion {
         };
         self.speed = Some(speed);
 
+        // Slow motion stays precise even on a 4K desktop. At high speed aim
+        // for a long-edge traversal in roughly one phone-width stroke.
+        let fast = (f32::from(long_edge) / 285.0).clamp(4.0, 12.0);
         let v = (speed - 50.0).max(0.0) / 540.0;
         let blend = v * v / (1.0 + v * v);
         let boost = if dragging { 0.55 } else { 1.0 };
-        let gain = sensitivity * (reach.slow + (reach.fast - reach.slow) * blend * boost);
+        let gain = sensitivity * (0.8 + (fast - 0.8) * blend * boost);
         (
             quantize(dx * gain, &mut self.remainder.0),
             quantize(dy * gain, &mut self.remainder.1),

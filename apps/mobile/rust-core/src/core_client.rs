@@ -13,7 +13,7 @@
 //!   frames seamlessly with zero decoder changes.
 
 use crate::crypto::{compute_tunnel_hmac, derive_workspace_keys, WorkspaceKeys};
-use crate::cursor::{self, CursorPlace, CursorShape};
+use crate::cursor;
 use crate::shared_runtime;
 use crate::stream_engine::{
     self, StreamStartRequest,
@@ -286,8 +286,6 @@ pub struct HostCapabilities {
     pub supports_clipboard: bool,
     #[serde(default)]
     pub supports_pointer: bool,
-    #[serde(default)]
-    pub supports_cursor: bool,
 }
 
 impl Default for HostCapabilities {
@@ -302,7 +300,6 @@ impl Default for HostCapabilities {
             supports_vfr: true,
             supports_clipboard: false,
             supports_pointer: false,
-            supports_cursor: false,
         }
     }
 }
@@ -485,26 +482,6 @@ pub enum ControlMessage {
         y: u16,
         #[serde(default)]
         caret: Option<(u16, u16)>,
-    },
-    /// Only for hosts with `supports_cursor`. The mouse then comes like this and not in the picture.
-    LocalCursor {
-        enabled: bool,
-    },
-    CursorShape {
-        id: u32,
-        width: u16,
-        height: u16,
-        hot: (i16, i16),
-        span: u16,
-        pixels: String,
-    },
-    CursorAt {
-        x: u16,
-        y: u16,
-        place: CursorPlace,
-        shape: u32,
-        #[serde(default)]
-        moves: u32,
     },
     DisplayList {
         #[serde(default)]
@@ -1938,9 +1915,6 @@ async fn establish_core_session(
         });
     }
     cursor::begin();
-    if hello.capabilities.supports_cursor {
-        let _ = session_arc.send_control(ControlMessage::LocalCursor { enabled: true }).await;
-    }
 
     let CoreClientStreams {
         mut video_rx,
@@ -2119,20 +2093,9 @@ async fn establish_core_session(
                     ds.displays = displays;
                     manager().display_update.notify_waiters();
                 }
-                ControlMessage::CursorShape { id, width, height, hot, span, pixels } => {
-                    use base64::Engine as _;
-                    let pixels = base64::engine::general_purpose::STANDARD.decode(pixels).unwrap_or_default();
-                    if pixels.len() == usize::from(width) * usize::from(height) * 4 {
-                        cursor::add_shape(id, CursorShape { width, height, hot, span, pixels });
-                    }
-                }
-                ControlMessage::CursorAt { x, y, place, shape, moves } => {
-                    let part = |v: u16| f64::from(v) / 65535.0;
-                    cursor::report(place, (part(x), part(y)), shape, moves);
-                }
                 ControlMessage::PointerAt { x, y, caret } => {
                     let part = |v: u16| f32::from(v) / 65535.0;
-                    cursor::watched_at((part(x).into(), part(y).into()));
+                    cursor::reported((part(x).into(), part(y).into()));
                     *manager().pointer.lock().unwrap_or_else(|e| e.into_inner()) = Some(PointerAt {
                         mouse: (part(x), part(y)),
                         caret: caret.map(|(x, y)| (part(x), part(y))),

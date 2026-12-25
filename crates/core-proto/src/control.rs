@@ -205,9 +205,6 @@ pub struct HostCapabilities {
     /// Answers `WatchPointer`. Older hosts end the session on a message they do not know.
     #[serde(default)]
     pub supports_pointer: bool,
-    /// Answers `LocalCursor`.
-    #[serde(default)]
-    pub supports_cursor: bool,
 }
 
 impl Default for HostCapabilities {
@@ -223,7 +220,6 @@ impl Default for HostCapabilities {
             supports_input_seq: false,
             supports_clipboard: false,
             supports_pointer: false,
-            supports_cursor: false,
         }
     }
 }
@@ -235,19 +231,6 @@ pub enum DesktopState {
     LockScreen,
     UacSecureDesktop,
     Reattaching,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorPlace {
-    /// On the streamed display, and not in the picture.
-    Shown,
-    /// An app hides it, as games do. Only relative motion reaches such an app.
-    Hidden,
-    /// On another display of the host.
-    Elsewhere,
-    /// The system drew it into the picture itself.
-    InPicture,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -386,11 +369,6 @@ pub enum ControlMessage {
     WatchPointer {
         enabled: bool,
     },
-    /// The viewer draws the mouse itself: leave it out of the picture and report it instead.
-    /// Only for hosts with `supports_cursor`.
-    LocalCursor {
-        enabled: bool,
-    },
 
     // Host -> Client
     UnlockResult {
@@ -432,29 +410,6 @@ pub enum ControlMessage {
         y: u16,
         #[serde(default)]
         caret: Option<(u16, u16)>,
-    },
-    /// Sent once per shape and session, before the first `CursorAt` that names it.
-    CursorShape {
-        id: u32,
-        width: u16,
-        height: u16,
-        /// The point that clicks, in pixels of the shape.
-        hot: (i16, i16),
-        /// The width as a fraction of the streamed display, 0 to 65535.
-        span: u16,
-        /// Premultiplied BGRA in base64.
-        pixels: String,
-    },
-    /// Position as fractions of the streamed display, 0 to 65535 in each direction.
-    CursorAt {
-        x: u16,
-        y: u16,
-        place: CursorPlace,
-        /// 0 while no shape is known.
-        shape: u32,
-        /// How many of the viewer's mouse motions on this connection it already includes.
-        #[serde(default)]
-        moves: u32,
     },
     DisplayList {
         #[serde(default)]
