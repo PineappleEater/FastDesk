@@ -19,6 +19,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 pub mod crypto;
 pub mod lan;
+mod path_choice;
 pub mod path_monitor;
 pub mod phys_transport;
 pub mod portmap;
@@ -166,6 +167,29 @@ impl Drop for P2pRuntime {
             });
         }
     }
+}
+
+/// Whether one of these connections is carrying real traffic right now. Idle ones, such as the
+/// route-latency probes controllers keep open (about 100 B/s of keep-alives), do not count, so
+/// they never block a network rebind on this host.
+pub async fn any_busy(mut conns: Vec<iroh::endpoint::Connection>) -> bool {
+    const WINDOW: Duration = Duration::from_millis(400);
+    /// Roughly 10 KB/s: far above probe keep-alives, far below any desktop stream.
+    const BUSY_BYTES: u64 = 4 * 1024;
+    conns.retain(|c| c.close_reason().is_none());
+    if conns.is_empty() {
+        return false;
+    }
+    let traffic = |c: &iroh::endpoint::Connection| {
+        let st = c.stats();
+        st.udp_rx.bytes.saturating_add(st.udp_tx.bytes)
+    };
+    let before: Vec<u64> = conns.iter().map(traffic).collect();
+    tokio::time::sleep(WINDOW).await;
+    conns
+        .iter()
+        .zip(before)
+        .any(|(c, b)| traffic(c).saturating_sub(b) >= BUSY_BYTES)
 }
 
 impl P2pRuntime {
@@ -1616,46 +1640,19 @@ impl P2pRuntime {
         evicted
     }
 
-    /// Whether an incoming host connection is carrying real traffic right now. Idle connections,
-    /// such as the route-latency probes controllers keep open (about 100 B/s of keep-alives),
-    /// do not count, so they never block a network rebind on this host.
+    /// Whether an incoming host connection is carrying real traffic right now.
     pub async fn has_busy_host_conns(&self) -> bool {
-        const WINDOW: Duration = Duration::from_millis(400);
-        /// Roughly 10 KB/s: far above probe keep-alives, far below any desktop stream.
-        const BUSY_BYTES: u64 = 4 * 1024;
-        let conns: Vec<iroh::endpoint::Connection> = match self.active_host_conns.lock() {
-            Ok(g) => g
-                .iter()
-                .filter(|c| c.close_reason().is_none())
-                .cloned()
-                .collect(),
+        let conns = match self.active_host_conns.lock() {
+            Ok(conns) => conns.clone(),
             Err(_) => return true,
         };
-        if conns.is_empty() {
-            return false;
-        }
-        let traffic = |c: &iroh::endpoint::Connection| {
-            let st = c.stats();
-            st.udp_rx.bytes.saturating_add(st.udp_tx.bytes)
-        };
-        let before: Vec<u64> = conns.iter().map(traffic).collect();
-        tokio::time::sleep(WINDOW).await;
-        conns
-            .iter()
-            .zip(before)
-            .any(|(c, b)| traffic(c).saturating_sub(b) >= BUSY_BYTES)
+        any_busy(conns).await
     }
 
     /// Returns true if the local VPN/physical-NIC state changed since this `P2pNode` bound,
     /// meaning an idle runtime should rebind to stay off VPN routes or track a new Wi-Fi IP.
     pub fn physical_bypass_stale(&self) -> bool {
-        let bypass = fastdesk_transport::net_bypass::inspect_network_bypass();
-        let desired_ip = if bypass.vpn_active {
-            bypass.primary_nic.map(|n| n.ip)
-        } else {
-            None
-        };
-        desired_ip != self.node.bound_physical_ip
+        self.node.network_changed()
     }
 
     pub async fn ensure_tunnel_for_peer(

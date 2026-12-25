@@ -300,6 +300,23 @@ enum RelayTransportChoice {
     SystemProxy,
 }
 
+/// The other subnets this computer is in: further physical adapters, and VPNs whose devices
+/// can only be reached through them.
+fn side_subnets(
+    report: &fastdesk_transport::net_bypass::NetworkBypassReport,
+    primary: Ipv4Addr,
+) -> Vec<(Ipv4Addr, u8)> {
+    let mut out: Vec<(Ipv4Addr, u8)> = Vec::new();
+    let physical = report.all_nics.iter().map(|nic| (nic.ip, nic.prefix_len));
+    for (ip, prefix_len) in physical.chain(report.tunnel_subnets.iter().copied()) {
+        let usable = (1..=32).contains(&prefix_len) && !ip.is_loopback() && !ip.is_unspecified();
+        if usable && ip != primary && out.iter().all(|(seen, _)| *seen != ip) {
+            out.push((ip, prefix_len));
+        }
+    }
+    out
+}
+
 const PHYSICAL_PREFERENCE_MARGIN_MS: u32 = 30;
 const DEFAULT_OVER_PROXY_MARGIN_MS: u32 = 25;
 
@@ -505,6 +522,8 @@ pub struct P2pNode {
     pub direct_only: bool,
     pub bound_physical_nic: Option<String>,
     pub bound_physical_ip: Option<Ipv4Addr>,
+    /// The physical address to use while a VPN is on, as it was when this node started.
+    address_off_vpn: Option<Ipv4Addr>,
     pub phys_transport: Option<Arc<FastDeskPhysTransport>>,
     memory_lookup: MemoryLookup,
     nat_state: Arc<Mutex<LocalNatSummary>>,
@@ -658,6 +677,14 @@ impl P2pNode {
         let mut relay_proxy_url: Option<reqwest::Url> = None;
         let mut use_physical_udp_bypass = bypass.vpn_active && !disable_vpn_bypass;
         let mut allow_relay_quic = true;
+        // The relay may be faster through the VPN or a proxy. That says nothing about direct
+        // connections, so those are measured on their own.
+        let udp_paths = bypass
+            .primary_nic
+            .clone()
+            .filter(|_| use_physical_udp_bypass && !all_loopback_relays && !opts.ephemeral_key)
+            .filter(|_| route_override.is_none())
+            .map(|nic| tokio::spawn(crate::stun::compare_udp_paths(nic)));
 
         if !opts.direct_only && !all_loopback_relays && !opts.ephemeral_key {
             let system_proxy = crate::relay_proxy::detect_system_http_proxy();
@@ -752,6 +779,27 @@ impl P2pNode {
             }
         }
 
+        if let Some((physical, system)) = match udp_paths {
+            Some(task) => task.await.ok(),
+            None => None,
+        } {
+            let relay_off_vpn = use_physical_udp_bypass;
+            use_physical_udp_bypass =
+                crate::stun::prefers_physical(&physical, &system, relay_off_vpn);
+            let times = |replies: &crate::stun::Replies| {
+                let mut ms: Vec<u32> = replies.values().copied().collect();
+                ms.sort_unstable();
+                ms
+            };
+            crate::diag::note(&format!(
+                "network: VPN on, direct connections {} it. Replies in ms: outside {:?}, through it {:?}. Relay {}",
+                if use_physical_udp_bypass { "avoid" } else { "go through" },
+                times(&physical),
+                times(&system),
+                if relay_off_vpn { "outside" } else { "through the VPN or a proxy" },
+            ));
+        }
+
         let (relay_mode, custom_relay_url, relay_selected_label, use_insecure_relay_tls) =
             if opts.direct_only {
                 (RelayMode::Disabled, None, None, false)
@@ -828,6 +876,7 @@ impl P2pNode {
                 ])
                 .relay_mode(relay_mode.clone())
                 .transport_config(make_transport_cfg())
+                .path_selector(Arc::new(crate::path_choice::PathChoice::default()))
                 .address_lookup(memory_lookup.clone());
             if let Some(ref pt) = phys_transport {
                 b = b.add_custom_transport(Arc::clone(pt) as Arc<dyn CustomTransport>);
@@ -856,110 +905,52 @@ impl P2pNode {
 
         let endpoint = if use_physical_udp_bypass {
             if let Some(ref primary) = bypass.primary_nic {
-                let build_vpn_bypass = |v4_port: u16,
+                // iroh only takes further addresses while it has no default one, so the
+                // physical adapter comes last.
+                let physical_builder = |v4_port: u16,
                                         ext_addr: Option<SocketAddrV4>,
-                                        predicted: &[SocketAddrV4]| {
-                    let mut configured_primary = false;
-                    let mut builder = match make_default_builder()
-                        .clear_ip_transports()
-                        .bind_addr_with_opts(
-                            (primary.ip, v4_port),
-                            iroh::endpoint::BindOpts::default()
-                                .set_prefix_len(0)
-                                .set_is_default_route(true)
-                                .set_is_required(true),
-                        ) {
-                        Ok(b) => {
-                            configured_primary = true;
-                            inject_ext_and_predicted(b, ext_addr, predicted)
-                        }
-                        Err(_) => make_default_builder(),
+                                        predicted: &[SocketAddrV4]|
+                 -> Result<iroh::endpoint::Builder, iroh::endpoint::InvalidSocketAddr> {
+                    let side = |prefix_len: u8| {
+                        iroh::endpoint::BindOpts::default()
+                            .set_prefix_len(prefix_len)
+                            .set_is_default_route(false)
+                            .set_is_required(false)
                     };
-
-                    if configured_primary {
-                        for sec in bypass.all_nics.iter().filter(|n| n.ip != primary.ip) {
-                            if sec.prefix_len > 0 && sec.prefix_len <= 32 {
-                                match builder.bind_addr_with_opts(
-                                    (sec.ip, 0u16),
-                                    iroh::endpoint::BindOpts::default()
-                                        .set_prefix_len(sec.prefix_len)
-                                        .set_is_default_route(false)
-                                        .set_is_required(false),
-                                ) {
-                                    Ok(b2) => builder = b2,
-                                    Err(_) => {
-                                        builder = make_default_builder()
-                                            .clear_ip_transports()
-                                            .bind_addr_with_opts(
-                                                (primary.ip, v4_port),
-                                                iroh::endpoint::BindOpts::default()
-                                                    .set_prefix_len(0)
-                                                    .set_is_default_route(true)
-                                                    .set_is_required(true),
-                                            )
-                                            .map(|b| inject_ext_and_predicted(b, ext_addr, predicted))
-                                            .unwrap_or_else(|_| {
-                                                configured_primary = false;
-                                                make_default_builder()
-                                            });
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Preserve global unicast IPv6 addresses on physical NICs while excluding VPN IPv6s
-                        let mut seen_v6: HashSet<Ipv6Addr> = HashSet::new();
-                        let mut builder_slot = Some(builder);
-                        for &(v6, pfx) in primary
-                            .ipv6_addrs
-                            .iter()
-                            .chain(bypass.all_nics.iter().flat_map(|n| n.ipv6_addrs.iter()))
-                        {
-                            if pfx > 0 && pfx <= 128 && seen_v6.insert(v6) {
-                                let Some(cur_b) = builder_slot.take() else {
-                                    break;
-                                };
-                                match cur_b.bind_addr_with_opts(
-                                    (v6, 0u16),
-                                    iroh::endpoint::BindOpts::default()
-                                        .set_prefix_len(pfx)
-                                        .set_is_default_route(false)
-                                        .set_is_required(false),
-                                ) {
-                                    Ok(b2) => builder_slot = Some(b2),
-                                    Err(e) => {
-                                        tracing::debug!(%v6, error = %e, "skipping physical IPv6 bind");
-                                        let fallback_v4 = make_default_builder()
-                                            .clear_ip_transports()
-                                            .bind_addr_with_opts(
-                                                (primary.ip, v4_port),
-                                                iroh::endpoint::BindOpts::default()
-                                                    .set_prefix_len(0)
-                                                    .set_is_default_route(true)
-                                                    .set_is_required(true),
-                                            )
-                                            .map(|b| inject_ext_and_predicted(b, ext_addr, predicted))
-                                            .unwrap_or_else(|_| {
-                                                configured_primary = false;
-                                                make_default_builder()
-                                            });
-                                        builder_slot = Some(fallback_v4);
-                                        break;
-                                    }
-                                }
-                                if seen_v6.len() >= 4 {
-                                    break;
-                                }
-                            }
-                        }
-                        builder = builder_slot.unwrap_or_else(|| {
-                            configured_primary = false;
-                            make_default_builder()
-                        });
+                    let mut builder = make_default_builder().clear_ip_transports();
+                    for (ip, prefix_len) in side_subnets(&bypass, primary.ip) {
+                        builder = builder.bind_addr_with_opts((ip, 0u16), side(prefix_len))?;
                     }
-                    (builder, configured_primary)
+                    // Preserve global unicast IPv6 addresses on physical NICs while excluding VPN IPv6s
+                    let mut seen_v6: HashSet<Ipv6Addr> = HashSet::new();
+                    for &(v6, prefix_len) in primary
+                        .ipv6_addrs
+                        .iter()
+                        .chain(bypass.all_nics.iter().flat_map(|n| n.ipv6_addrs.iter()))
+                    {
+                        if (1..=128).contains(&prefix_len) && seen_v6.len() < 4 && seen_v6.insert(v6) {
+                            builder = builder.bind_addr_with_opts((v6, 0u16), side(prefix_len))?;
+                        }
+                    }
+                    builder = builder.bind_addr_with_opts(
+                        (primary.ip, v4_port),
+                        iroh::endpoint::BindOpts::default()
+                            .set_prefix_len(0)
+                            .set_is_default_route(true)
+                            .set_is_required(true),
+                    )?;
+                    Ok(inject_ext_and_predicted(builder, ext_addr, predicted))
                 };
+                let build_vpn_bypass =
+                    |v4_port: u16, ext_addr: Option<SocketAddrV4>, predicted: &[SocketAddrV4]| {
+                        match physical_builder(v4_port, ext_addr, predicted) {
+                            Ok(builder) => (builder, true),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "physical NIC addresses rejected");
+                                (make_default_builder(), false)
+                            }
+                        }
+                    };
 
                 let (b1, ok1) =
                     build_vpn_bypass(prebind_port, prebind_ext_addr, &prebind_predicted);
@@ -1260,6 +1251,7 @@ impl P2pNode {
                 .map(|n| n.ipv6_addrs.clone())
                 .unwrap_or_default();
             let mut active_ep_exts = injected_ep_ext;
+            let off_vpn = bound_physical_ip.is_some();
 
             Some(WatcherAbortGuard(tokio::spawn(async move {
                 let mut last_refresh = Instant::now();
@@ -1323,12 +1315,8 @@ impl P2pNode {
                             }
                         },
                         async {
-                            let bind_ip = if cur_bypass.vpn_active {
-                                nic.ip
-                            } else {
-                                Ipv4Addr::UNSPECIFIED
-                            };
-                            let stun_nic = cur_bypass.vpn_active.then_some(nic);
+                            let bind_ip = if off_vpn { nic.ip } else { Ipv4Addr::UNSPECIFIED };
+                            let stun_nic = off_vpn.then_some(nic);
                             crate::stun::probe_stun_for_bind(bind_ip, stun_nic).await
                         },
                         async {
@@ -1466,6 +1454,7 @@ impl P2pNode {
             direct_only: opts.direct_only,
             bound_physical_nic,
             bound_physical_ip,
+            address_off_vpn: bypass.address_off_vpn(),
             phys_transport,
             memory_lookup,
             nat_state,
@@ -1477,6 +1466,13 @@ impl P2pNode {
             allow_relay_quic,
             _watcher_task: watcher_task,
         })
+    }
+
+    /// A VPN was turned on or off since this node started, or the computer joined another
+    /// network while one is on. Which adapter to use has to be decided again.
+    pub fn network_changed(&self) -> bool {
+        fastdesk_transport::net_bypass::inspect_network_bypass().address_off_vpn()
+            != self.address_off_vpn
     }
 
     pub fn route_diagnostics(&self) -> NatRouteDiagnostics {

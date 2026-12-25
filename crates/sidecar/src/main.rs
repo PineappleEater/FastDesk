@@ -4403,6 +4403,7 @@ async fn run_sidecar_zk_p2p(
 
         let mut was_paused = false;
         let mut should_exit = false;
+        let mut network_had_changed = false;
         println!(
             "FastDesk Sidecar ZK-P2P active: endpoint={ep_id} relay={:?} rv={rv_url} media_ready={media_ready} ({media_engine}:{active_media_port})",
             relay_opt
@@ -4498,7 +4499,26 @@ async fn run_sidecar_zk_p2p(
                 eprintln!("Sidecar announce error: {e}");
             }
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(20)) => {
+                    // A VPN that connects later, or another Wi-Fi network, leaves this node on the
+                    // wrong adapter. Start again once nobody is connected and the change has lasted.
+                    let changed = node.network_changed();
+                    if changed && network_had_changed {
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
+                        let watched = match core_server {
+                            Some(ref srv) => srv.has_session().await,
+                            None => false,
+                        };
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                        let watched = false;
+                        let conns = active_conns.lock().map(|g| g.clone()).unwrap_or_default();
+                        if !watched && !fastdesk_p2p::any_busy(conns).await {
+                            fastdesk_p2p::diag::note("network: changed, connecting again");
+                            break;
+                        }
+                    }
+                    network_had_changed = changed;
+                }
                 res = host_ctrl_rx.changed() => {
                     if res.is_err() {
                         should_exit = true;

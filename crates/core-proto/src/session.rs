@@ -871,6 +871,11 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         }
     }
 
+    /// Whether a device is watching this computer right now.
+    pub async fn has_session(&self) -> bool {
+        self.active.lock().await.is_some() || !self.aux_sessions.lock().await.is_empty()
+    }
+
     pub async fn stop_active_session(&self) {
         {
             let mut aux = self.aux_sessions.lock().await;
