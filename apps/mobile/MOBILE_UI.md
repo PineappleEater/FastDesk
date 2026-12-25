@@ -130,8 +130,11 @@ the full-screen trackpad starts at half, because a finger travels much further t
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.
 
-The mouse keys stay down for as long as the finger does, while another finger
-moves the pointer or scrolls. On Android they are sibling views of the pad,
+A mouse key clicks when the finger lifts, so that a thumb that brushes it, a swipe up
+from the edge or a grip around the phone does not click. A finger that slides more than
+10 points did not mean the key. One that rests for 0.25 s presses the button with a vibration
+and holds it while another finger moves the pointer or scrolls. The rules are in
+`KeyTouch.swift` and `KeyTouch.kt`; keep both the same. On Android the keys are sibling views of the pad,
 because Compose hands every finger of a gesture to an embedded view.
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the

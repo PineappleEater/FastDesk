@@ -34,7 +34,7 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TrackpadControls(
-    pad: TrackpadLayout, landscape: Boolean, keysDown: Set<Int>, strip: (MotionEvent) -> Boolean, modifier: Modifier
+    pad: TrackpadLayout, landscape: Boolean, keysDown: Set<Int>, keysTouched: Set<Int>, strip: (MotionEvent) -> Boolean, modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
@@ -53,9 +53,9 @@ internal fun TrackpadControls(
                 if (keys > 0f) {
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth().height(keys.dp), verticalAlignment = Alignment.CenterVertically) {
-                        MouseKeyFace(BUTTON_LEFT, keysDown, Modifier.weight(1f).fillMaxHeight())
+                        MouseKeyFace(BUTTON_LEFT, keysDown, keysTouched, Modifier.weight(1f).fillMaxHeight())
                         VerticalDivider(Modifier.padding(vertical = 10.dp))
-                        MouseKeyFace(BUTTON_RIGHT, keysDown, Modifier.weight(1f).fillMaxHeight())
+                        MouseKeyFace(BUTTON_RIGHT, keysDown, keysTouched, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
@@ -80,9 +80,10 @@ internal fun ScrollHint(inUse: Boolean, modifier: Modifier) {
 
 /** Only the look of a mouse key, see [TouchSurface]. */
 @Composable
-internal fun MouseKeyFace(button: Int, keysDown: Set<Int>, modifier: Modifier) {
+internal fun MouseKeyFace(button: Int, keysDown: Set<Int>, keysTouched: Set<Int>, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.background(scheme.onSurface.copy(alpha = if (button in keysDown) .16f else 0f)).clearAndSetSemantics { },
+    val shade = if (button in keysDown) .16f else if (button in keysTouched) .07f else 0f
+    Box(modifier.background(scheme.onSurface.copy(alpha = shade)).clearAndSetSemantics { },
         contentAlignment = Alignment.Center) {
         Text(stringResource(if (button == BUTTON_LEFT) R.string.mobile_key_left else R.string.mobile_key_right),
             style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
@@ -94,6 +95,7 @@ internal fun MouseKeyFace(button: Int, keysDown: Set<Int>, modifier: Modifier) {
 @SuppressLint("ViewConstructor")
 internal class TouchSurface(context: Context, private val pad: View) : ViewGroup(context) {
     var onKey: (Int, Boolean) -> Unit = { _, _ -> }
+    var onTouched: (Int, Boolean) -> Unit = { _, _ -> }
     private val keys = listOf(BUTTON_LEFT to R.string.mobile_key_left, BUTTON_RIGHT to R.string.mobile_key_right)
         .map { (button, label) -> View(context).apply { arm(button, context.getString(label)) } }
     private var area = Rect()
@@ -108,16 +110,49 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
     @SuppressLint("ClickableViewAccessibility")
     private fun View.arm(button: Int, label: String) {
         contentDescription = label
+        val density = resources.displayMetrics.density
+        val finger = KeyTouch()
+        var clicking = false
+        val release = Runnable { clicking = false; onKey(button, false) }
+        fun finishClick() {
+            if (!clicking) return
+            removeCallbacks(release)
+            release.run()
+        }
+        fun press() {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            onKey(button, true)
+        }
+        val rest = Runnable { if (finger.rested() == KeyTouch.Step.PRESS) press() }
+        fun take(step: KeyTouch.Step) {
+            removeCallbacks(rest)
+            when (step) {
+                KeyTouch.Step.NOTHING -> {}
+                KeyTouch.Step.PRESS -> press()
+                KeyTouch.Step.RELEASE -> onKey(button, false)
+                KeyTouch.Step.CLICK -> {
+                    finishClick()
+                    press()
+                    clicking = true
+                    postDelayed(release, KeyTouch.CLICK_MS)
+                }
+            }
+        }
         // A screen reader has no finger to hold down.
-        setOnClickListener { onKey(button, true); onKey(button, false) }
-        setOnTouchListener { view, event ->
+        setOnClickListener { take(KeyTouch.Step.CLICK) }
+        setOnTouchListener { _, event ->
+            val (x, y) = event.x / density to event.y / density
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onKey(button, true)
+                    finishClick()
+                    finger.began(x, y)
+                    postDelayed(rest, KeyTouch.HOLD_AFTER_MS)
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> onKey(button, false)
+                MotionEvent.ACTION_MOVE -> finger.moved(x, y)
+                MotionEvent.ACTION_UP -> { finger.moved(x, y); take(finger.ended()) }
+                MotionEvent.ACTION_CANCEL -> take(finger.cancelled())
             }
+            onTouched(button, finger.touched)
             true
         }
     }

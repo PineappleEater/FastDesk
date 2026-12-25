@@ -186,8 +186,8 @@ struct LeftMouseKey: View {
     }
 }
 
-/// A mouse button beside the pad. It stays down for as long as the thumb does,
-/// while another finger moves the pointer.
+/// A mouse button beside the pad. It clicks when the finger lifts. A thumb that rests on it
+/// holds it down, while another finger moves the pointer.
 private struct MouseKey: UIViewRepresentable {
     let title: String
     let press: (Bool) -> Void
@@ -210,16 +210,46 @@ private final class MouseKeyControl: UIControl {
     }
     private let caption = UILabel()
     private let feedback = UIImpactFeedbackGenerator(style: .light)
+    private var finger = KeyTouch() { didSet { show() } }
+    private var resting: DispatchWorkItem?
+    private var releasing: DispatchWorkItem?
     private var down = false {
         didSet {
             guard down != oldValue else { return }
-            backgroundColor = down ? .label.withAlphaComponent(0.16) : .clear
+            show()
             if down {
                 feedback.impactOccurred()
                 feedback.prepare()
             }
             press?(down)
         }
+    }
+
+    private func show() {
+        backgroundColor = down ? .label.withAlphaComponent(0.16) : finger.touched ? .label.withAlphaComponent(0.07) : .clear
+    }
+
+    private func take(_ step: KeyTouch.Step) {
+        resting?.cancel()
+        resting = nil
+        switch step {
+        case .nothing: break
+        case .press: down = true
+        case .release: down = false
+        case .click:
+            finishClick()
+            down = true
+            let release = DispatchWorkItem { [weak self] in self?.down = false }
+            releasing = release
+            DispatchQueue.main.asyncAfter(deadline: .now() + KeyTouch.click, execute: release)
+        }
+    }
+
+    private func finishClick() {
+        guard let releasing else { return }
+        releasing.cancel()
+        self.releasing = nil
+        down = false
     }
 
     override init(frame: CGRect) {
@@ -237,22 +267,39 @@ private final class MouseKeyControl: UIControl {
     required init?(coder: NSCoder) { fatalError() }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        down = true
+        finishClick()
+        finger.began(at: touch.location(in: self))
+        let rest = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            take(finger.rested())
+        }
+        resting = rest
+        DispatchQueue.main.asyncAfter(deadline: .now() + KeyTouch.holdAfter, execute: rest)
         return true
     }
 
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { down = false }
-    override func cancelTracking(with event: UIEvent?) { down = false }
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        finger.moved(to: touch.location(in: self))
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let touch { finger.moved(to: touch.location(in: self)) }
+        take(finger.ended())
+    }
+
+    override func cancelTracking(with event: UIEvent?) { take(finger.cancelled()) }
 
     // Rotation or a disconnect can remove the key under the thumb.
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { down = false }
+        guard newWindow == nil else { return }
+        take(finger.cancelled())
+        finishClick()
     }
 
     override func accessibilityActivate() -> Bool {
-        down = true
-        down = false
+        take(.click)
         return true
     }
 }
@@ -265,8 +312,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
-                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."))
+                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键：轻点单击，按住到震动后用另一手移动，就是拖动。",
+                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Tap one to click. To drag, hold it until it vibrates and move another finger."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",

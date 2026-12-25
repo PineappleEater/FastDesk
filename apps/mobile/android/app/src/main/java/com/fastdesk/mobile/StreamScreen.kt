@@ -492,8 +492,9 @@ fun StreamScreen(
 
     var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
 
-    // The mouse keys beside the pad stay down for as long as the finger does.
+    // The mouse keys beside the pad, see [KeyTouch].
     var keysDown by remember { mutableStateOf(emptySet<Int>()) }
+    var keysTouched by remember { mutableStateOf(emptySet<Int>()) }
 
     fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
         if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
@@ -2383,7 +2384,10 @@ fun StreamScreen(
                         applyFingers(decoded)
                         true
                     }
-                }).apply { onKey = { button, held -> mouseKey(button, held) } }
+                }).apply {
+                    onKey = { button, held -> mouseKey(button, held) }
+                    onTouched = { button, touched -> keysTouched = if (touched) keysTouched + button else keysTouched - button }
+                }
             },
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
@@ -2394,10 +2398,10 @@ fun StreamScreen(
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, keysDown,
+            TrackpadControls(pad, landscape, keysDown, keysTouched,
                 strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) }, modifier = placed(canvas))
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, placed(canvas))
-            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, placed(it).glass(Corner.medium)) }
+            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, keysTouched, placed(it).glass(Corner.medium)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"

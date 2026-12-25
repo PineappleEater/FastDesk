@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The left and right keys beside the trackpad click when the finger lifts instead of on the first touch, so a thumb that rests on them or brushes over them no longer clicks. Sliding away cancels. Holding a key for a quarter of a second presses it with a vibration, to drag with another finger.
+
 ## [0.3.25] - 2026-12-25
 
 ### Added
