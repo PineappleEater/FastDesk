@@ -4,6 +4,17 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- On phones and tablets the mouse now moves with the finger, and an enlarged picture that follows it moves along in the same instant. Until now the mouse was part of the video and arrived a whole round trip late, so the picture ran ahead, came back and slid on after the finger had stopped. The phone draws the mouse itself now, in the shape the computer uses. This needs the new version on the computer too; with an older one, everything works as before.
+- Always follow no longer keeps the mouse near the middle. The mouse and the picture move together and reach the edge of the desktop at the same time.
+- With the trackpad layouts, the mouse speed is adjustable from 0.5× to 2×, under Input and in Settings. Slow strokes are precise and fast ones go far, whatever the acceleration in Windows is set to.
+- An enlarged picture that two fingers let go of coasts to a stop instead of freezing. If the mouse is out of view afterwards, the next stroke starts at the near edge of the view.
+
+### Fixed
+
+- On Windows, a tap or a click from a phone, tablet or another computer lands on its exact pixel. It could end up one pixel to the left and above.
+
 ## [0.3.23] - 2026-12-25
 
 ### Fixed

@@ -871,6 +871,7 @@ pub extern "C" fn fastdesk_mobile_touch_process(
             },
         })
         .collect();
+    t.0.leads_pointer = crate::cursor::leads();
     let events = t.0.process_touches(&pts, now_ms);
     write_c_events(events, out_events_ptr, out_capacity)
 }
@@ -888,6 +889,23 @@ pub extern "C" fn fastdesk_mobile_touch_slide_picture(
         return 0;
     };
     write_c_events(t.0.slide_picture(dx, dy), out_events_ptr, out_capacity)
+}
+
+/// Continues after two fingers let go of an enlarged picture. False when it is at its border.
+///
+/// # Safety
+/// `out` must have room for one event.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_touch_coast_picture(
+    ptr: *mut FdTouchTranslator,
+    dx: f32,
+    dy: f32,
+    out: *mut FdInputEvent,
+) -> bool {
+    let (Some(t), Some(out)) = (ptr.as_mut(), out.as_mut()) else { return false };
+    let Some(event) = t.0.coast_picture(dx, dy) else { return false };
+    *out = to_c_event(event);
+    true
 }
 
 #[no_mangle]
@@ -918,6 +936,13 @@ pub extern "C" fn fastdesk_mobile_touch_configure_ios(
         t.0.set_gesture_metrics(hold_ms, slop, edge, hold_ms, slop, wheel_per_point);
         t.0.set_display_scale(display_scale);
         t.0.input_height = input_height;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_set_pointer_speed(ptr: *mut FdTouchTranslator, speed: f32) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        t.0.trackpad_sensitivity = speed.clamp(0.25, 4.0);
     }
 }
 
@@ -1388,6 +1413,44 @@ pub unsafe extern "C" fn fastdesk_mobile_core_pointer(out: *mut f32) -> bool {
     }
     std::ptr::copy_nonoverlapping(at.floats().as_ptr(), out, 4);
     true
+}
+
+#[repr(C)]
+pub struct FdCursor {
+    /// Fractions of the desktop.
+    pub x: f64,
+    pub y: f64,
+    pub shape: u32,
+    /// 0 in the picture, 1 to be drawn here, 2 nowhere.
+    pub drawn: u8,
+}
+
+/// The mouse of the computer. Returns a number that rises with every change.
+///
+/// # Safety
+/// `out` must point to a cursor.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_cursor(out: *mut FdCursor) -> u64 {
+    let (view, count) = crate::cursor::view();
+    if let Some(out) = out.as_mut() {
+        *out = FdCursor { x: view.at.0, y: view.at.1, shape: view.shape, drawn: view.drawn as u8 };
+    }
+    count
+}
+
+/// Blocks until the mouse changes again, or for `patience_ms`.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_cursor_wait(seen: u64, patience_ms: u32) -> u64 {
+    crate::cursor::wait(seen, std::time::Duration::from_millis(patience_ms.into()))
+}
+
+/// Six little-endian 16-bit numbers (width, height, hot spot, span of the desktop in 1/65535,
+/// nothing), then premultiplied BGRA. Empty for an unknown shape.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_cursor_shape(id: u32) -> FdByteBuffer {
+    let boxed = crate::cursor::shape(id).unwrap_or_default().into_boxed_slice();
+    let len = boxed.len();
+    FdByteBuffer { ptr: Box::into_raw(boxed) as *mut u8, len, error: null_mut() }
 }
 
 /// Waits for the answer of the host.

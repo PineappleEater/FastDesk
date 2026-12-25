@@ -185,6 +185,7 @@ struct HomeSettings: View {
                         Text(verbatim: resolution).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Toggle(mobileActionLabel("画面适应\(deviceWord)", "Fit the picture to the \(deviceWord)"), isOn: $fitWindow)
+                    if touch != TouchControlMode.directTouch.rawValue { PointerSpeedRow() }
                     ScrollSpeedRow(mode: TouchControlMode(rawValue: touch) ?? .directTouch).id(touch)
                     FollowPointerRow()
                     TapMagnetRow()

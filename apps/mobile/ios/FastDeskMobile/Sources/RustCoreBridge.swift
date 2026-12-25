@@ -758,6 +758,32 @@ enum RustCoreBridge {
                              caret: at[2] < 0 ? nil : CGPoint(x: CGFloat(at[2]), y: CGFloat(at[3])))
     }
 
+    /// The mouse of the computer, as a fraction of the desktop.
+    struct RemoteCursor: Equatable {
+        enum Drawn: UInt8 {
+            /// The computer has it in the picture. Its position arrives later than the finger moves.
+            case inPicture, here
+            /// An app hides it, or it is on another display.
+            case nowhere
+        }
+        var at = CGPoint(x: 0.5, y: 0.5)
+        var drawn = Drawn.inPicture
+        var shape: UInt32 = 0
+    }
+
+    static func remoteCursor() -> RemoteCursor {
+        var now = FdCursor()
+        _ = fastdesk_mobile_cursor(&now)
+        return RemoteCursor(at: CGPoint(x: now.x, y: now.y), drawn: .init(rawValue: now.drawn) ?? .inPicture, shape: now.shape)
+    }
+
+    static func remoteCursorShape(_ id: UInt32) -> CursorShape? {
+        let buffer = fastdesk_mobile_cursor_shape(id)
+        defer { fastdesk_mobile_free_bytes(buffer) }
+        guard let ptr = buffer.ptr, buffer.len > 12 else { return nil }
+        return CursorShape(Data(bytes: ptr, count: buffer.len))
+    }
+
     static func coreUnlockDesktop(password: String) async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = password.withCString { cPw in
@@ -1084,6 +1110,11 @@ final class TouchTranslatorWrapper {
                                            Float(displayScale), Float(inputSize.height))
     }
 
+    func setPointerSpeed(_ speed: Double) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_set_pointer_speed(handle, Float(speed))
+    }
+
     var needsReleaseTick: Bool {
         guard let handle else { return false }
         return fastdesk_mobile_touch_pending_release(handle)
@@ -1130,6 +1161,13 @@ final class TouchTranslatorWrapper {
             fastdesk_mobile_touch_slide_picture(handle, Float(delta.x), Float(delta.y), outBuf.baseAddress, outBuf.count)
         }
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
+    }
+
+    /// Continues after two fingers let go of an enlarged picture. Nil when it is at its border.
+    func coastPicture(by delta: CGPoint) -> DecodedInputEvent? {
+        var event = FdInputEvent()
+        guard let handle, fastdesk_mobile_touch_coast_picture(handle, Float(delta.x), Float(delta.y), &event) else { return nil }
+        return RustCoreBridge.decodeCEvent(event)
     }
 
     func pinch(scale: CGFloat, dx: CGFloat, dy: CGFloat) -> DecodedInputEvent? {

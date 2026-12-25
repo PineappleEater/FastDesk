@@ -99,13 +99,12 @@ internal class PictureGlide(private val animated: () -> Boolean = ValueAnimator:
 internal const val FOLLOW_POINTER = "remote.followPointer"
 internal const val FOLLOW_STYLE = "remote.followStyle"
 
-/** When it does. [room] is how far from the middle the mouse gets before the picture moves, as a
- * part of the view. Even [ALWAYS] leaves some, so that the picture rests during small movements. */
-internal enum class FollowStyle(val room: Float) {
-    ALWAYS(.1f), EDGE(.3f);
+/** When it does. */
+internal enum class FollowStyle {
+    ALWAYS, EDGE;
 
     val title get() = if (this == ALWAYS) words("始终跟随", "Always follow") else words("靠边时跟随", "Follow at the edge")
-    val detail get() = if (this == ALWAYS) words("鼠标保持在画面中间附近", "Keeps the mouse near the middle")
+    val detail get() = if (this == ALWAYS) words("画面跟着鼠标一起移动", "The picture moves together with the mouse")
         else words("鼠标靠近边缘时才移动画面", "Moves the picture when the mouse gets close to the edge")
 
     companion object {

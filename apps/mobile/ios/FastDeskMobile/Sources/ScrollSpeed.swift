@@ -7,6 +7,8 @@ enum ScrollSpeed {
     /// Between the two system rates. The page settles sooner than in a phone app,
     /// because the remote picture follows a moment later.
     static let coast: CGFloat = 0.9965
+    /// An enlarged picture is only a few screens wide, so it settles sooner than a page.
+    static let pictureCoast: CGFloat = 0.995
     /// The strip is short, so it covers more of the page than a finger on it would.
     static let strip: CGFloat = 2
 
@@ -23,5 +25,16 @@ enum ScrollSpeed {
     static func value(_ mode: TouchControlMode) -> CGFloat {
         let saved = UserDefaults.standard.double(forKey: key(mode))
         return CGFloat(saved == 0 ? standard(mode) : min(range.upperBound, max(range.lowerBound, saved)))
+    }
+}
+
+/// How far the mouse goes for a finger on a trackpad. The setting of the computer has no part in it,
+/// because the phone says where the mouse is.
+enum PointerSpeed {
+    static let key = "remote.pointerSpeed"
+    static let range = 0.5...2.0
+    static var value: Double {
+        let saved = UserDefaults.standard.double(forKey: key)
+        return saved == 0 ? 1 : min(range.upperBound, max(range.lowerBound, saved))
     }
 }

@@ -180,6 +180,7 @@ internal fun HomePreferences() {
             follow = styles[it]
             FollowStyle.save(prefs, follow)
         }
+        if (touch != TouchControlMode.DIRECT_TOUCH.code) PointerSpeedRow()
         ScrollSpeedRow(modes.firstOrNull { it.code == touch } ?: TouchControlMode.DIRECT_TOUCH)
     }
 }

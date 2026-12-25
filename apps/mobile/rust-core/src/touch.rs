@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 pub mod magnet;
 mod motion;
-use motion::PointerMotion;
+use motion::{PointerMotion, Reach};
 
 #[cfg(test)]
 mod trackpad_tests;
@@ -188,6 +188,9 @@ pub struct TouchInputTranslator {
     pub pan_x: f32,
     pub pan_y: f32,
     pub trackpad_sensitivity: f32,
+    /// This device says where the mouse goes, so the pointer acceleration of the computer has no part
+    /// in it. Otherwise that comes on top.
+    pub leads_pointer: bool,
     /// UIKit points or Android physical pixels per logical point.
     pub trackpad_units_per_point: f32,
     pub scroll_sensitivity: f32,
@@ -251,6 +254,7 @@ impl TouchInputTranslator {
             pan_x: 0.0,
             pan_y: 0.0,
             trackpad_sensitivity: 1.0,
+            leads_pointer: false,
             trackpad_units_per_point: 1.0,
             scroll_sensitivity: 2.4,
             drag_lock_active: false,
@@ -461,23 +465,12 @@ impl TouchInputTranslator {
     /// Moves the picture with a finger. An enlarged desktop moves until its edge
     /// is reached, then the rest scrolls the remote page.
     pub fn slide_picture(&mut self, dx: f32, dy: f32) -> Vec<MoonlightInputEvent> {
-        fn take(pan: f32, by: f32, limit: f32) -> f32 {
-            let limit = limit.max(0.0);
-            if by > 0.0 { by.min((limit - pan).max(0.0)) } else { by.max((-limit - pan).min(0.0)) }
-        }
         let mut out = Vec::new();
         if !dx.is_finite() || !dy.is_finite() {
             return out;
         }
-        let (mut px, mut py) = (0.0, 0.0);
-        if self.zoom > 1.0 {
-            let (_, _, w, h) = self.fit_rect();
-            px = take(self.pan_x, dx, (w * self.zoom - self.view_w) * 0.5);
-            py = take(self.pan_y, dy, (h * self.zoom - self.view_h) * 0.5);
-            if px != 0.0 || py != 0.0 {
-                out.push(self.apply_pinch_pan(1.0, px, py));
-            }
-        }
+        let (px, py) = self.room_for_picture(dx, dy);
+        out.extend(self.coast_picture(dx, dy));
         let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
         if self.scroll_axis != ScrollAxis::Horizontal {
             self.accum_scroll_v += (dy - py) / units * self.scroll_sensitivity;
@@ -498,6 +491,28 @@ impl TouchInputTranslator {
         self.accum_scroll_v -= delta_v as f32;
         self.accum_scroll_h -= delta_h as f32;
         Some(MoonlightInputEvent::HighResScroll { delta_v, delta_h })
+    }
+
+    /// Moves an enlarged picture on after two fingers let go of it, no further than to its border.
+    pub fn coast_picture(&mut self, dx: f32, dy: f32) -> Option<MoonlightInputEvent> {
+        let (dx, dy) = self.room_for_picture(dx, dy);
+        (dx != 0.0 || dy != 0.0).then(|| self.apply_pinch_pan(1.0, dx, dy))
+    }
+
+    /// How much of this way an enlarged picture can go before its border comes into view.
+    fn room_for_picture(&self, dx: f32, dy: f32) -> (f32, f32) {
+        fn take(pan: f32, by: f32, limit: f32) -> f32 {
+            let limit = limit.max(0.0);
+            if by > 0.0 { by.min((limit - pan).max(0.0)) } else { by.max((-limit - pan).min(0.0)) }
+        }
+        if self.zoom <= 1.0 || !dx.is_finite() || !dy.is_finite() {
+            return (0.0, 0.0);
+        }
+        let (_, _, w, h) = self.fit_rect();
+        (
+            take(self.pan_x, dx, (w * self.zoom - self.view_w) * 0.5),
+            take(self.pan_y, dy, (h * self.zoom - self.view_h) * 0.5),
+        )
     }
 
     pub fn apply_pinch_pan(&mut self, scale_delta: f32, pan_dx: f32, pan_dy: f32) -> MoonlightInputEvent {
@@ -1031,17 +1046,24 @@ impl TouchInputTranslator {
                         let finger = self.fingers.values_mut().next().unwrap();
                         let delta = (dx / units, dy / units);
                         let gain = self.trackpad_sensitivity / self.zoom;
-                        let (ix, iy) = if self.mode == TouchMode::TrackpadRelative {
-                            // Fixed control/display ratio. A remote pixel per physical
-                            // pixel at most, and never more than a 1:1 visible stroke.
-                            let native = self.display_scale.min(
-                                (self.stream_w as f32 / (self.view_w / units))
-                                    .max(self.stream_h as f32 / (self.view_h / units)),
-                            );
+                        // A remote pixel per physical pixel at most, and never more than a 1:1
+                        // visible stroke.
+                        let native = self.display_scale.min(
+                            (self.stream_w as f32 / (self.view_w / units))
+                                .max(self.stream_h as f32 / (self.view_h / units)),
+                        );
+                        let below = self.mode == TouchMode::TrackpadRelative;
+                        let (ix, iy) = if below && !self.leads_pointer {
                             finger.motion.linear(delta, gain * native)
                         } else {
+                            let long = f32::from(self.stream_w.max(self.stream_h));
+                            let reach = if self.leads_pointer {
+                                Reach { slow: if below { (0.6 * native).max(0.8) } else { 0.8 }, fast: (long / 220.0).clamp(4.0, 16.0) }
+                            } else {
+                                Reach { slow: 0.8, fast: (long / 285.0).clamp(4.0, 12.0) }
+                            };
                             finger.motion.translate(
-                                delta, now_ms, self.stream_w.max(self.stream_h),
+                                delta, now_ms, reach,
                                 self.direct_dragging || self.drag_lock_active, gain,
                             )
                         };

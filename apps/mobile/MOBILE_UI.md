@@ -67,15 +67,30 @@ compatibility stream do not get live resize commands.
 
 Opening the keyboard changes only the local crop. Keep the previous reading
 size or enlarge it to 1.5×, subject to the 5× zoom limit. Restore zoom and
-pan on dismissal. While the keyboard is open, the host reports its pointer and, where
-the focused app tells, the text caret (`WatchPointer`, `PointerAt`, only for hosts with
-`supports_pointer`). The picture follows whichever moved last, only as far as needed to keep that point in the
+pan on dismissal. While the keyboard is open, the host reports the text caret where
+the focused app tells it (`WatchPointer`, `PointerAt`, only for hosts with
+`supports_pointer`). The picture follows the caret or the mouse, whichever moved last, only as far as needed to keep that point in the
 middle 60%. People can turn this off. On a pad it also follows the mouse whenever the picture is enlarged.
-Hold the tile to choose when the picture moves: always, which keeps the mouse within the middle 20%, or only when
-the mouse gets close to the edge. The caret and taps keep the wider room, so a line of text does not slide with
+Hold the tile to choose when the picture moves: always, or only when
+the mouse gets close to the edge. Always means that the mouse is as far across the view as it is across the desktop,
+so both reach the edge together. The caret and taps keep the wider room, so a line of text does not slide with
 every letter. It never moves under a finger that touches it. Every move that no
-finger makes glides there (`PictureGlide`): the keyboard, the pad, a zoom, following. A new resolution or a turned screen is placed at once. With an older host, the
-point comes from absolute touches or accumulated relative movement starting at the centre.
+finger makes glides there (`PictureGlide`): the keyboard, a zoom, a mouse that the computer moved. A new resolution or a turned screen is placed at once.
+
+## The mouse
+
+The phone draws the mouse itself (`LocalCursor`, `CursorShape`, `CursorAt`, only for hosts with
+`supports_cursor`). In the video it would arrive a round trip after the finger, while the picture that follows it
+moves at once. `cursor.rs` in the phone core decides where the mouse is, and both apps draw that position and move the picture in
+the same frame.
+
+- The phone turns the motion of a pad into places. Its own acceleration applies (`motion.rs`), not the one of Windows.
+- The computer has the last word when the finger rests, but only with a report that includes every motion sent
+  before (`CursorAt.moves`). On a slow network reports arrive seconds late.
+- When an app keeps moving the mouse itself, or hides it as games do, the computer gets plain relative motion.
+- The mouse is never drawn smaller than 24 points. A real mouse connected to the phone hides its own pointer.
+- After two fingers moved the picture away from the mouse, the next stroke starts at the near edge of the view.
+- With an older host the mouse stays in the video and the picture follows its reports.
 
 ## Unlocking
 
@@ -99,6 +114,7 @@ picture, the full-screen trackpad all pad, and the separate trackpad has both.
 | Hold, then slide or lift | Drag, or right-click | Nothing |
 | Tap with two fingers | Right-click there | Right-click at the pointer |
 | Slide two fingers | Move an enlarged picture, or scroll | Scroll. On the full-screen trackpad, move an enlarged picture |
+| Let go while sliding | Coasts to a stop | Coasts to a stop |
 
 The full-screen trackpad covers the picture, so there two fingers belong to zooming and moving it and
 never scroll. One finger scrolls instead along the right side, in a strip of 48 points marked by a
@@ -158,7 +174,7 @@ the left, in the same order, and a small arrow folds it away. They never cover t
 
 | Display | Rotate | Control center | Input | Keyboard |
 | --- | --- | --- | --- | --- |
-| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, scroll speed, following the mouse, on iOS zoom while working | |
+| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, mouse speed on a pad, scroll speed, following the mouse, on iOS zoom while working | |
 
 The two on the left change what you see, the two on the right change how you work.
 

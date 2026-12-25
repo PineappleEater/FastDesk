@@ -303,6 +303,8 @@ private extension Array where Element == Data {
 
 final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private let videoBounds = CALayer()
+    private let cursorLayer = CursorLayer()
+    private lazy var pointerInteraction = UIPointerInteraction(delegate: self)
     let displayLayer = AVSampleBufferDisplayLayer()
     let decoder: HardwareSampleVideoDecoder
 
@@ -365,11 +367,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// One finger is moving the picture or the page.
     private var pictureSlid = false
     private var blockCoast = false
+    /// Two fingers are moving the picture, and when they last changed its size.
+    private var picturePanned = false
+    private var pinched: TimeInterval = 0
     private var stoppingTouch: ObjectIdentifier?
     private var explicitHold = false
     private var rightKeyDown = false
     private var currentZoom: CGFloat = 1.0
-    private var focus = AutoFocus()
+    /// The mouse of the computer.
+    fileprivate var cursor = RustCoreBridge.RemoteCursor()
+    private var cursorWatch: CursorWatch?
     private var focusTimer: Timer?
     private var focusActive = false
     private var typingView: TypingViewport?
@@ -379,7 +386,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var anchorIsCaret = false
     private var pointerIsAbsolute = false
     private var pointerMoved: TimeInterval = 0
-    private var reported: RustCoreBridge.RemotePointer?
+    private var reportedCaret: CGPoint?
     private var pointerTimer: Timer?
     private var typingLayoutChanged = false
     private var applyingTypingView = false
@@ -428,6 +435,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         videoBounds.masksToBounds = true
         layer.addSublayer(videoBounds)
         videoBounds.addSublayer(displayLayer)
+        videoBounds.addSublayer(cursorLayer)
 
         setupPeripheralAndGestureRecognizers()
 
@@ -439,6 +447,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // iPadOS Magic Keyboard trackpad & Bluetooth mouse hover tracking
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         addGestureRecognizer(hover)
+        addInteraction(pointerInteraction)
 
         // iPadOS 2-finger trackpad scroll & Bluetooth mouse wheel -> HighResScroll
         let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleIndirectScroll(_:)))
@@ -490,6 +499,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
         stopLongPressTimer()
         pointerTimer?.invalidate()
+        cursorWatch?.stop()
     }
 
     func receiveRustVideoFrame(dataPtr: UnsafePointer<UInt8>, length: Int, flags: UInt8) {
@@ -524,6 +534,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             suppressThreeFingerTap = false
             swallowingIndirectScroll = false
             stopLongPressTimer()
+            cursorWatch?.stop()
+            cursorWatch = nil
+        } else if cursorWatch == nil {
+            cursorWatch = CursorWatch { [weak self] in self?.cursorChanged() }
         }
         watchPointer()
     }
@@ -592,6 +606,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         displayLayer.removeFromSuperlayer()
         if let target {
+            cursorLayer.isHidden = true
             target.layer.insertSublayer(displayLayer, at: 0)
             displayLayer.setAffineTransform(.identity)
             displayLayer.frame = target.bounds
@@ -626,7 +641,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             relinquishFocus()
             savedForRestore = nil
             typingView = view
-            typingAnchor = focus.pointer
+            typingAnchor = cursor.at
+            anchorIsCaret = false
             watchPointer()
         } else if size == nil, let view = typingView {
             typingView = nil
@@ -637,42 +653,30 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         setNeedsLayout()
     }
 
-    /// While the picture is enlarged for typing or working, the computer reports the mouse and the
-    /// text caret. A computer with an older version does not; then the mouse is where this device
-    /// last put it.
+    /// The computer reports the text caret while someone types. One with an older version, or with the
+    /// mouse in its picture, also reports the mouse that way.
     private func watchPointer() {
-        let needed = followsPointer && window != nil
+        let needed = window != nil && (typingView != nil || (followsPointer && cursor.drawn == .inPicture))
         guard needed != (pointerTimer != nil) else { return }
         RustCoreBridge.watchPointer(needed)
         pointerTimer?.invalidate()
         pointerTimer = nil
         guard needed else { return }
-        reported = nil
+        reportedCaret = nil
         let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.readPointer() }
+            MainActor.assumeIsolated { self?.readCaret() }
         }
         RunLoop.main.add(timer, forMode: .common)
         pointerTimer = timer
     }
 
-    private func readPointer() {
-        if let now = RustCoreBridge.remotePointer(), now != reported {
-            let last = reported
-            reported = now
-            if let caret = now.caret, caret != last?.caret, typingView != nil {
+    private func readCaret() {
+        if let caret = RustCoreBridge.remotePointer()?.caret, caret != reportedCaret {
+            reportedCaret = caret
+            if typingView != nil {
                 typingAnchor = caret
                 anchorIsCaret = true
                 anchorMoved = true
-            }
-            // The report is one trip old. While the mouse moves, this device knows better.
-            if now.mouse != last?.mouse, ProcessInfo.processInfo.systemUptime - pointerMoved > 0.3 {
-                focus.pointer = now.mouse
-                if last != nil || now.caret == nil {
-                    typingAnchor = now.mouse
-                    anchorIsCaret = false
-                }
-                // Learning where the mouse is must not move a picture that someone just placed.
-                if last != nil || typingView != nil || focusActive { anchorMoved = true }
             }
         }
         followAnchor()
@@ -683,25 +687,63 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         typingView != nil || focusActive || (touchMode != .directTouch && currentZoom > 1.01)
     }
 
-    /// Keeps what moved last in view: the caret or the mouse.
-    private func followAnchor() {
-        // Two fingers are placing the picture themselves. A finger on the picture must not have it
-        // move away underneath, so there it waits until the finger lifts.
-        let busy = touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1
-        guard anchorMoved, !busy, AutoFocus.follows, followsPointer else { return }
-        if pointerIsAbsolute {
-            // The place under a finger or a real mouse is already right. After a tap while typing,
-            // leave time for a second one.
-            guard typingView != nil, ProcessInfo.processInfo.systemUptime - pointerMoved > 0.35 else { return }
+    /// Two fingers are placing the picture themselves. A finger on the picture must not have it move
+    /// away underneath, so there it waits until the finger lifts.
+    private var fingersHoldPicture: Bool { touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1 }
+
+    /// The finger, someone at the computer or an app moved the mouse, or it looks different.
+    private func cursorChanged() {
+        let before = cursor
+        cursor = RustCoreBridge.remoteCursor()
+        defer { showCursor() }
+        if cursor.drawn != before.drawn {
+            watchPointer()
+            pointerInteraction.invalidate()
         }
+        let mine = ProcessInfo.processInfo.systemUptime - pointerMoved < 0.3
+        // Learning where the mouse is must not move a picture that someone just placed.
+        guard cursor.at != before.at, cursor.drawn != .nowhere, mine || cursor.drawn == before.drawn else { return }
+        typingAnchor = cursor.at
+        anchorIsCaret = false
+        if mine && pointerIsAbsolute {
+            anchorMoved = typingView != nil
+            return
+        }
+        guard AutoFocus.follows, followsPointer, !fingersHoldPicture else { return }
+        let area = effectiveCanvasSize, picture = pictureFrame.size
+        let pan = AutoFocus.followStyle == .always
+            ? TypingViewport.carried(from: before.at, to: cursor.at, picture: picture, pan: currentPan, in: area)
+            : TypingViewport.following(cursor.at, picture: picture, pan: currentPan, in: area)
+        guard let pan, let event = translator.pinch(scale: 1, dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) else { return }
+        // Under the finger both move as one. What comes from the computer arrives in leaps.
+        changeFocus(event, rate: mine && cursor.drawn == .here ? nil : PictureGlide.quick)
+    }
+
+    /// Keeps the caret in view, or the place of the last tap.
+    private func followAnchor() {
+        guard anchorMoved, typingView != nil, !fingersHoldPicture, AutoFocus.follows else { return }
+        // After a tap, leave time for a second one.
+        guard anchorIsCaret || ProcessInfo.processInfo.systemUptime - pointerMoved > 0.35 else { return }
         anchorMoved = false
-        let area = effectiveCanvasSize
-        let point = typingView == nil ? focus.pointer : typingAnchor
-        // A line of text would slide with every letter, and a tap already is where it should be.
-        let style = typingView != nil && (anchorIsCaret || pointerIsAbsolute) ? .edge : AutoFocus.followStyle
-        guard let pan = TypingViewport.following(point, picture: pictureFrame.size, pan: currentPan, in: area, room: style.room),
+        // Only at the edge: a line of text would slide with every letter.
+        guard let pan = TypingViewport.following(typingAnchor, picture: pictureFrame.size, pan: currentPan, in: effectiveCanvasSize),
               let event = translator.pinch(scale: 1, dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) else { return }
-        changeFocus(event, rate: typingView != nil && anchorIsCaret ? PictureGlide.calm : PictureGlide.quick)
+        changeFocus(event, rate: anchorIsCaret ? PictureGlide.calm : PictureGlide.quick)
+    }
+
+    /// Two fingers moved the picture away from the mouse. The next stroke starts where the eye is.
+    private func fetchCursor(for events: [DecodedInputEvent]) -> [DecodedInputEvent] {
+        guard cursor.drawn == .here, heldButtons.isEmpty, touchMode != .directTouch, currentZoom > 1.01,
+              ProcessInfo.processInfo.systemUptime - pointerMoved > 0.3,
+              events.contains(where: { if case .mouseMoveRel = $0 { return true } else { return false } }) else { return events }
+        let area = effectiveCanvasSize, picture = pictureFrame
+        let at = CGPoint(x: picture.minX + cursor.at.x * picture.width, y: picture.minY + cursor.at.y * picture.height)
+        guard !CGRect(origin: .zero, size: area).contains(at) else { return events }
+        let (x, y, w, h) = viewToStreamCoords(CGPoint(x: min(area.width * 0.9, max(area.width * 0.1, at.x)),
+                                                      y: min(area.height * 0.9, max(area.height * 0.1, at.y))))
+        // The picture stays: only the mouse moves here.
+        cursor.at = CGPoint(x: CGFloat(x) / CGFloat(max(1, w)), y: CGFloat(y) / CGFloat(max(1, h)))
+        return [.mouseMoveAbs(x: x, y: y, refW: w, refH: h)] + events
     }
 
     private func adjustTypingView(in area: CGSize) {
@@ -791,6 +833,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         momentum.stop()
         touchScrolled = false
         pictureSlid = false
+        picturePanned = false
         blockCoast = true
     }
 
@@ -824,7 +867,18 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
-        guard pan.state == .ended, touchScrolled, !pictureSlid, !blockCoast, !explicitHold else { return }
+        guard pan.state == .ended, !explicitHold else { return }
+        if picturePanned {
+            picturePanned = false
+            // Fingers that just enlarged it rarely lift together. That is no throw.
+            guard ProcessInfo.processInfo.systemUptime - pinched > 0.1 else { return }
+            momentum.start(WheelProjection(velocity: pan.velocity(in: self), rate: ScrollSpeed.pictureCoast), wheel: 1) { [weak self] delta in
+                guard let self, let event = translator.coastPicture(by: delta) else { return }
+                dispatchEvents([event])
+            }
+            return
+        }
+        guard touchScrolled, !pictureSlid, !blockCoast else { return }
         touchScrolled = false
         momentum.start(WheelProjection(velocity: pan.velocity(in: self), rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode))
@@ -994,20 +1048,18 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     // applied twice. Relative trackpads supply deltas, not host cursor positions.
     func trackActivity(_ events: [DecodedInputEvent]) {
         var active = false
-        var absolute = false
+        var touched: CGPoint?
         var moved = false
         var keys = false
         for event in events {
             switch event {
-            case let .mouseMoveAbs(x, y, w, h) where w > 0 && h > 0:
-                focus.move(x: CGFloat(x) / CGFloat(w), y: CGFloat(y) / CGFloat(h), relative: false)
+            case let .mouseMoveAbs(x, y, w, h):
                 active = true
-                absolute = true
+                touched = CGPoint(x: CGFloat(x) / CGFloat(max(1, w)), y: CGFloat(y) / CGFloat(max(1, h)))
                 moved = true
-            case let .mouseMoveRel(dx, dy):
-                focus.move(x: CGFloat(dx) / max(1, streamSize.width),
-                           y: CGFloat(dy) / max(1, streamSize.height), relative: true)
+            case .mouseMoveRel:
                 active = true
+                touched = nil
                 moved = true
             case let .mouseButton(pressed, button):
                 if pressed { heldButtons.insert(button) } else { heldButtons.remove(button) }
@@ -1021,25 +1073,23 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         if moved {
             pointerMoved = ProcessInfo.processInfo.systemUptime
-            typingAnchor = focus.pointer
-            anchorIsCaret = false
-            anchorMoved = true
-            pointerIsAbsolute = absolute
-            if !focusActive { followAnchor() }
+            pointerIsAbsolute = touched != nil
         }
-        if active { focusActivity(absolute: absolute, typing: keys) }
+        if active { focusActivity(at: touched, typing: keys) }
     }
 
-    func focusActivity(absolute: Bool = false, typing: Bool = false) {
+    /// `touched` is where a finger or a real mouse is, as a fraction of the desktop.
+    func focusActivity(at touched: CGPoint? = nil, typing: Bool = false) {
         guard typingView == nil, let scale = focusScale, currentZoom == 1 || focusActive else { return }
         guard heldButtons.isEmpty, indirectButtonMap.isEmpty, touchIds.count < 2 else { return }
-        let fit = fittedVideoSize(in: effectiveCanvasSize)
-        // Preserve the hit point under a physical pointer. While hovering,
-        // keep the existing pan stable to avoid a feedback loop near edges.
-        if focusActive {
-            if !absolute { followAnchor() }
-        } else {
-            let pan = focus.pan(fit: fit, zoom: absolute ? scale - 1 : scale)
+        if !focusActive {
+            let area = effectiveCanvasSize, fit = fittedVideoSize(in: area)
+            let at = touched ?? cursor.at
+            // A finger or a real mouse keeps the place that it is on.
+            let part = touched != nil ? scale - 1 : scale
+            let pan = touched != nil || AutoFocus.followStyle == .edge
+                ? CGPoint(x: (0.5 - at.x) * fit.width * part, y: (0.5 - at.y) * fit.height * part)
+                : TypingViewport.home(at, picture: CGSize(width: fit.width * scale, height: fit.height * scale), in: area)
             if let event = translator.pinch(scale: scale / currentZoom,
                                             dx: pan.x - currentPan.x, dy: pan.y - currentPan.y) {
                 focusActive = true
@@ -1067,9 +1117,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func changeFocus(_ event: DecodedInputEvent, rate: CGFloat = PictureGlide.calm) {
+    /// Without a rate the picture is there at once.
+    private func changeFocus(_ event: DecodedInputEvent, rate: CGFloat? = PictureGlide.calm) {
         changingFocus = true
-        glideTo(event, rate: rate)
+        if let rate { glideTo(event, rate: rate) } else { dispatchEvents([event]) }
         changingFocus = false
     }
 
@@ -1156,6 +1207,13 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                                                           y: frame.midY - displayLayer.position.y)
             .scaledBy(x: frame.width / fit.width, y: frame.height / fit.height))
         CATransaction.commit()
+        showCursor()
+    }
+
+    private func showCursor() {
+        // The overview of the displays borrows the picture.
+        guard displayLayer.superlayer === videoBounds else { return cursorLayer.isHidden = true }
+        cursorLayer.show(cursor, on: shownFrame)
     }
 
     private func id(for touch: UITouch) -> UInt32 {
@@ -1236,6 +1294,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                     inputSize.height -= pad.keys
                 }
                 blockCoast = false
+                picturePanned = false
                 touchScrolled = false
                 pictureSlid = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
@@ -1244,9 +1303,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                               safeAreaInsets.right, safeAreaInsets.bottom),
                     wheel: ScrollMomentum.wheelPerPoint(touchMode),
                     displayScale: traitCollection.displayScale, inputSize: inputSize)
+                translator.setPointerSpeed(PointerSpeed.value)
             } else if touchIds.count > 2 {
                 if explicitHold || heldButtons.contains(1) { suppressThreeFingerTap = true }
                 blockCoast = true
+                picturePanned = false
             }
         }
         if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
@@ -1259,7 +1320,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             switch event {
             case .highResScroll where oneFinger, .viewportChanged where oneFinger: pictureSlid = true
             case .highResScroll: touchScrolled = true
-            case .viewportChanged: blockCoast = true
+            case let .viewportChanged(zoom, _, _):
+                blockCoast = true
+                picturePanned = touchIds.count == 2
+                if abs(CGFloat(zoom) - currentZoom) > 0.002 { pinched = ProcessInfo.processInfo.systemUptime }
             default: break
             }
         }
@@ -1320,7 +1384,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
         }
         if !forwarded.isEmpty {
-            onInputEvents?(forwarded)
+            onInputEvents?(fetchCursor(for: forwarded))
             if selection.ended(after: forwarded, now: ProcessInfo.processInfo.systemUptime) {
                 // A pad does not show where the pointer is, so the button stays near the picture's lower edge.
                 let picture = effectiveCanvasSize
@@ -1413,6 +1477,13 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         guard !active.isEmpty else { return }
         routeTouches(active, phase: UInt8(FD_TOUCH_PHASE_CANCELLED), event: event)
+    }
+}
+
+extension VideoCanvasUIView: UIPointerInteractionDelegate {
+    /// The pointer of a real mouse would show twice.
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        cursor.drawn == .here ? .hidden() : nil
     }
 }
 
