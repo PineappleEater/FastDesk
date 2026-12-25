@@ -13,8 +13,8 @@ android {
         applicationId = "com.fastdesk.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 54
-        versionName = "0.3.23"
+        versionCode = 55
+        versionName = "0.3.24"
 
         // Keep upgrade smoke tests separate from real pairings and installed builds.
         providers.gradleProperty("fastdeskUpgradeTestCode").orNull?.let { code ->
