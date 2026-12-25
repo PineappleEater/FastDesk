@@ -95,6 +95,20 @@ const BBR_PAUSE: Duration = Duration::from_millis(150);
 const FEC_GROUP_OVER_UDP_RELAY: u8 = 10;
 const RATE_WINDOW: Duration = Duration::from_millis(400);
 
+/// The loss of a picture shows when the next one arrives. After the last one of a movement, or a
+/// letter typed on a still screen, none follows soon. Packets get lost in bursts, so the copies
+/// leave a little later.
+fn send_again_unless_followed(conn: Connection, picture: Bytes, frame_id: u32, latest: Arc<AtomicU32>) {
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if latest.load(Ordering::Relaxed) != frame_id || conn.send_datagram(picture.clone()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 fn selected_rtt(conn: &Connection) -> Option<Duration> {
     conn.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt()).filter(|rtt| !rtt.is_zero())
 }
@@ -467,6 +481,7 @@ impl CoreFrameSink {
             //    -> ZERO datagram burst loss over TCP-backed Relay, ZERO 25% FEC bandwidth tax, 100+ FPS!
             let mut active_stream: Option<(u32, SendStream)> = None;
             let (mut over_tcp, mut relayed) = (true, true);
+            let latest = Arc::new(AtomicU32::new(0));
             let mut last_path_check_gen = 0u32;
             let mut frames_since_path_check = 0u32;
             let mut keyframe_leaving = false;
@@ -543,6 +558,10 @@ impl CoreFrameSink {
                     }
                     let dgrams = packetize_video_frame(meta, &payload, shard_cap, fec_g);
                     let total = dgrams.len();
+                    latest.store(meta.frame_id, Ordering::Relaxed);
+                    if total == 1 {
+                        send_again_unless_followed(conn.clone(), dgrams[0].clone(), meta.frame_id, Arc::clone(&latest));
+                    }
                     queue.pushed(dgrams.iter().map(Bytes::len).sum(), Instant::now());
                     let data_cnt = dgrams
                         .iter()
@@ -3214,6 +3233,37 @@ mod tests {
             builder = builder.alpns(vec![a.to_vec()]);
         }
         builder.bind().await.expect("bind local iroh endpoint")
+    }
+
+    #[tokio::test]
+    async fn a_picture_that_none_follows_is_sent_again() {
+        let host = bind_local_endpoint(Some(b"t")).await;
+        let phone = bind_local_endpoint(None).await;
+        let (there, here) = tokio::join!(phone.connect(host.addr(), b"t"), async { host.accept().await.unwrap().await });
+        let (there, sink) = (there.unwrap(), CoreFrameSink::new(here.unwrap(), 4));
+        let send = |size: usize| {
+            let meta = VideoFrameMeta { frame_id: 0, codec: VideoCodec::Hevc, flags: 0, capture_ts_us: 0 };
+            sink.send_video_frame(meta, &vec![5; size]).unwrap();
+        };
+        // A movement of ten pictures, then one letter, then something larger.
+        for _ in 0..10 {
+            send(300);
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        send(300);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        send(5_000);
+        let mut seen: std::collections::BTreeMap<u32, usize> = Default::default();
+        while let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(200), there.read_datagram()).await {
+            if let Some(ParsedMediaDatagram::VideoShard { header, .. }) = parse_media_datagram(raw) {
+                *seen.entry(header.frame_id).or_default() += 1;
+            }
+        }
+        let (first, large) = (*seen.keys().next().unwrap(), seen.len() - 1);
+        let counts: Vec<usize> = seen.into_values().collect();
+        assert_eq!(counts.len(), 12, "from {first}");
+        assert_eq!((&counts[..9], &counts[9..large]), (&[1; 9][..], &[3, 3][..]), "{counts:?}");
+        assert!(counts[large] >= 5 && counts[large] <= 8, "{counts:?}");
     }
 
     #[tokio::test]
