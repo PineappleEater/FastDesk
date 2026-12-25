@@ -205,12 +205,13 @@ impl Keeper {
     }
 
     fn rest(&self) {
-        lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.place, Instant::now());
+        lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.place, Duration::from_secs(60), Instant::now());
     }
 
-    /// Whether UDP reaches the relay depends on the network as well.
+    /// Whether UDP reaches the relay depends on the network as well. Looking for it does not
+    /// disturb the picture, and a long line is much better with it, so look again soon.
     fn rest_udp(&self) {
-        lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.udp_place(), Instant::now());
+        lines::rests().lock().unwrap_or_else(|e| e.into_inner()).add(&self.udp_place(), Duration::from_secs(10), Instant::now());
     }
 
     fn udp_place(&self) -> String {

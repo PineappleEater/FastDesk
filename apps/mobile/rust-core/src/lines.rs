@@ -561,16 +561,18 @@ pub(crate) async fn scout(target: &Target, alpn: &[u8], relay_ms: Option<u32>) -
     Err(format!("direct path loses {} %, {} ms", trial.lost_percent, trial.rtt_ms))
 }
 
-/// How long to leave direct paths to a computer alone after one was no good.
+/// How long to leave a kind of path to a computer alone after it was no good.
 #[derive(Default)]
 pub(crate) struct Rests(HashMap<String, (Instant, Duration)>);
 
 impl Rests {
-    const FIRST: Duration = Duration::from_secs(60);
     const LONGEST: Duration = Duration::from_secs(30 * 60);
+    /// Nothing went wrong for so long that the next time counts as the first.
+    const FORGOTTEN: Duration = Duration::from_secs(10 * 60);
 
-    pub fn add(&mut self, place: &str, now: Instant) {
-        let next = self.0.get(place).map_or(Self::FIRST, |(_, last)| (*last * 3).min(Self::LONGEST));
+    pub fn add(&mut self, place: &str, first: Duration, now: Instant) {
+        let recent = self.0.get(place).filter(|(until, _)| now < *until + Self::FORGOTTEN);
+        let next = recent.map_or(first, |(_, last)| (*last * 3).min(Self::LONGEST));
         self.0.insert(place.into(), (now + next, next));
     }
 
@@ -626,13 +628,17 @@ mod tests {
         assert!(rests.is_over("a", now));
         let mut waits = Vec::new();
         for _ in 0..6 {
-            rests.add("a", now);
+            rests.add("a", Duration::from_secs(60), now);
             waits.push(rests.0["a"].1.as_secs());
         }
         assert_eq!(waits, [60, 180, 540, 1620, 1800, 1800]);
         assert!(!rests.is_over("a", now + Duration::from_secs(1799)));
         assert!(rests.is_over("a", now + Duration::from_secs(1800)));
         assert!(rests.is_over("b", now));
+        rests.add("a", Duration::from_secs(60), now + Duration::from_secs(1800 + 599));
+        assert_eq!(rests.0["a"].1.as_secs(), 1800);
+        rests.add("a", Duration::from_secs(60), now + Duration::from_secs(1800 + 599 + 1800 + 600));
+        assert_eq!(rests.0["a"].1.as_secs(), 60);
         rests.forget("a");
         assert!(rests.is_over("a", now));
     }
