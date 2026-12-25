@@ -175,14 +175,6 @@ impl Cursor {
         }
     }
 
-    /// Puts the mouse somewhere without a finger. The next motion takes it there.
-    pub fn put(&mut self, at: (f64, f64), now: Instant) {
-        if self.leads() {
-            self.begin_stroke(now);
-            self.go(at, now);
-        }
-    }
-
     /// What an older computer says while watched. Only it knows where its mouse is.
     pub fn watched_at(&mut self, at: (f64, f64)) {
         if self.place.is_none() {
@@ -309,10 +301,6 @@ pub fn report(place: CursorPlace, at: (f64, f64), shape: u32) {
 
 pub fn watched_at(at: (f64, f64)) {
     change(|cursor| cursor.watched_at(at));
-}
-
-pub fn put(at: (f64, f64)) {
-    change(|cursor| cursor.put(at, Instant::now()));
 }
 
 pub fn steer(events: &[MoonlightInputEvent], desktop: (u32, u32)) -> Vec<MoonlightInputEvent> {
@@ -522,7 +510,6 @@ mod tests {
         let now = stage.now();
         assert_eq!(stage.cursor.steer(&tap, DESKTOP, now), tap);
         assert_eq!(stage.rest(0).at, (0.1, 0.9));
-        stage.cursor.put((0.7, 0.6), now);
-        assert!(matches!(stage.stroke(1, 20)[0], MouseMoveAbs { x: 22720, y: 9600, .. }));
+        assert!(matches!(stage.stroke(1, 20)[0], MouseMoveAbs { x: 3520, y: 14400, .. }));
     }
 }

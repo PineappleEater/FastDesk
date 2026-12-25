@@ -1,5 +1,6 @@
 package com.fastdesk.mobile
 
+import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -111,18 +112,29 @@ internal fun ValueSlider(title: String, value: String, modifier: Modifier = Modi
 
 /** The speed of the input mode in use, on the home screen and while connected. The other modes keep theirs. */
 @Composable
-internal fun ScrollSpeedRow(mode: TouchControlMode, modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) {
+internal fun ScrollSpeedRow(mode: TouchControlMode, modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) =
+    SpeedRow(words("滚动速度", "Scroll speed"), mode, ScrollSpeed.range, steps = 10, { ScrollSpeed.get(it, mode) },
+        { prefs, speed -> ScrollSpeed.set(prefs, mode, speed) }, modifier, onChange)
+
+/** The same for both trackpads. */
+@Composable
+internal fun PointerSpeedRow(modifier: Modifier = Modifier, onChange: (Float) -> Unit = {}) =
+    SpeedRow(words("鼠标速度", "Mouse speed"), Unit, PointerSpeed.range, steps = 5, PointerSpeed::get, PointerSpeed::set, modifier, onChange)
+
+@Composable
+private fun SpeedRow(title: String, of: Any, range: ClosedFloatingPointRange<Float>, steps: Int, get: (SharedPreferences) -> Float,
+                     set: (SharedPreferences, Float) -> Unit, modifier: Modifier, onChange: (Float) -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
-    var speed by remember(mode) { mutableFloatStateOf(ScrollSpeed.get(prefs, mode)) }
-    ValueSlider(words("滚动速度", "Scroll speed"), java.text.DecimalFormat("0.##").format(speed) + "×", modifier) { spoken ->
-        Slider(value = speed, valueRange = ScrollSpeed.range, steps = 10,
+    var speed by remember(of) { mutableFloatStateOf(get(prefs)) }
+    ValueSlider(title, java.text.DecimalFormat("0.##").format(speed) + "×", modifier) { spoken ->
+        Slider(value = speed, valueRange = range, steps = steps,
             onValueChange = {
                 speed = it
                 onChange(it)
             },
             colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
-            onValueChangeFinished = { ScrollSpeed.set(prefs, mode, speed) },
+            onValueChangeFinished = { set(prefs, speed) },
             modifier = spoken)
     }
 }

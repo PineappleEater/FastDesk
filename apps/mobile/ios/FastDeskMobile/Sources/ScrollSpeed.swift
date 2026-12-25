@@ -25,3 +25,14 @@ enum ScrollSpeed {
         return CGFloat(saved == 0 ? standard(mode) : min(range.upperBound, max(range.lowerBound, saved)))
     }
 }
+
+/// How far the mouse goes for a finger on a trackpad. The setting of the computer has no part in it,
+/// because the phone says where the mouse is.
+enum PointerSpeed {
+    static let key = "remote.pointerSpeed"
+    static let range = 0.5...2.0
+    static var value: Double {
+        let saved = UserDefaults.standard.double(forKey: key)
+        return saved == 0 ? 1 : min(range.upperBound, max(range.lowerBound, saved))
+    }
+}

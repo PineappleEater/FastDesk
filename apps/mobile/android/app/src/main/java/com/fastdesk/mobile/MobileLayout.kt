@@ -107,20 +107,44 @@ internal data class TypingViewport(val zoom: Float, val x: Float, val y: Float) 
             return ((0.5f - point) * image).coerceIn(-bound, bound)
         }
 
+        /** How far from the middle a point gets before the picture moves to keep it in view, as a part
+         * of the view. */
+        private const val ROOM = .3f
+
         /** Where to move the picture after the pointer or the caret moved. Null while it is well in
          * view, so the picture rests while someone types or moves the pointer a little. */
         fun following(pointX: Float, pointY: Float, w: Float, h: Float, imageW: Float, imageH: Float,
-                      panX: Float, panY: Float, room: Float = FollowStyle.EDGE.room): Pair<Float, Float>? {
+                      panX: Float, panY: Float): Pair<Float, Float>? {
             // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
             fun moved(point: Float, image: Float, pan: Float, span: Float): Float {
                 val at = (point - 0.5f) * image + pan
-                val near = at.coerceIn(-span * room, span * room)
+                val near = at.coerceIn(-span * ROOM, span * ROOM)
                 val bound = ((image - span) / 2f).coerceAtLeast(0f)
-                return if (abs(at - near) < 0.5f) pan else (pan + near - at).coerceIn(-bound, bound)
+                return if (at == near) pan else (pan + near - at).coerceIn(-bound, bound)
             }
             val x = moved(pointX, imageW, panX, w)
             val y = moved(pointY, imageH, panY, h)
-            return if (abs(x - panX) < 1f && abs(y - panY) < 1f) null else x to y
+            return if (abs(x - panX) < 0.01f && abs(y - panY) < 0.01f) null else x to y
+        }
+
+        /** Where the picture belongs next when it always follows. At home the mouse is as far across
+         * the view as it is across the desktop. Then both arrive at the edge together, and the picture
+         * never has to catch up. Two fingers may have put it elsewhere. That fades as the mouse moves
+         * on, slower than the mouse itself, which therefore never seems to turn back. */
+        fun carried(oldX: Float, oldY: Float, x: Float, y: Float, w: Float, h: Float, imageW: Float, imageH: Float,
+                    panX: Float, panY: Float): Pair<Float, Float> {
+            fun axis(old: Float, point: Float, image: Float, pan: Float, span: Float): Float {
+                val overflow = (image - span).coerceAtLeast(0f)
+                val home = (0.5f - point) * overflow
+                val away = pan - (0.5f - old) * overflow
+                val step = abs(point - old) * minOf(image, span) * 0.5f
+                if (abs(away) <= step) return home
+                val next = home + if (away > 0) away - step else away + step
+                // It must not leave the view meanwhile.
+                val at = (point - 0.5f) * image + next
+                return next + at.coerceIn(-span * 0.46f, span * 0.46f) - at
+            }
+            return axis(oldX, x, imageW, panX, w) to axis(oldY, y, imageH, panY, h)
         }
     }
 }

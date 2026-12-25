@@ -416,6 +416,7 @@ struct InputPanel: View {
                 }
             }
             .pickerStyle(.segmented)
+            if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
             HStack(spacing: 8) {
@@ -493,7 +494,7 @@ extension FollowStyle {
     }
 
     var detail: String {
-        self == .always ? mobileActionLabel("鼠标保持在画面中间附近", "Keeps the mouse near the middle")
+        self == .always ? mobileActionLabel("画面跟着鼠标一起移动", "The picture moves together with the mouse")
             : mobileActionLabel("鼠标靠近边缘时才移动画面", "Moves the picture when the mouse gets close to the edge")
     }
 }
@@ -504,6 +505,17 @@ struct TapMagnetRow: View {
 
     var body: some View {
         Toggle(mobileActionLabel("吸附小按钮", "Reach small buttons"), isOn: $enabled)
+    }
+}
+
+struct PointerSpeedRow: View {
+    @AppStorage(PointerSpeed.key) private var speed = 1.0
+
+    var body: some View {
+        let title = mobileActionLabel("鼠标速度", "Mouse speed")
+        ValueSlider(title: title, text: speed.formatted(.number.precision(.fractionLength(0...2))) + "×") {
+            Slider(value: $speed, in: PointerSpeed.range, step: 0.25) { Text(title) }
+        }
     }
 }
 

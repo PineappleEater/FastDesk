@@ -656,6 +656,19 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetViewport(
     }
 }
 
+/// Scales the motion of the pointer on the trackpads. 1 is the usual speed.
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetPointerSpeed(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    speed: jfloat,
+) {
+    if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.trackpad_sensitivity = speed.clamp(0.25, 4.0);
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchProcessJson(
     mut env: JNIEnv,
@@ -1170,17 +1183,6 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursorShape(
     crate::cursor::shape(id as u32)
         .and_then(|bytes| env.byte_array_from_slice(&bytes).ok())
         .map_or(std::ptr::null_mut(), |array| array.into_raw())
-}
-
-/// Puts the mouse there with the next motion.
-#[no_mangle]
-pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_cursorPut(
-    _env: JNIEnv,
-    _cls: JClass,
-    x: jni::sys::jdouble,
-    y: jni::sys::jdouble,
-) {
-    crate::cursor::put((x, y));
 }
 
 #[no_mangle]

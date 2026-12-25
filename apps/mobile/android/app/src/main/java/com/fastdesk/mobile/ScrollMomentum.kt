@@ -173,6 +173,16 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     }
 }
 
+/** How far the mouse goes for a finger on a trackpad. The setting of the computer has no part in it,
+ * because the phone says where the mouse is. */
+internal object PointerSpeed {
+    val range = 0.5f..2f
+    private const val KEY = "remote.pointerSpeed"
+
+    fun get(prefs: SharedPreferences) = prefs.getFloat(KEY, 1f).coerceIn(range)
+    fun set(prefs: SharedPreferences, speed: Float) = prefs.edit().putFloat(KEY, speed).apply()
+}
+
 /** Kept on this phone for every computer, and separately for each input mode: a finger on the full
  * screen travels much further than one on a small pad. */
 internal object ScrollSpeed {

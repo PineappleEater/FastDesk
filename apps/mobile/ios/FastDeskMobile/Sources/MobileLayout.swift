@@ -113,29 +113,64 @@ struct TypingViewport {
         return CGPoint(x: offset(point.x, picture.width, area.width), y: offset(point.y, picture.height, area.height))
     }
 
+    /// How far from the middle a point gets before the picture moves to keep it in view, as a part of
+    /// the view.
+    static let room: CGFloat = 0.3
+
     /// Where to move the picture after the pointer or the caret moved. Nil while it is well in view,
     /// so the picture rests while someone types or moves the pointer a little.
-    static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize,
-                          room: CGFloat = FollowStyle.edge.room) -> CGPoint? {
+    static func following(_ point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize, room: CGFloat = room) -> CGPoint? {
         // Only as far as needed: the picture then follows a moving mouse evenly instead of in leaps.
         func moved(_ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> CGFloat {
             let at = (point - 0.5) * length + pan
             let near = min(span * room, max(-span * room, at))
             let overflow = max(0, (length - span) / 2)
-            return abs(at - near) < 0.5 ? pan : max(-overflow, min(overflow, pan + near - at))
+            return at == near ? pan : max(-overflow, min(overflow, pan + near - at))
         }
         let next = CGPoint(x: moved(point.x, picture.width, pan.x, area.width), y: moved(point.y, picture.height, pan.y, area.height))
-        return abs(next.x - pan.x) < 1 && abs(next.y - pan.y) < 1 ? nil : next
+        return abs(next.x - pan.x) < 0.01 && abs(next.y - pan.y) < 0.01 ? nil : next
+    }
+
+    /// Where the picture belongs when it always follows: the mouse is as far across the view as it is
+    /// across the desktop. Then both arrive at the edge together, and the picture never has to catch up.
+    static func home(_ point: CGPoint, picture: CGSize, in area: CGSize) -> CGPoint {
+        CGPoint(x: (0.5 - point.x) * max(0, picture.width - area.width), y: (0.5 - point.y) * max(0, picture.height - area.height))
+    }
+
+    /// The next step on the way there. Two fingers may have put the picture elsewhere. That fades as
+    /// the mouse moves on, slower than the mouse itself, which therefore never seems to turn back.
+    static func carried(from old: CGPoint, to point: CGPoint, picture: CGSize, pan: CGPoint, in area: CGSize) -> CGPoint {
+        func axis(_ old: CGFloat, _ point: CGFloat, _ length: CGFloat, _ pan: CGFloat, _ span: CGFloat) -> CGFloat {
+            let overflow = max(0, length - span)
+            let away = pan - (0.5 - old) * overflow
+            let step = abs(point - old) * min(length, span) * 0.5
+            guard abs(away) > step else { return (0.5 - point) * overflow }
+            let next = (0.5 - point) * overflow + (away > 0 ? away - step : away + step)
+            // It must not leave the view meanwhile.
+            let at = (point - 0.5) * length + next, edge = span * 0.46
+            return next + min(edge, max(-edge, at)) - at
+        }
+        return CGPoint(x: axis(old.x, point.x, picture.width, pan.x, area.width),
+                       y: axis(old.y, point.y, picture.height, pan.y, area.height))
+    }
+}
+
+/// How the mouse lies over the picture. On a phone its real size can be a tenth of an inch, so it
+/// does not get smaller than what the eye finds.
+enum CursorPlacement {
+    static let smallest: CGFloat = 24
+
+    static func frame(size: CGSize, hot: CGPoint, span: CGFloat, at point: CGPoint, picture: CGRect) -> CGRect {
+        let scale = max(span * picture.width / size.width, smallest / max(size.width, size.height))
+        return CGRect(x: picture.minX + point.x * picture.width - hot.x * scale,
+                      y: picture.minY + point.y * picture.height - hot.y * scale,
+                      width: size.width * scale, height: size.height * scale)
     }
 }
 
 /// When an enlarged picture moves along with the mouse.
 enum FollowStyle: String, CaseIterable {
     case always, edge
-
-    /// How far from the middle the mouse gets before the picture moves, as a part of the view. Even
-    /// `always` leaves some room, so that the picture rests during small movements.
-    var room: CGFloat { self == .always ? 0.1 : 0.3 }
 }
 
 /// The colors along the top edge of the picture. They go on behind the camera, where the picture

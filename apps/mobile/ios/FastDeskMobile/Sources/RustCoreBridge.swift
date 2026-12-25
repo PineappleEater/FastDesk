@@ -758,6 +758,32 @@ enum RustCoreBridge {
                              caret: at[2] < 0 ? nil : CGPoint(x: CGFloat(at[2]), y: CGFloat(at[3])))
     }
 
+    /// The mouse of the computer, as a fraction of the desktop.
+    struct RemoteCursor: Equatable {
+        enum Drawn: UInt8 {
+            /// The computer has it in the picture. Its position arrives later than the finger moves.
+            case inPicture, here
+            /// An app hides it, or it is on another display.
+            case nowhere
+        }
+        var at = CGPoint(x: 0.5, y: 0.5)
+        var drawn = Drawn.inPicture
+        var shape: UInt32 = 0
+    }
+
+    static func remoteCursor() -> RemoteCursor {
+        var now = FdCursor()
+        _ = fastdesk_mobile_cursor(&now)
+        return RemoteCursor(at: CGPoint(x: now.x, y: now.y), drawn: .init(rawValue: now.drawn) ?? .inPicture, shape: now.shape)
+    }
+
+    static func remoteCursorShape(_ id: UInt32) -> CursorShape? {
+        let buffer = fastdesk_mobile_cursor_shape(id)
+        defer { fastdesk_mobile_free_bytes(buffer) }
+        guard let ptr = buffer.ptr, buffer.len > 12 else { return nil }
+        return CursorShape(Data(bytes: ptr, count: buffer.len))
+    }
+
     static func coreUnlockDesktop(password: String) async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = password.withCString { cPw in
@@ -1082,6 +1108,11 @@ final class TouchTranslatorWrapper {
         fastdesk_mobile_touch_set_input_size(handle, Float(inputSize.width), Float(inputSize.height))
         fastdesk_mobile_touch_configure_ios(handle, UInt64(hold * 1000), Float(slop), Float(edge), Float(wheel),
                                            Float(displayScale), Float(inputSize.height))
+    }
+
+    func setPointerSpeed(_ speed: Double) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_set_pointer_speed(handle, Float(speed))
     }
 
     var needsReleaseTick: Bool {

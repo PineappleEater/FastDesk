@@ -923,6 +923,13 @@ pub extern "C" fn fastdesk_mobile_touch_configure_ios(
 }
 
 #[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_set_pointer_speed(ptr: *mut FdTouchTranslator, speed: f32) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        t.0.trackpad_sensitivity = speed.clamp(0.25, 4.0);
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_pending_release(ptr: *const FdTouchTranslator) -> bool {
     unsafe { ptr.as_ref() }.is_some_and(|t| t.0.needs_release_tick())
 }
@@ -1427,12 +1434,6 @@ pub extern "C" fn fastdesk_mobile_cursor_shape(id: u32) -> FdByteBuffer {
     let boxed = crate::cursor::shape(id).unwrap_or_default().into_boxed_slice();
     let len = boxed.len();
     FdByteBuffer { ptr: Box::into_raw(boxed) as *mut u8, len, error: null_mut() }
-}
-
-/// Puts the mouse there with the next motion.
-#[no_mangle]
-pub extern "C" fn fastdesk_mobile_cursor_put(x: f64, y: f64) {
-    crate::cursor::put((x, y));
 }
 
 /// Waits for the answer of the host.

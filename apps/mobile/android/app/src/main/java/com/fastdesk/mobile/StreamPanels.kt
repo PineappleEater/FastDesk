@@ -197,10 +197,11 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
+    onPointerSpeed: (Float) -> Unit, onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
+    if (mode != TouchControlMode.DIRECT_TOUCH) PointerSpeedRow(onChange = onPointerSpeed)
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         var styles by remember { mutableStateOf(false) }
