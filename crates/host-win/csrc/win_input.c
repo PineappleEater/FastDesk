@@ -233,10 +233,13 @@ void fd_host_win_mouse_move_abs_in_rect(
         mw = scr_w;
         mh = scr_h;
     }
-    double px = (double)ml + nx * (double)(mw - 1);
-    double py = (double)mt + ny * (double)(mh - 1);
-    LONG abs_x = (LONG)(((px - (double)v_x) * 65535.0) / (double)(v_w > 1 ? (v_w - 1) : 1) + 0.5);
-    LONG abs_y = (LONG)(((py - (double)v_y) * 65535.0) / (double)(v_h > 1 ? (v_h - 1) : 1) + 0.5);
+    // The middle of the pixel: the system cuts off the rest, and at its edge ends up one pixel before.
+    int px = (int)(nx * (double)mw + 0.5);
+    int py = (int)(ny * (double)mh + 0.5);
+    if (px > mw - 1) px = mw - 1;
+    if (py > mh - 1) py = mh - 1;
+    LONG abs_x = (LONG)(((double)(ml + px - v_x) + 0.5) * 65536.0 / (double)v_w);
+    LONG abs_y = (LONG)(((double)(mt + py - v_y) + 0.5) * 65536.0 / (double)v_h);
     if (abs_x < 0) abs_x = 0;
     if (abs_x > 65535) abs_x = 65535;
     if (abs_y < 0) abs_y = 0;
