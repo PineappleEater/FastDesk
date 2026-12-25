@@ -250,14 +250,17 @@ internal fun GestureText(modifier: Modifier = Modifier) {
             words("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
                 "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."),
         words("触控板：像电脑", "Pad: like a laptop") to
-            words("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键：轻点单击，按住到震动后用另一手移动，就是拖动。",
-                "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Tap one to click. To drag, hold it until it vibrates and move another finger."),
+            words("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
+                "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
         words("全屏触控板", "Full trackpad") to
             words("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
                 "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."),
         words("画面和触控板都可以", "On both") to
             words("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
-                "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard.")
+                "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."),
+        words("三指滑动：屏幕任意位置", "Three fingers: anywhere on the screen") to
+            words("上滑显示所有窗口，下滑返回。\nWindows：下滑显示桌面，左右滑切换窗口，手指不抬起可以继续选。四指左右滑切换虚拟桌面。\nMac：下滑显示当前 App 的窗口，左右滑切换桌面和全屏 App。",
+                "Swipe up to see all windows and down to go back.\nWindows: swipe down for the desktop and sideways to switch windows. Keep the fingers down to choose another one. Four fingers sideways switch desktops.\nMac: swipe down for the windows of the app and sideways to switch desktops and full-screen apps.")
     )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         sections.forEach { (title, text) ->

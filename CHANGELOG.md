@@ -4,9 +4,17 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Swipe with three fingers anywhere on the screen of the phone or tablet, and the computer does what its own trackpad would. Up shows all windows and down goes back. On Windows, down shows the desktop and sideways switches windows, and four fingers sideways switch desktops. On a Mac, down shows the windows of the app and sideways goes to the next space or full-screen app.
+
 ### Changed
 
-- The left and right keys beside the trackpad click when the finger lifts instead of on the first touch, so a thumb that rests on them or brushes over them no longer clicks. Sliding away cancels. Holding a key for a quarter of a second presses it with a vibration, to drag with another finger.
+- The left and right keys are now part of the trackpad, as on a laptop. A finger slides across them to move the pointer. One that rests on a key for a quarter of a second presses it, with a vibration, and a short touch no longer clicks. The same finger or another one can then drag.
+
+### Fixed
+
+- A Mac now takes Ctrl with the arrow keys, F11 and the other function keys from a distance. Mission Control, the windows of the app, switching spaces and showing the desktop did not react to them. The swipes need this version on the Mac.
 
 ## [0.3.25] - 2026-12-25
 

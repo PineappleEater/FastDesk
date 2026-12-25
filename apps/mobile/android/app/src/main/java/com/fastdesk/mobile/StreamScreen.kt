@@ -492,9 +492,8 @@ fun StreamScreen(
 
     var surfaceSize by remember { mutableStateOf(1080f to 1920f) }
 
-    // The mouse keys beside the pad, see [KeyTouch].
-    var keysDown by remember { mutableStateOf(emptySet<Int>()) }
-    var keysTouched by remember { mutableStateOf(emptySet<Int>()) }
+    // The mouse keys and the strip in use, with the bits of [NativeCore.touchState].
+    var padLight by remember { mutableIntStateOf(0) }
 
     fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
         if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
@@ -504,23 +503,17 @@ fun StreamScreen(
         copyAt = if (onPicture) Offset(lastFinger[0], lastFinger[1]) else Offset(width / 2, height)
     }
 
-    fun mouseKey(button: Int, held: Boolean) {
+    /** A screen reader has no finger to rest on a mouse key. */
+    fun clickKey(button: Int) {
         momentum.stop()
         copyAt = null
-        if (held == (button in keysDown) || (held && !inputDispatcher.enabled)) return
-        keysDown = if (held) keysDown + button else keysDown - button
-        if (button != BUTTON_LEFT) {
-            val event = listOf(MoonlightInputEventDto(kind = "mouse_button",
-                action = if (held) BUTTON_ACTION_PRESS else BUTTON_ACTION_RELEASE, button = button))
-            if (held) inputDispatcher.sendEvents(event) else inputDispatcher.sendReleaseEvents(event)
-            return
+        fun send(action: Int) = inputDispatcher.sendEvents(listOf(MoonlightInputEventDto(kind = "mouse_button", action = action, button = button)))
+        send(BUTTON_ACTION_PRESS)
+        scope.launch {
+            // Some programs look at the button only once per picture.
+            delay(50)
+            send(BUTTON_ACTION_RELEASE)
         }
-        val raw = NativeCore.touchSetDragLockJson(touchHandle, held)
-        val events = runCatching {
-            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw)
-        }.getOrDefault(emptyList())
-        if (held) inputDispatcher.sendEvents(events) else inputDispatcher.sendReleaseEvents(events)
-        offerCopyAfter(events)
     }
 
     fun applyTouch(events: List<MoonlightInputEventDto>) {
@@ -534,12 +527,37 @@ fun StreamScreen(
         offerCopyAfter(events)
     }
 
-    /** Glass has no button to feel, so a finger that clicks gets a light tap back. A real mouse has its own click. */
+    /** Glass has no button to feel, so a finger that clicks gets a light tap back, and so do the swipes
+     * that arrive as keys. A real mouse has its own click. */
     fun applyFingers(events: List<MoonlightInputEventDto>) {
-        if (events.any { it.kind == "mouse_button" && it.action == BUTTON_ACTION_PRESS && it.button in BUTTON_LEFT..BUTTON_RIGHT }) {
+        if (events.any { (it.kind == "mouse_button" && it.action == BUTTON_ACTION_PRESS && it.button in BUTTON_LEFT..BUTTON_RIGHT)
+                || (it.kind == "keyboard" && it.down) }) {
             touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
+        padLight = NativeCore.touchState(touchHandle) and 7
         applyTouch(events)
+    }
+
+    /** What the fingers of [event] do. [dx] and [dy] lead from its origin to that of the pad. */
+    fun readFingers(event: MotionEvent, dx: Float = 0f, dy: Float = 0f, brake: Boolean = false,
+                    place: (Float, Float) -> PadPlace?): List<MoonlightInputEventDto> {
+        val action = event.actionMasked
+        val points = List(event.pointerCount) { i ->
+            val changed = i == event.actionIndex
+            val phase = when {
+                brake -> "Cancelled"
+                action == MotionEvent.ACTION_DOWN || (action == MotionEvent.ACTION_POINTER_DOWN && changed) -> "Began"
+                action == MotionEvent.ACTION_UP || (action == MotionEvent.ACTION_POINTER_UP && changed) -> "Ended"
+                action == MotionEvent.ACTION_CANCEL -> "Cancelled"
+                else -> "Moved"
+            }
+            val (x, y) = event.getX(i) + dx to event.getY(i) + dy
+            if (phase == "Began") place(x, y)?.let { NativeCore.touchLand(touchHandle, event.getPointerId(i), it.code) }
+            TouchPointDto(id = event.getPointerId(i), x = x, y = y, phase = phase)
+        }
+        val raw = NativeCore.touchProcessJson(touchHandle,
+            NativeCore.json.encodeToString(ListSerializer(TouchPointDto.serializer()), points), event.eventTime)
+        return runCatching { NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw) }.getOrDefault(emptyList())
     }
     SideEffect {
         momentum.pan = { dx, dy ->
@@ -556,7 +574,7 @@ fun StreamScreen(
 
     fun releaseTouches() {
         momentum.stop()
-        keysDown.forEach { mouseKey(it, false) }
+        padLight = 0
         resetTouchOverlayState?.invoke()
         val raw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
         if (raw != "[]") {
@@ -690,16 +708,8 @@ fun StreamScreen(
             showClipboard = false
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
-            val rightDown = BUTTON_RIGHT in keysDown
-            keysDown = emptySet()
+            padLight = 0
             val touchReleases = buildList {
-                if (rightDown) add(MoonlightInputEventDto(kind = "mouse_button", action = BUTTON_ACTION_RELEASE, button = BUTTON_RIGHT))
-                val dragRaw = NativeCore.touchSetDragLockJson(touchHandle, false)
-                if (dragRaw != "[]") {
-                    runCatching {
-                        NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(dragRaw)
-                    }.getOrNull()?.let(::addAll)
-                }
                 val modeRaw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
                 if (modeRaw != "[]") {
                     runCatching {
@@ -961,6 +971,7 @@ fun StreamScreen(
         momentum.pageOnly = options.touchMode == TouchControlMode.FULL_TRACKPAD
         NativeCore.touchSetScrollSpeed(touchHandle, momentum.wheelPerPixel)
         NativeCore.touchSetPointerSpeed(touchHandle, PointerSpeed.get(prefs))
+        NativeCore.touchSetRemoteMac(touchHandle, peer.isMacOs())
         glide.release()
         zoom = 1f
         panX = 0f
@@ -1526,7 +1537,8 @@ fun StreamScreen(
     val anchor = remember { TypingAnchor() }
     // Two fingers are placing the picture themselves. A finger on the picture must not have it move
     // away underneath, so there it waits until the finger lifts.
-    fun fingersHoldPicture() = fingers[0] > if (options.touchMode == TouchControlMode.DIRECT_TOUCH) 0 else 1
+    fun fingersHoldPicture() = if (options.touchMode == TouchControlMode.DIRECT_TOUCH) fingers[0] > 0
+        else NativeCore.touchState(touchHandle) shr 8 > 1
     fun pictureSize(): Size {
         val (w, h) = typingArea
         val (streamW, streamH) = latestStreamSize
@@ -1649,9 +1661,7 @@ fun StreamScreen(
     val rightInsetPx by rememberUpdatedState(with(density) { pad.right.dp.roundToPx() })
     // The mouse keys below the pad end its surface early.
     val padEndPx by rememberUpdatedState(with(density) { if (pad.bottom > 0f) pad.keys.dp.roundToPx() else 0 })
-    val mouseKeys = if (landscape) dock.leftKey?.toPixels(density.density) to null
-        else pad.mouseKeys(inputWidth / density.density, inputHeight / density.density)
-            .let { it?.first?.toPixels(density.density) to it?.second?.toPixels(density.density) }
+    val latestPad by rememberUpdatedState(pad)
 
     var pendingOrientation by remember { mutableStateOf<Int?>(null) }
     val originalOrientation = remember(activity) { activity?.requestedOrientation }
@@ -2343,39 +2353,12 @@ fun StreamScreen(
                             }
                         }
 
-                        val pts = mutableListOf<TouchPointDto>()
-                        for (i in 0 until event.pointerCount) {
-                            val phase = when {
-                                momentum.brakeOnly(event) -> "Cancelled"
-                                actionMasked == MotionEvent.ACTION_DOWN ||
-                                    (actionMasked == MotionEvent.ACTION_POINTER_DOWN && i == actionIndex) -> "Began"
-                                actionMasked == MotionEvent.ACTION_UP ||
-                                    (actionMasked == MotionEvent.ACTION_POINTER_UP && i == actionIndex) -> "Ended"
-                                actionMasked == MotionEvent.ACTION_CANCEL -> "Cancelled"
-                                else -> "Moved"
-                            }
-                            pts.add(
-                                TouchPointDto(
-                                    id = event.getPointerId(i),
-                                    x = event.getX(i),
-                                    y = event.getY(i),
-                                    phase = phase
-                                )
-                            )
+                        val scale = density.density
+                        val decoded = readFingers(event, brake = momentum.brakeOnly(event)) { x, y ->
+                            latestPad.place(x / scale, y / scale, v.width / scale, v.height / scale)
                         }
-                        val ptsJson = NativeCore.json.encodeToString(
-                            ListSerializer(TouchPointDto.serializer()),
-                            pts
-                        )
-                        val outJson = NativeCore.touchProcessJson(
-                            touchHandle,
-                            ptsJson,
-                            event.eventTime
-                        )
-                        val decoded = runCatching {
-                            NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(outJson)
-                        }.getOrDefault(emptyList())
-                        momentum.observe(event, decoded, BUTTON_LEFT in keysDown)
+                        val light = NativeCore.touchState(touchHandle)
+                        momentum.observe(event, decoded, holding = light and 1 != 0, strip = light and 4 != 0)
                         val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
                         stripInUse = momentum.pageOnly && !lifted && event.pointerCount == 1 &&
                             (stripInUse || decoded.any { it.kind == "high_res_scroll" })
@@ -2385,23 +2368,25 @@ fun StreamScreen(
                         true
                     }
                 }).apply {
-                    onKey = { button, held -> mouseKey(button, held) }
-                    onTouched = { button, touched -> keysTouched = if (touched) keysTouched + button else keysTouched - button }
+                    onKey = { event, dx, dy ->
+                        if (inputDispatcher.enabled) {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.LEFT_KEY })
+                        }
+                    }
                 }
             },
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
-                surface.place(canvas, listOf(mouseKeys.first, mouseKeys.second)
-                    .map { it?.takeIf { controlsReady } ?: android.graphics.Rect() })
+                surface.place(canvas, dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect())
             },
             modifier = Modifier.fillMaxSize()
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, keysDown, keysTouched,
-                strip = { event -> momentum.strip(event, BUTTON_LEFT in keysDown) }, modifier = placed(canvas))
+            TrackpadControls(pad, landscape, padLight, ::clickKey, placed(canvas))
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, placed(canvas))
-            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, keysDown, keysTouched, placed(it).glass(Corner.medium)) }
+            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, padLight, ::clickKey, placed(it).glass(Corner.medium)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"

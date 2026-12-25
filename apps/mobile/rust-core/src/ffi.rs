@@ -875,6 +875,28 @@ pub extern "C" fn fastdesk_mobile_touch_process(
     write_c_events(events, out_events_ptr, out_capacity)
 }
 
+/// Call before a finger begins on the left key (1), the right key (2) or the scroll strip (3).
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_land(ptr: *mut FdTouchTranslator, id: u32, place: u8) {
+    if let (Some(t), Some(place)) = (unsafe { ptr.as_mut() }, crate::touch::Place::from_code(place)) {
+        t.0.land(id, place);
+    }
+}
+
+/// See `TouchInputTranslator::state_code`.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_state(ptr: *const FdTouchTranslator) -> u32 {
+    unsafe { ptr.as_ref() }.map_or(0, |t| t.0.state_code())
+}
+
+/// Swipes with three fingers do what the trackpad of that computer does.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_touch_set_remote_mac(ptr: *mut FdTouchTranslator, mac: bool) {
+    if let Some(t) = unsafe { ptr.as_mut() } {
+        t.0.remote_mac = mac;
+    }
+}
+
 /// Continues a one-finger slide on the picture after the finger lifts.
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_slide_picture(
@@ -1016,20 +1038,6 @@ pub extern "C" fn fastdesk_mobile_touch_tick_long_press(
         return 0;
     };
     let events = t.0.tick_long_press(now_ms);
-    write_c_events(events, out_events_ptr, out_capacity)
-}
-
-#[no_mangle]
-pub extern "C" fn fastdesk_mobile_touch_set_drag_lock(
-    ptr: *mut FdTouchTranslator,
-    enabled: bool,
-    out_events_ptr: *mut FdInputEvent,
-    out_capacity: usize,
-) -> usize {
-    let Some(t) = (unsafe { ptr.as_mut() }) else {
-        return 0;
-    };
-    let events = t.0.set_drag_lock(enabled);
     write_c_events(events, out_events_ptr, out_capacity)
 }
 

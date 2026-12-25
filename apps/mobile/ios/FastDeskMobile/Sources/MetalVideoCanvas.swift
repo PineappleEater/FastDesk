@@ -400,10 +400,14 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
-    /// A finger scrolls along the side of the full-screen trackpad, or has left it.
-    var onScrollStrip: ((Bool) -> Void)?
-    private var stripInUse = false {
-        didSet { if stripInUse != oldValue { onScrollStrip?(stripInUse) } }
+    /// A mouse key or the scroll strip came into use, or is no longer.
+    var onPadLight: ((PadLight) -> Void)?
+    private var padLight: PadLight = [] {
+        didSet { if padLight != oldValue { onPadLight?(padLight) } }
+    }
+    /// Its trackpad decides what swipes with three fingers do.
+    var remoteMac = false {
+        didSet { translator.setRemoteMac(remoteMac) }
     }
     /// A drag or a double tap ended here and probably selected something.
     var onSelected: ((CGPoint) -> Void)?
@@ -435,8 +439,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var picturePanned = false
     private var pinched: TimeInterval = 0
     private var stoppingTouch: ObjectIdentifier?
-    private var explicitHold = false
-    private var rightKeyDown = false
+    /// A finger rests on the left mouse key.
+    private var explicitHold: Bool { padLight.contains(.leftKey) }
+    /// The last stroke of one finger was on the scroll strip.
+    private var onStrip = false
+    /// The events being sent come from fingers on the glass.
+    private var byFingers = false
     private var currentZoom: CGFloat = 1.0
     /// Where the mouse of the computer is, as a fraction of the desktop, and whether the computer said so
     /// since it was asked. Before that it is a guess.
@@ -558,6 +566,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    // Three fingers belong to the computer, not to undo and paste of this phone.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     deinit {
         RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
@@ -753,7 +764,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     /// Two fingers are placing the picture themselves. A finger on the picture must not have it move
     /// away underneath, so there it waits until the finger lifts.
-    private var fingersHoldPicture: Bool { touchMode == .directTouch ? !touchIds.isEmpty : touchIds.count > 1 }
+    private var fingersHoldPicture: Bool { touchMode == .directTouch ? !touchIds.isEmpty : translator.state.fingers > 1 }
 
     /// The finger, someone at the computer or an app moved the mouse.
     private func cursorChanged() {
@@ -883,13 +894,6 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         blockCoast = true
     }
 
-    func coastStrip(_ distance: CGFloat) {
-        guard !explicitHold else { return }
-        momentum.start(WheelProjection(distance: CGPoint(x: 0, y: distance * ScrollSpeed.strip),
-                                       rate: UIScrollView.DecelerationRate.normal.rawValue),
-                       wheel: ScrollMomentum.wheelPerPoint(touchMode))
-    }
-
     // Both only observe the finger speed, so neither may block the other.
     func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         one is UIPanGestureRecognizer && other is UIPanGestureRecognizer && one.view === self && other.view === self
@@ -898,10 +902,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
         pictureSlid = false
-        if touchMode == .fullTrackpad {
-            // The scroll strip moves the page alone, even while the picture is enlarged.
+        if onStrip {
+            // It moves the page alone, even while the picture is enlarged.
             momentum.start(WheelProjection(velocity: CGPoint(x: 0, y: pan.velocity(in: self).y), rate: ScrollSpeed.coast),
-                           wheel: ScrollMomentum.wheelPerPoint(touchMode))
+                           wheel: ScrollMomentum.wheelPerPoint(touchMode) * (touchMode == .fullTrackpad ? 1 : ScrollSpeed.strip))
             return
         }
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
@@ -992,18 +996,34 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         onThreeFingerTap?()
     }
 
-    /// Glass has no button to feel, so a finger that clicks gets a light tap back.
-    /// A real mouse has its own click and does not pass through here.
+    /// Glass has no button to feel, so a finger that clicks gets a light tap back, and so do the swipes
+    /// that arrive as keys. A real mouse has its own click and does not pass through here.
     private func dispatchTouch(_ events: [DecodedInputEvent]) {
-        let clicked = events.contains { event in
-            if case .mouseButton(pressed: true, button: 1 ... 3) = event { return true }
-            return false
+        var felt = false
+        for event in events {
+            switch event {
+            case .mouseButton(pressed: true, button: 1 ... 3): felt = true
+            case .keyboard(_, down: true, _):
+                felt = true
+                suppressThreeFingerTap = true
+            default: break
+            }
         }
-        if clicked {
+        if felt {
             clickHaptic.impactOccurred()
             clickHaptic.prepare()
         }
+        byFingers = true
         dispatchEvents(events)
+        byFingers = false
+    }
+
+    /// Lights up what the fingers use, once the translator has seen them.
+    private func showPad() {
+        var light = translator.state.light
+        // A tap at the edge of the full-screen trackpad is a click. It scrolls only when the finger moves.
+        if touchMode == .fullTrackpad, !pictureSlid { light.remove(.strip) }
+        padLight = light
     }
 
     private func startLongPressTimerIfNeeded() {
@@ -1016,6 +1036,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
             let nowMs = UInt64(ProcessInfo.processInfo.systemUptime * 1000)
             let evs = self.translator.tickLongPress(nowMs: nowMs)
+            self.showPad()
             self.dispatchTouch(evs)
         }
     }
@@ -1035,7 +1056,6 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if pointerTimer != nil { RustCoreBridge.watchPointer(true) }
         stopScrolling()
         stoppingTouch = nil
-        explicitHold = false
         heldButtons.removeAll()
         endFocus()
         pruneSwallowedTouches()
@@ -1064,9 +1084,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         touchIds.removeAll()
         stopLongPressTimer()
         var releases = translator.setMode(touchMode)
-        releases += translator.setDragLock(false)
-        if rightKeyDown { releases.append(.mouseButton(pressed: false, button: 3)) }
-        rightKeyDown = false
+        showPad()
         releases += Set(indirectButtonMap.values).map { .mouseButton(pressed: false, button: $0) }
         indirectButtonMap.removeAll()
         indirectScrollAccumV = 0
@@ -1078,15 +1096,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         selection = SelectionGuess()
     }
 
-    /// A mouse key beside the pad went down or up.
-    func mouseKey(_ button: UInt8, down: Bool) {
+    /// VoiceOver has no finger to rest on a mouse key. Some programs look at the button only once per picture.
+    func click(_ button: UInt8) {
         stopScrolling()
-        if button == 1 {
-            explicitHold = down
-            dispatchEvents(translator.setDragLock(down))
-        } else if down != rightKeyDown {
-            rightKeyDown = down
-            dispatchEvents([.mouseButton(pressed: down, button: button)])
+        dispatchEvents([.mouseButton(pressed: true, button: button)])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.dispatchEvents([.mouseButton(pressed: false, button: button)])
         }
     }
 
@@ -1110,7 +1125,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             case let .mouseButton(pressed, button):
                 if pressed { heldButtons.insert(button) } else { heldButtons.remove(button) }
                 active = true
-            case .keyboard(_, true, _):
+            // A swipe that shows all windows arrives as keys, but nobody is typing.
+            case .keyboard(_, true, _) where !byFingers:
                 active = true
                 keys = true
             case .highResScroll: active = true
@@ -1127,7 +1143,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// `touched` is where a finger or a real mouse is, as a fraction of the desktop.
     func focusActivity(at touched: CGPoint? = nil, typing: Bool = false) {
         guard typingView == nil, let scale = focusScale, currentZoom == 1 || focusActive else { return }
-        guard heldButtons.isEmpty, indirectButtonMap.isEmpty, touchIds.count < 2 else { return }
+        guard heldButtons.isEmpty, indirectButtonMap.isEmpty, translator.state.fingers < 2 else { return }
         if !focusActive {
             let area = effectiveCanvasSize, fit = fittedVideoSize(in: area)
             let picture = CGSize(width: fit.width * scale, height: fit.height * scale)
@@ -1309,6 +1325,11 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    private func place(of touch: UITouch, at point: CGPoint) -> PadPlace? {
+        // In landscape the left key lies beside this view and passes its touches on.
+        touch.view === self ? padLayout.place(at: point, in: bounds.size) : .leftKey
+    }
+
     private func handleDirectTouches(_ touches: [UITouch], phase: UInt8) {
         guard !touches.isEmpty else { return }
         // Use the hardware sample time. A busy main queue can deliver
@@ -1320,6 +1341,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             let loc = t.location(in: self)
             lastFinger = loc
             let tid = id(for: t)
+            if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let place = place(of: t, at: loc) { translator.land(tid, on: place) }
             pts.append(FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase))
             if phase == UInt8(FD_TOUCH_PHASE_ENDED) || phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
                 let key = ObjectIdentifier(t)
@@ -1339,6 +1361,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 picturePanned = false
                 touchScrolled = false
                 pictureSlid = false
+                onStrip = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
                     slop: touchDefaults.allowableMovement,
                     edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
@@ -1356,20 +1379,23 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             translator.aimTap(at: touches[0].location(in: self)) { TapMagnet.shownPicture(displayLayer) }
         }
         let events = translator.process(points: pts, nowMs: nowMs)
+        let state = translator.state
         // Every other one-finger gesture sends pointer or button events.
-        let oneFinger = touchIds.count == 1
+        let oneFinger = state.fingers == 1
         for event in events {
             switch event {
-            case .highResScroll where oneFinger, .viewportChanged where oneFinger: pictureSlid = true
+            case .highResScroll where oneFinger, .viewportChanged where oneFinger:
+                pictureSlid = true
+                onStrip = state.light.contains(.strip)
             case .highResScroll: touchScrolled = true
             case let .viewportChanged(zoom, _, _):
                 blockCoast = true
-                picturePanned = touchIds.count == 2
+                picturePanned = state.fingers == 2
                 if abs(CGFloat(zoom) - currentZoom) > 0.002 { pinched = ProcessInfo.processInfo.systemUptime }
             default: break
             }
         }
-        stripInUse = touchMode == .fullTrackpad && oneFinger && pictureSlid
+        showPad()
         if touchIds.isEmpty && !translator.needsReleaseTick {
             stopLongPressTimer()
             if focusActive && focusTimer == nil { focusActivity() }
@@ -1561,11 +1587,12 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var typingWindow: CGSize?
     var touchMode: TouchControlMode
     var streamSize: CGSize
+    var remoteMac: Bool
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
-    var onScrollStrip: ((Bool) -> Void)? = nil
+    var onPadLight: ((PadLight) -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
@@ -1580,7 +1607,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onInputEvents = onInputEvents
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
-        v.onScrollStrip = onScrollStrip
+        v.onPadLight = onPadLight
+        v.remoteMac = remoteMac
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         v.onSelected = onSelected
         onViewCreated?(v)
@@ -1596,7 +1624,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onInputEvents = onInputEvents
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
-        uiView.onScrollStrip = onScrollStrip
+        uiView.onPadLight = onPadLight
+        uiView.remoteMac = remoteMac
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         uiView.onSelected = onSelected
     }

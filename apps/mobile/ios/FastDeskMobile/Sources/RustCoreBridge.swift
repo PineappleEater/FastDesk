@@ -1052,7 +1052,7 @@ final class TouchTranslatorWrapper {
     @discardableResult
     func setMode(_ mode: TouchControlMode) -> [DecodedInputEvent] {
         guard let handle else { return [] }
-        var out = Array(repeating: FdInputEvent(), count: 4)
+        var out = Array(repeating: FdInputEvent(), count: 8)
         let count = out.withUnsafeMutableBufferPointer { outBuf in
             fastdesk_mobile_touch_set_mode_releasing(handle, UInt8(mode.rawValue), outBuf.baseAddress, outBuf.count)
         }
@@ -1101,6 +1101,26 @@ final class TouchTranslatorWrapper {
         fastdesk_mobile_touch_set_pointer_speed(handle, Float(speed))
     }
 
+    /// Swipes with three fingers do what the trackpad of that computer does.
+    func setRemoteMac(_ mac: Bool) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_set_remote_mac(handle, mac)
+    }
+
+    /// Call before a finger begins on a mouse key or on the scroll strip.
+    func land(_ id: UInt32, on place: PadPlace) {
+        guard let handle else { return }
+        fastdesk_mobile_touch_land(handle, id, place.rawValue)
+    }
+
+    /// Which parts of the pad are in use, and how many fingers move the pointer, the page or the
+    /// picture. One that rests on a key does not count.
+    var state: (light: PadLight, fingers: Int) {
+        guard let handle else { return ([], 0) }
+        let code = fastdesk_mobile_touch_state(handle)
+        return (PadLight(rawValue: UInt8(code & 7)), Int(code >> 8))
+    }
+
     var needsReleaseTick: Bool {
         guard let handle else { return false }
         return fastdesk_mobile_touch_pending_release(handle)
@@ -1128,15 +1148,6 @@ final class TouchTranslatorWrapper {
         if fastdesk_mobile_tap_attract(patch.luma, patch.width, patch.height, reach, &toX, &toY) {
             fastdesk_mobile_touch_aim_tap(handle, (Float(toX + patch.left) + 0.5) / w, (Float(toY + patch.top) + 0.5) / h)
         }
-    }
-
-    func setDragLock(_ enabled: Bool) -> [DecodedInputEvent] {
-        guard let handle else { return [] }
-        var out = Array(repeating: FdInputEvent(), count: 4)
-        let count = out.withUnsafeMutableBufferPointer { outBuf in
-            fastdesk_mobile_touch_set_drag_lock(handle, enabled, outBuf.baseAddress, outBuf.count)
-        }
-        return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
     /// Continues a one-finger slide on the picture after the finger lifts.

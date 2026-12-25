@@ -80,19 +80,18 @@ struct TrackpadControls: View {
     let zoom: CGFloat
     let landscape: Bool
     let typing: Bool
-    let mouseKey: (UInt8, Bool) -> Void
-    let stopScroll: () -> Void
-    let coast: (CGFloat) -> Void
+    let light: PadLight
+    /// Both for VoiceOver only. The canvas below takes every touch.
+    let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
-    var stripInUse = false
-    @GestureState private var scrolling = false
-    @State private var travel = StripTravel()
+
+    private var stripInUse: Bool { light.contains(.strip) }
 
     var body: some View {
         if mode == .fullTrackpad { scrollHint } else { separatePad }
     }
 
-    /// Shows where one finger scrolls. The canvas below takes the touch.
+    /// Shows where one finger scrolls.
     private var scrollHint: some View {
         Capsule()
             // Reads on a white page and on a dark window.
@@ -122,10 +121,9 @@ struct TrackpadControls: View {
     }
 
     private func padSurface(_ pad: TrackpadLayout, height: CGFloat) -> some View {
-        let keys = landscape || typing ? 0 : pad.keys
+        let keys = landscape ? 0 : pad.keys
         let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-        return HStack(spacing: 8) {
-            // All pointer contacts outside the scroll strip reach the canvas.
+        return HStack(spacing: TrackpadLayout.gap) {
             ZStack {
                 if height - keys > 100 {
                     Image(systemName: "hand.draw").font(.title3).foregroundStyle(.secondary)
@@ -135,13 +133,12 @@ struct TrackpadControls: View {
             .padding(.bottom, keys)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .remoteSurface(shape)
-            .allowsHitTesting(false)
             .overlay(alignment: .bottom) {
                 if keys > 0 {
                     HStack(spacing: 0) {
-                        MouseKey(title: mobileActionLabel("左键", "Left")) { mouseKey(1, $0) }
+                        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: light.contains(.leftKey)) { click(1) }
                         Divider().padding(.vertical, 10)
-                        MouseKey(title: mobileActionLabel("右键", "Right")) { mouseKey(3, $0) }
+                        MouseKeyFace(title: mobileActionLabel("右键", "Right"), down: light.contains(.rightKey)) { click(3) }
                     }
                     .frame(height: keys)
                     .overlay(alignment: .top) { Divider() }
@@ -151,156 +148,92 @@ struct TrackpadControls: View {
             }
 
             Image(systemName: "arrow.up.arrow.down")
-                .frame(width: 48)
+                .frame(width: TrackpadLayout.strip)
                 .frame(maxHeight: .infinity)
-                .contentShape(Capsule())
-                .remoteSurface(Capsule(), interactive: true)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .updating($scrolling) { _, active, _ in active = true }
-                    .onChanged { value in
-                        stopScroll()
-                        let step = travel.step(to: value.translation.height * ScrollMomentum.wheelPerPoint(mode) * ScrollSpeed.strip)
-                        if step != 0 { scroll(step) }
-                    }
-                    .onEnded { value in
-                        coast(value.predictedEndTranslation.height - value.translation.height)
-                    })
-                .onChange(of: scrolling) { if !$0 { travel = StripTravel() } }
+                .background(.primary.opacity(stripInUse ? 0.12 : 0), in: Capsule())
+                .remoteSurface(Capsule())
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.vertical, landscape ? min(68, max(0, height - 64) / 2) : 0)
+                .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
         }
-        .padding(.horizontal, landscape ? 8 : 12)
+        .allowsHitTesting(false)
+        .padding(.horizontal, pad.margin)
         .frame(height: landscape ? max(0, height - 16) : height)
         .padding(.top, 8)
     }
 }
 
-/// The left mouse key under the column of controls in landscape.
+/// The left mouse key under the column of controls in landscape. It lies outside the canvas and
+/// passes its touches on, so a finger moves the pointer from here as well.
 struct LeftMouseKey: View {
-    let press: (Bool) -> Void
+    let down: Bool
+    let canvas: () -> VideoCanvasUIView?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
-        MouseKey(title: mobileActionLabel("左键", "Left"), press: press).clipShape(shape).remoteSurface(shape)
+        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: down) { canvas()?.click(1) }
+            .clipShape(shape)
+            .remoteSurface(shape)
+            .overlay(TouchRelay(canvas: canvas))
     }
 }
 
-/// A mouse button beside the pad. It clicks when the finger lifts. A thumb that rests on it
-/// holds it down, while another finger moves the pointer.
-private struct MouseKey: UIViewRepresentable {
+/// Only the look of a mouse key. The canvas takes its touches, see `touch/keys.rs`: a finger that
+/// rests on a key holds the button down, and one that slides moves the pointer.
+private struct MouseKeyFace: View {
     let title: String
-    let press: (Bool) -> Void
+    let down: Bool
+    let click: () -> Void
 
-    func makeUIView(context: Context) -> MouseKeyControl { MouseKeyControl() }
-
-    func updateUIView(_ key: MouseKeyControl, context: Context) {
-        key.press = press
-        key.title = title
+    var body: some View {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.primary.opacity(down ? 0.18 : 0))
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { click() }
     }
 }
 
-private final class MouseKeyControl: UIControl {
-    var press: ((Bool) -> Void)?
-    var title = "" {
-        didSet {
-            caption.text = title
-            accessibilityLabel = title
-        }
-    }
-    private let caption = UILabel()
-    private let feedback = UIImpactFeedbackGenerator(style: .light)
-    private var finger = KeyTouch() { didSet { show() } }
-    private var resting: DispatchWorkItem?
-    private var releasing: DispatchWorkItem?
-    private var down = false {
-        didSet {
-            guard down != oldValue else { return }
-            show()
-            if down {
-                feedback.impactOccurred()
-                feedback.prepare()
-            }
-            press?(down)
-        }
+private struct TouchRelay: UIViewRepresentable {
+    let canvas: () -> VideoCanvasUIView?
+
+    func makeUIView(context: Context) -> TouchRelayView { TouchRelayView() }
+    func updateUIView(_ view: TouchRelayView, context: Context) { view.canvas = canvas }
+}
+
+private final class TouchRelayView: UIView {
+    var canvas: (() -> VideoCanvasUIView?)?
+    private var touched = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = true
+        canvas?()?.touchesBegan(touches, with: event)
     }
 
-    private func show() {
-        backgroundColor = down ? .label.withAlphaComponent(0.16) : finger.touched ? .label.withAlphaComponent(0.07) : .clear
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        canvas?()?.touchesMoved(touches, with: event)
     }
 
-    private func take(_ step: KeyTouch.Step) {
-        resting?.cancel()
-        resting = nil
-        switch step {
-        case .nothing: break
-        case .press: down = true
-        case .release: down = false
-        case .click:
-            finishClick()
-            down = true
-            let release = DispatchWorkItem { [weak self] in self?.down = false }
-            releasing = release
-            DispatchQueue.main.asyncAfter(deadline: .now() + KeyTouch.click, execute: release)
-        }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = false
+        canvas?()?.touchesEnded(touches, with: event)
     }
 
-    private func finishClick() {
-        guard let releasing else { return }
-        releasing.cancel()
-        self.releasing = nil
-        down = false
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = false
+        canvas?()?.touchesCancelled(touches, with: event)
     }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        caption.font = .preferredFont(forTextStyle: .caption1)
-        caption.textColor = .secondaryLabel
-        caption.textAlignment = .center
-        caption.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(caption)
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        feedback.prepare()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        finishClick()
-        finger.began(at: touch.location(in: self))
-        let rest = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            take(finger.rested())
-        }
-        resting = rest
-        DispatchQueue.main.asyncAfter(deadline: .now() + KeyTouch.holdAfter, execute: rest)
-        return true
-    }
-
-    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        finger.moved(to: touch.location(in: self))
-        return true
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-        if let touch { finger.moved(to: touch.location(in: self)) }
-        take(finger.ended())
-    }
-
-    override func cancelTracking(with event: UIEvent?) { take(finger.cancelled()) }
 
     // Rotation or a disconnect can remove the key under the thumb.
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        guard newWindow == nil else { return }
-        take(finger.cancelled())
-        finishClick()
-    }
-
-    override func accessibilityActivate() -> Bool {
-        take(.click)
-        return true
+        if newWindow == nil, touched {
+            touched = false
+            canvas?()?.releaseInput()
+        }
     }
 }
 
@@ -312,8 +245,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键：轻点单击，按住到震动后用另一手移动，就是拖动。",
-                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Tap one to click. To drag, hold it until it vibrates and move another finger."))
+                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
+                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
@@ -322,6 +255,12 @@ struct GestureGuide: View {
             Section(mobileActionLabel("画面和触控板都可以", "On both")) {
                 Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
                                        "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."))
+            }
+            Section(mobileActionLabel("三指滑动：屏幕任意位置", "Three fingers: anywhere on the screen")) {
+                // Four fingers belong to iPadOS on an iPad.
+                let pad = UIDevice.current.userInterfaceIdiom == .pad
+                Text(mobileActionLabel("上滑显示所有窗口，下滑返回。\nWindows：下滑显示桌面，左右滑切换窗口，手指不抬起可以继续选。" + (pad ? "" : "四指左右滑切换虚拟桌面。") + "\nMac：下滑显示当前 App 的窗口，左右滑切换桌面和全屏 App。",
+                                       "Swipe up to see all windows and down to go back.\nWindows: swipe down for the desktop and sideways to switch windows. Keep the fingers down to choose another one." + (pad ? "" : " Four fingers sideways switch desktops.") + "\nMac: swipe down for the windows of the app and sideways to switch desktops and full-screen apps."))
             }
         }
         .navigationTitle(mobileActionLabel("手势说明", "Gestures"))

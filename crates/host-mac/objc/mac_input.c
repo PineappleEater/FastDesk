@@ -394,6 +394,15 @@ static int vk_to_mac_keycode(uint16_t vk) {
     }
 }
 
+// A keyboard marks the arrows and the function keys. Without the mark the system does not take
+// Ctrl+Up for Mission Control, Ctrl+Left for the next space or F11 for the desktop.
+static CGEventFlags key_marks(uint16_t vk) {
+    if (vk >= 0x25 && vk <= 0x28) return kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad;
+    const bool page = (vk >= 0x21 && vk <= 0x24) || vk == 0x2E;
+    const bool function = vk >= 0x70 && vk <= 0x7B;
+    return page || function ? kCGEventFlagMaskSecondaryFn : 0;
+}
+
 void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
     uint16_t k = vk & 0x00FF;
     int kc = vk_to_mac_keycode(k);
@@ -427,6 +436,7 @@ void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
         flags = g_mod_flags;
     }
     os_unfair_lock_unlock(&g_input_lock);
+    flags |= key_marks(k);
 
     CGEventRef ev = CGEventCreateKeyboardEvent(get_private_event_source(), (CGKeyCode)kc, down);
     if (ev) {

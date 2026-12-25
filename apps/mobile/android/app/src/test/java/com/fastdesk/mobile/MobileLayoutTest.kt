@@ -16,6 +16,23 @@ class MobileLayoutTest {
         assertNull(DesktopSize.matching(0f, 0f, false, true, 1920))
     }
 
+    @Test fun theKeysAndTheStripAreFoundUnderAFinger() {
+        // The same numbers as LayoutTests.swift.
+        val upright = TrackpadLayout(440f, 860f, 1920, 1080, 1f, true, false)
+        assertTrue(upright.keys > 44f)
+        for ((x, y, place) in listOf(
+            Triple(20f, 859f, PadPlace.LEFT_KEY), Triple(190f, 859f, PadPlace.LEFT_KEY),
+            Triple(210f, 859f, PadPlace.RIGHT_KEY), Triple(370f, 859f, PadPlace.RIGHT_KEY),
+            Triple(390f, 859f, PadPlace.STRIP), Triple(390f, 640f, PadPlace.STRIP),
+            Triple(20f, 780f, null), Triple(20f, 100f, null), Triple(430f, 100f, null)
+        )) assertEquals("$x $y", place, upright.place(x, y, 440f, 860f))
+        val wide = TrackpadLayout(832f, 420f, 1920, 1080, 1f, true, true)
+        assertEquals(PadPlace.STRIP, wide.place(800f, 200f, 832f, 420f))
+        for ((x, y) in listOf(800f to 40f, 800f to 400f, 740f to 419f, 100f to 419f)) assertNull(wide.place(x, y, 832f, 420f))
+        assertEquals(0f, TrackpadLayout(440f, 860f, 1920, 1080, 1f, true, false, typing = true).keys, 0f)
+        assertNull(TrackpadLayout(440f, 860f, 1920, 1080, 1f, false, false).place(20f, 859f, 440f, 860f))
+    }
+
     @Test fun keyboardPreservesReadingSizeAndKeepsAnchorInView() {
         val before = TypingViewport(1f, 0f, 0f)
         val focus = before.focused(592f, 174f, 1920, 1080, 592f / 1920, .6f, .4f)
@@ -103,8 +120,7 @@ class MobileLayoutTest {
             val portrait = TrackpadLayout(390f, 820f, 1920, 1080, zoom, true, false)
             assertEquals(260f, portrait.bottom, 0.01f)
             assertEquals(600f * 0.34f, TrackpadLayout(390f, 600f, 1920, 1080, zoom, true, false).bottom, 0.01f)
-            val (left, right) = portrait.mouseKeys(390f, 820f)!!
-            assertTrue(left.right == right.left && left.width == right.width && left.height >= 44f)
+            assertTrue(portrait.keys >= 44f && phone.keys == 0f)
             assertFalse(TrackpadLayout(830f, 420f, 1920, 1080, zoom, false, true).visible)
         }
     }

@@ -31,6 +31,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     private var brake = false
     private var sliding = false
     private var coasting = false
+    /** The finger is on the scroll strip beside the pad. */
+    private var onStrip = false
     /** Moves the picture and then the page after one finger slid over it. */
     var slide: ((Float, Float) -> Unit)? = null
     /** Moves an enlarged picture on after two fingers let go of it. */
@@ -66,7 +68,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
 
     // Only a translation classified as a scroll by the shared recognizer
     // may coast. Pinches, three-finger commands and drag transfers cannot.
-    fun observe(event: MotionEvent, events: List<MoonlightInputEventDto>, holding: Boolean) {
+    fun observe(event: MotionEvent, events: List<MoonlightInputEventDto>, holding: Boolean, strip: Boolean) {
         when (event.actionMasked) {
             MotionEvent.ACTION_CANCEL -> { stop(); return }
             MotionEvent.ACTION_DOWN -> tracker = VelocityTracker.obtain()
@@ -97,7 +99,10 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             panned = event.pointerCount == 2 && !blocked
             if (!panned) blocked = true
         }
-        if (one && (moved || scrolled)) sliding = true
+        if (one && (moved || scrolled)) {
+            sliding = true
+            onStrip = strip && !pageOnly
+        }
         if (scrolled || sliding) scrolling = true
         tracker?.addMovement(event)
         if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.pointerCount == 2) {
@@ -106,33 +111,9 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
             finish(event, strip = false)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            coasting = sliding && !pageOnly
-            if (sliding) finish(event, strip = false) else { tracker?.recycle(); tracker = null }
+            coasting = sliding && !pageOnly && !onStrip
+            if (sliding) finish(event, strip = onStrip) else { tracker?.recycle(); tracker = null }
         }
-    }
-
-    fun strip(event: MotionEvent, holding: Boolean): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                stop()
-                tracker = VelocityTracker.obtain()
-                lastY = event.y
-            }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> { stop(); return true }
-            MotionEvent.ACTION_MOVE -> {
-                if (tracker != null) {
-                    send(0f, (event.y - lastY) * STRIP)
-                    lastY = event.y
-                    scrolling = true
-                }
-            }
-        }
-        tracker?.addMovement(event)
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            blocked = holding
-            finish(event, strip = true)
-        }
-        return true
     }
 
     private fun finish(event: MotionEvent, strip: Boolean) {
@@ -193,7 +174,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     }
 
     companion object {
-        // The strip is short, so it covers more of the page than a finger on it would.
+        // The strip is short, so it covers more of the page. `STRIP_GAIN` in touch.rs is the same.
         private const val STRIP = 2f
     }
 }

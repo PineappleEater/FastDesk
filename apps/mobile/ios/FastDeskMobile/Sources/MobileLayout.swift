@@ -34,6 +34,7 @@ struct TrackpadLayout {
     let maximumViewport: CGSize
     let right: CGFloat
     let bottom: CGFloat
+    private let typing: Bool
 
     var onRight: Bool { right > 0 }
     var visible: Bool { right > 0 || bottom > 0 }
@@ -41,6 +42,7 @@ struct TrackpadLayout {
     init(in size: CGSize, video: CGSize, zoom: CGFloat, enabled: Bool = true, landscape: Bool, typing: Bool = false) {
         let w = max(1, size.width)
         let h = max(1, size.height)
+        self.typing = typing
         guard enabled, h >= (landscape ? 116 : 230), w > 1 else {
             viewport = CGSize(width: w, height: h)
             maximumViewport = viewport
@@ -67,8 +69,40 @@ struct TrackpadLayout {
     /// Height of the portrait pad with its two mouse keys.
     var surface: CGFloat { max(0, bottom - Self.gap) }
 
-    /// Zero while the window is too short for keys, for example above the keyboard.
-    var keys: CGFloat { surface < 150 ? 0 : min(56, max(44, surface * 0.22)) }
+    /// Zero while typing and while the window is too short for keys.
+    var keys: CGFloat { typing || surface < 150 ? 0 : min(56, max(44, surface * 0.22)) }
+
+    static let strip: CGFloat = 48
+    /// Beside the pad and its strip.
+    var margin: CGFloat { onRight ? 8 : 12 }
+    /// The strip in landscape ends this far from the pad's upper and lower end.
+    static func stripInset(_ height: CGFloat) -> CGFloat { min(68, max(0, height - 64) / 2) }
+
+    /// What lies at this point of the canvas, apart from the picture and the open pad.
+    func place(at point: CGPoint, in size: CGSize) -> PadPlace? {
+        guard visible, point.x >= viewport.width || point.y >= viewport.height else { return nil }
+        let end = size.width - margin - Self.strip
+        if point.x >= end - Self.gap / 2 {
+            let inset = onRight ? Self.gap + Self.stripInset(size.height) : 0
+            return point.y >= inset && point.y <= size.height - inset ? .strip : nil
+        }
+        guard !onRight, keys > 0, point.y >= size.height - keys else { return nil }
+        return point.x < (margin + end - Self.gap) / 2 ? .leftKey : .rightKey
+    }
+}
+
+/// What a finger landed on, when that is not simply the picture or the pad. The numbers are those of
+/// `fastdesk_mobile_touch_land`.
+enum PadPlace: UInt8 {
+    case leftKey = 1, rightKey, strip
+}
+
+/// The parts of the pad in use, which light up. The bits are those of `fastdesk_mobile_touch_state`.
+struct PadLight: OptionSet {
+    let rawValue: UInt8
+    static let leftKey = PadLight(rawValue: 1)
+    static let rightKey = PadLight(rawValue: 2)
+    static let strip = PadLight(rawValue: 4)
 }
 
 /// Use the stable picture area, before zoom and keyboard insets. The quality
