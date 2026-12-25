@@ -160,6 +160,13 @@ extern "C" {
         ref_h: i16,
     );
     fn fd_host_mac_mouse_move_abs(x: i16, y: i16, ref_w: i16, ref_h: i16);
+    fn fd_host_mac_mouse_move_rel_for_display(
+        display_id: u32,
+        dx: i16,
+        dy: i16,
+        ref_w: i32,
+        ref_h: i32,
+    );
     fn fd_host_mac_mouse_move_rel(dx: i16, dy: i16);
     fn fd_host_mac_mouse_button(ml_button: u8, down: bool);
     fn fd_host_mac_scroll(vertical: i16, horizontal: i16);
@@ -533,6 +540,7 @@ fn parse_cg_display_id(id: Option<&str>) -> u32 {
 #[cfg(target_os = "macos")]
 struct MacInputCmd {
     display_id: Option<u32>,
+    ref_size: Option<(u32, u32)>,
     event: CoreInputEvent,
 }
 
@@ -547,7 +555,14 @@ unsafe fn inject_mac_input_cmd(cmd: &MacInputCmd) {
             }
         }
         CoreInputEvent::MouseMoveRel { dx, dy } => {
-            fd_host_mac_mouse_move_rel(dx, dy);
+            let (rw, rh) = cmd.ref_size.unwrap_or((0, 0));
+            fd_host_mac_mouse_move_rel_for_display(
+                cmd.display_id.unwrap_or(0),
+                dx,
+                dy,
+                rw as i32,
+                rh as i32,
+            );
         }
         CoreInputEvent::MouseButton { button, down } => {
             fd_host_mac_mouse_button(button, down);
@@ -702,15 +717,28 @@ impl CoreEncoderSession for MacCoreEncoderSession {
     }
 
     fn handle_input(&self, ev: CoreInputEvent) -> bool {
-        if let CoreInputEvent::MouseMoveAbs { .. } = ev {
-            let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-            let _ = self.input_tx.send(MacInputCmd {
-                display_id: Some(did),
-                event: ev,
-            });
-            return true;
+        match ev {
+            CoreInputEvent::MouseMoveAbs { .. } => {
+                let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
+                let _ = self.input_tx.send(MacInputCmd {
+                    display_id: Some(did),
+                    ref_size: None,
+                    event: ev,
+                });
+                true
+            }
+            CoreInputEvent::MouseMoveRel { .. } => {
+                let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
+                let (w, h, _) = self.cur_dims.lock().map(|g| *g).unwrap_or((0, 0, 0));
+                let _ = self.input_tx.send(MacInputCmd {
+                    display_id: Some(did),
+                    ref_size: (w > 0 && h > 0).then_some((w, h)),
+                    event: ev,
+                });
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     fn set_display(
@@ -1183,6 +1211,7 @@ impl CoreMediaBackend for MacCoreBackend {
         {
             let _ = self.input_tx.send(MacInputCmd {
                 display_id: None,
+                ref_size: None,
                 event,
             });
         }

@@ -315,7 +315,7 @@ mod tests {
             &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Moved }],
             1020,
         );
-        assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx: 20, dy: 10 }));
+        assert!(matches!(evs.as_slice(), [MoonlightInputEvent::MouseMoveRel { dx: 1.., dy: 1.. }]), "{evs:?}");
 
         // Quick single tap -> left press, released shortly after unless another touch holds it
         let _ = tr.process_touches(

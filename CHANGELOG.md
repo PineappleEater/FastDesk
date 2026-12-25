@@ -14,6 +14,7 @@ All notable changes to FastDesk are documented in this file.
 - The left and right keys on the portrait trackpad remain part of the pad so a finger can slide across them to move the pointer. A quick tap clicks on lift with visual and haptic feedback, resting about 0.19 s presses and holds for dragging, and the standalone left button in landscape clicks immediately on press.
 - The landscape control bar now shows icons without labels so text never overflows the capsule, the scroll strip shows a finger-following glow, and the entire right edge activates scrolling in landscape.
 - Phones, tablets and computers now allow up to 200 Mbps by default (Smooth on mobile stays at 8 Mbps) and start at the full rate right away on a local network. A still screen still sends next to nothing, so the higher limit only makes new windows sharp faster. On Windows, larger single frames are allowed at high bitrates so a full-screen switch is sharp on the first frame.
+- Both mobile trackpads now share a unified Mac-style velocity acceleration curve with sub-pixel low-speed precision, full 120/240 Hz coalesced touch velocity sampling on iOS and Android, and 1:1 relative cursor precision on Windows (bypassing USB mouse double-acceleration) and Retina macOS displays.
 
 ### Fixed
 

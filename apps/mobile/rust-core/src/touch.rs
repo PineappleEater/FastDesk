@@ -735,16 +735,6 @@ impl TouchInputTranslator {
         Some(self.apply_pinch_pan(scale, dx, dy))
     }
 
-    /// How far the pointer goes for a point on the separate pad. Fixed, a remote pixel per physical
-    /// pixel at most, and never more than a 1:1 visible stroke.
-    fn pad_gain(&self) -> f32 {
-        let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
-        let native = self.display_scale.min(
-            (self.stream_w as f32 / (self.view_w / units)).max(self.stream_h as f32 / (self.view_h / units)),
-        );
-        self.trackpad_sensitivity / self.zoom * native
-    }
-
     fn process_fingers(
         &mut self,
         points: &[TouchPoint],
@@ -861,22 +851,21 @@ impl TouchInputTranslator {
                 }
                 TouchPhase::Moved => {
                     if let Some(f) = self.fingers.get_mut(&pt.id) {
-                        // Replay the small initial displacement once a stroke
-                        // starts. Tap jitter must neither move nor drag a target.
-                        let (x, y) = if f.moved_beyond_tap {
-                            (f.last_x, f.last_y)
-                        } else {
-                            (f.start_x, f.start_y)
-                        };
+                        let was_beyond = f.moved_beyond_tap;
+                        let was_second = self.second_touch;
+                        let (prev_x, prev_y) = (f.last_x, f.last_y);
                         f.last_x = pt.x;
                         f.last_y = pt.y;
                         let slop = if self.on_picture || self.second_touch {
                             self.touch_slop * units
                         } else {
-                            1.5 * units
+                            1.0 * units
                         };
                         let dist_sq = (pt.x - f.start_x).powi(2) + (pt.y - f.start_y).powi(2);
-                        if !f.moved_beyond_tap && dist_sq > slop * slop {
+                        if !was_beyond && dist_sq <= slop * slop {
+                            f.motion.note_rest(now_ms);
+                        }
+                        if !was_beyond && dist_sq > slop * slop {
                             let held = now_ms.saturating_sub(f.down_ms);
                             let one = self.max_fingers_in_gesture == 1;
                             if self.second_touch {
@@ -903,8 +892,25 @@ impl TouchInputTranslator {
                                 };
                             }
                         }
+                        let f_moved_beyond = f.moved_beyond_tap;
+                        let (f_start_x, f_start_y) = (f.start_x, f.start_y);
                         if self.fingers.len() == 1 && self.max_fingers_in_gesture == 1 {
-                            moved_single = Some((pt.x - x, pt.y - y, pt.x, pt.y));
+                            if was_beyond {
+                                moved_single = Some((pt.x - prev_x, pt.y - prev_y, pt.x, pt.y));
+                            } else if f_moved_beyond {
+                                if !self.on_picture && !self.in_scroll_strip && !was_second && !self.direct_dragging {
+                                    let dist = dist_sq.sqrt();
+                                    let excess = ((dist - slop) / dist).max(0.0);
+                                    moved_single = Some((
+                                        (pt.x - f_start_x) * excess,
+                                        (pt.y - f_start_y) * excess,
+                                        pt.x,
+                                        pt.y,
+                                    ));
+                                } else {
+                                    moved_single = Some((pt.x - f_start_x, pt.y - f_start_y, pt.x, pt.y));
+                                }
+                            }
                         }
                     }
                 }
@@ -1124,18 +1130,14 @@ impl TouchInputTranslator {
                             out.extend(self.whole_scroll());
                             return out;
                         }
-                        let pad_gain = self.pad_gain();
                         let finger = self.fingers.values_mut().next().unwrap();
                         let delta = (dx / units, dy / units);
-                        let (ix, iy) = if self.mode == TouchMode::TrackpadRelative {
-                            finger.motion.linear(delta, pad_gain)
-                        } else {
-                            finger.motion.translate(
-                                delta, now_ms, self.stream_w.max(self.stream_h),
-                                self.direct_dragging || self.drag_lock_active,
-                                self.trackpad_sensitivity / self.zoom,
-                            )
-                        };
+                        let (ix, iy) = finger.motion.translate(
+                            delta,
+                            now_ms,
+                            self.stream_w.max(self.stream_h),
+                            self.trackpad_sensitivity / self.zoom,
+                        );
                         if ix != 0 || iy != 0 {
                             out.push(MoonlightInputEvent::MouseMoveRel { dx: ix, dy: iy });
                         }
@@ -1354,7 +1356,7 @@ mod gesture_tests {
                 }
                 let events = tr.process_touches(&[point(1, 60., 30., Moved)], 720);
                 // Replay the entire 20-point displacement at precision speed.
-                assert_eq!(events, [MoonlightInputEvent::MouseMoveRel { dx: 16, dy: 0 }]);
+                assert_eq!(events, [MoonlightInputEvent::MouseMoveRel { dx: 17, dy: 0 }]);
                 assert_eq!(tr.process_touches(&[point(1, 60., 30., phase)], 780), [left(UP)]);
                 assert!(tr.set_mode_releasing(TouchMode::DirectTouch).is_empty());
             }

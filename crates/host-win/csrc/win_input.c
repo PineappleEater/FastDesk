@@ -145,7 +145,80 @@ static inline bool unlock_suppresses_remote_input(void) {
 }
 
 static void send_mouse_rel_raw(int16_t dx, int16_t dy) {
+    if (dx == 0 && dy == 0) return;
     sync_input_desktop();
+
+    CURSORINFO ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.cbSize = sizeof(ci);
+    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) != 0) {
+        PFN_SetThreadDpiAwarenessContext set_dpi_fn = get_set_thread_dpi_awareness_fn();
+        HANDLE prev_dpi_ctx = NULL;
+        if (set_dpi_fn) {
+            prev_dpi_ctx = set_dpi_fn((HANDLE)(intptr_t)-4); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        }
+        POINT pt;
+        BOOL ok_pt = GetCursorPos(&pt);
+        int v_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int v_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int v_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int v_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (set_dpi_fn && prev_dpi_ctx) {
+            set_dpi_fn(prev_dpi_ctx);
+        }
+        if (ok_pt && v_w > 0 && v_h > 0) {
+            static volatile LONG s_rel_x = 0;
+            static volatile LONG s_rel_y = 0;
+            static ULONGLONG s_rel_tick = 0;
+            ULONGLONG now = GetTickCount64();
+            LONG cur_x = InterlockedCompareExchange(&s_rel_x, 0, 0);
+            LONG cur_y = InterlockedCompareExchange(&s_rel_y, 0, 0);
+            if ((now - s_rel_tick) > 60 || abs((int)pt.x - (int)cur_x) > 4 || abs((int)pt.y - (int)cur_y) > 4) {
+                cur_x = pt.x;
+                cur_y = pt.y;
+            }
+            int tx = (int)cur_x + (int)dx;
+            int ty = (int)cur_y + (int)dy;
+            int ml = (int)InterlockedCompareExchange(&g_mon_left, 0, 0);
+            int mt = (int)InterlockedCompareExchange(&g_mon_top, 0, 0);
+            int mw = (int)InterlockedCompareExchange(&g_mon_w, 0, 0);
+            int mh = (int)InterlockedCompareExchange(&g_mon_h, 0, 0);
+            if (mw > 0 && mh > 0 && cur_x >= ml && cur_x < ml + mw && cur_y >= mt && cur_y < mt + mh) {
+                if (tx < ml) tx = ml;
+                if (tx > ml + mw - 1) tx = ml + mw - 1;
+                if (ty < mt) ty = mt;
+                if (ty > mt + mh - 1) ty = mt + mh - 1;
+            } else {
+                if (tx < v_x) tx = v_x;
+                if (tx > v_x + v_w - 1) tx = v_x + v_w - 1;
+                if (ty < v_y) ty = v_y;
+                if (ty > v_y + v_h - 1) ty = v_y + v_h - 1;
+            }
+            InterlockedExchange(&s_rel_x, (LONG)tx);
+            InterlockedExchange(&s_rel_y, (LONG)ty);
+            s_rel_tick = now;
+
+            LONG abs_x = (LONG)(((double)(tx - v_x) + 0.5) * 65536.0 / (double)v_w);
+            LONG abs_y = (LONG)(((double)(ty - v_y) + 0.5) * 65536.0 / (double)v_h);
+            if (abs_x < 0) abs_x = 0;
+            if (abs_x > 65535) abs_x = 65535;
+            if (abs_y < 0) abs_y = 0;
+            if (abs_y > 65535) abs_y = 65535;
+
+            INPUT inp;
+            memset(&inp, 0, sizeof(inp));
+            inp.type = INPUT_MOUSE;
+            inp.mi.dx = abs_x;
+            inp.mi.dy = abs_y;
+            inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            if (SendInput(1, &inp, sizeof(INPUT)) == 0) {
+                sync_input_desktop_impl(true);
+                SendInput(1, &inp, sizeof(INPUT));
+            }
+            return;
+        }
+    }
+
     INPUT inp;
     memset(&inp, 0, sizeof(inp));
     inp.type = INPUT_MOUSE;

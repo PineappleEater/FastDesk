@@ -1334,11 +1334,12 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         touch.view === self ? padLayout.place(at: point, in: bounds.size) : .sideLeftKey
     }
 
-    private func handleDirectTouches(_ touches: [UITouch], phase: UInt8) {
+    private func handleDirectTouches(_ touches: [UITouch], phase: UInt8, event: UIEvent?) {
         guard !touches.isEmpty else { return }
+        func ms(_ t: TimeInterval) -> UInt64 { UInt64((t * 1000.0).rounded()) }
         // Use the hardware sample time. A busy main queue can deliver
         // several events together even when the finger moved steadily.
-        let nowMs = UInt64((touches.map(\.timestamp).max() ?? ProcessInfo.processInfo.systemUptime) * 1000)
+        let nowMs = ms(touches.map(\.timestamp).max() ?? ProcessInfo.processInfo.systemUptime)
         var pts: [FdTouchPoint] = []
         pts.reserveCapacity(touches.count)
         for t in touches {
@@ -1382,7 +1383,25 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
             translator.aimTap(at: touches[0].location(in: self)) { TapMagnet.shownPicture(displayLayer) }
         }
-        let events = translator.process(points: pts, nowMs: nowMs)
+        var events: [DecodedInputEvent]
+        if phase == UInt8(FD_TOUCH_PHASE_MOVED),
+           touches.count == 1,
+           touchIds.count == 1,
+           let coalesced = event?.coalescedTouches(for: touches[0]),
+           coalesced.count > 1 {
+            let tid = id(for: touches[0])
+            events = []
+            for sample in coalesced {
+                let loc = sample.location(in: self)
+                lastFinger = loc
+                events.append(contentsOf: translator.process(
+                    points: [FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase)],
+                    nowMs: ms(sample.timestamp)
+                ))
+            }
+        } else {
+            events = translator.process(points: pts, nowMs: nowMs)
+        }
         let state = translator.state
         // Every other one-finger gesture sends pointer or button events.
         let oneFinger = state.fingers == 1
@@ -1423,7 +1442,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             handleIndirectPointerTouches(indirectTouches, phase: phase, event: event)
         }
         if !directTouches.isEmpty {
-            handleDirectTouches(directTouches, phase: phase)
+            handleDirectTouches(directTouches, phase: phase, event: event)
         }
     }
 

@@ -543,6 +543,26 @@ fun StreamScreen(
     fun readFingers(event: MotionEvent, dx: Float = 0f, dy: Float = 0f, brake: Boolean = false,
                     place: (Float, Float) -> PadPlace?): List<MoonlightInputEventDto> {
         val action = event.actionMasked
+        val out = mutableListOf<MoonlightInputEventDto>()
+        if (!brake && action == MotionEvent.ACTION_MOVE && event.pointerCount == 1 && event.historySize > 0) {
+            val pid = event.getPointerId(0)
+            for (h in 0 until event.historySize) {
+                val sample = listOf(
+                    TouchPointDto(
+                        id = pid,
+                        x = event.getHistoricalX(0, h) + dx,
+                        y = event.getHistoricalY(0, h) + dy,
+                        phase = "Moved"
+                    )
+                )
+                val rawH = NativeCore.touchProcessJson(
+                    touchHandle,
+                    NativeCore.json.encodeToString(ListSerializer(TouchPointDto.serializer()), sample),
+                    event.getHistoricalEventTime(h)
+                )
+                out.addAll(runCatching { NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(rawH) }.getOrDefault(emptyList()))
+            }
+        }
         val points = List(event.pointerCount) { i ->
             val changed = i == event.actionIndex
             val phase = when {
@@ -558,7 +578,8 @@ fun StreamScreen(
         }
         val raw = NativeCore.touchProcessJson(touchHandle,
             NativeCore.json.encodeToString(ListSerializer(TouchPointDto.serializer()), points), event.eventTime)
-        return runCatching { NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw) }.getOrDefault(emptyList())
+        out.addAll(runCatching { NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(raw) }.getOrDefault(emptyList()))
+        return out
     }
     SideEffect {
         momentum.pan = { dx, dy ->

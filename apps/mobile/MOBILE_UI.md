@@ -124,8 +124,9 @@ On iOS a tap on an empty spot goes to a small shape within 8 points of it. Lines
 panels and photos do not attract taps. Double taps, drags and the pads are never
 corrected. The rules are in `rust-core/src/touch/magnet.rs`.
 
-The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
-The full-screen trackpad accelerates longer strokes. Each layout keeps its own scroll speed, and
+Both trackpads share Apple's macOS trackpad `IOHIDParametricAcceleration` velocity curve
+(`touch/motion.rs`, scaled to display resolution and zoom) so slow aiming stays precise and
+faster strokes travel smoothly across the screen. Each layout keeps its own scroll speed, and
 the full-screen trackpad starts at half, because a finger travels much further there. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.

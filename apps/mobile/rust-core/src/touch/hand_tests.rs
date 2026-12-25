@@ -155,8 +155,9 @@ fn a_finger_slides_over_a_key_like_over_the_pad() {
             }
         }
     }
-    assert!(far[0] > 0);
-    assert_eq!(far[0], far[1]);
+    assert!(far[0] > 0 && far[1] > 0);
+    // The key holds the first 6 pt for rolling before joining the pad, so accelerated distance matches closely.
+    assert!((far[0] - far[1]).abs() * 5 <= far[1], "on_key={} on_pad={}", far[0], far[1]);
     // Pausing after a slide does not press.
     assert!(on_key.0.tick_long_press(900).is_empty());
     assert!(on_key.one(Ended, 950, 1, 121., 730.).is_empty());

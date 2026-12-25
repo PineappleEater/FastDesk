@@ -133,7 +133,7 @@ impl TouchInputTranslator {
                     }
                 }
                 TouchPhase::Moved => match self.keys.remove(&pt.id) {
-                    Some(key) => out.extend(self.key_moved(key, pt, &mut pass)),
+                    Some(key) => out.extend(self.key_moved(key, pt, now_ms, &mut pass)),
                     None => pass.push(pt),
                 },
                 TouchPhase::Ended | TouchPhase::Cancelled => match self.keys.remove(&pt.id) {
@@ -187,7 +187,7 @@ impl TouchInputTranslator {
         out
     }
 
-    fn key_moved(&mut self, mut key: KeyFinger, pt: TouchPoint, pass: &mut Vec<TouchPoint>) -> Option<MoonlightInputEvent> {
+    fn key_moved(&mut self, mut key: KeyFinger, pt: TouchPoint, now_ms: u64, pass: &mut Vec<TouchPoint>) -> Option<MoonlightInputEvent> {
         // The landscape left button is strictly a button; moving a thumb on it never moves the pointer.
         if key.place == Place::SideLeftKey {
             key.last = (pt.x, pt.y);
@@ -203,16 +203,24 @@ impl TouchInputTranslator {
                 pass.push(pt);
                 return None;
             }
+            key.motion.note_rest(now_ms);
         } else if !self.fingers.is_empty() {
             // Another finger moves the pointer. The one on the key may roll meanwhile.
             key.start = (pt.x, pt.y);
             key.dragging = false;
+            key.motion.note_rest(now_ms);
         } else if key.dragging {
             let delta = ((pt.x - key.last.0) / units, (pt.y - key.last.1) / units);
-            let (dx, dy) = key.motion.linear(delta, self.pad_gain());
+            let (dx, dy) = key.motion.translate(
+                delta,
+                now_ms,
+                self.stream_w.max(self.stream_h),
+                self.trackpad_sensitivity / self.zoom,
+            );
             event = (dx != 0 || dy != 0).then_some(MoonlightInputEvent::MouseMoveRel { dx, dy });
         } else if rolled {
             key.dragging = true;
+            key.motion.note_rest(now_ms);
         }
         key.last = (pt.x, pt.y);
         self.keys.insert(pt.id, key);
