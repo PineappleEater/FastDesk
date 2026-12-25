@@ -53,6 +53,16 @@ pub struct NetworkBypassReport {
     pub primary_nic: Option<PhysicalNic>,
     /// All usable active physical IPv4 interfaces sorted by preference.
     pub all_nics: Vec<PhysicalNic>,
+    /// Own addresses and subnets of VPN adapters, Tailscale included. Devices inside such a
+    /// subnet can only be reached through it.
+    pub tunnel_subnets: Vec<(Ipv4Addr, u8)>,
+}
+
+impl NetworkBypassReport {
+    /// The physical address that direct connections should leave from, while a VPN is on.
+    pub fn address_off_vpn(&self) -> Option<Ipv4Addr> {
+        self.primary_nic.as_ref().filter(|_| self.vpn_active).map(|nic| nic.ip)
+    }
 }
 
 /// Returns true if an IPv4 address is a usable host address on a physical interface
@@ -66,10 +76,13 @@ pub fn is_usable_physical_ipv4(ip: Ipv4Addr) -> bool {
     if o[0] == 100 && (64..=127).contains(&o[1]) {
         return false;
     }
-    if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
-        return false;
-    }
-    true
+    !is_proxy_fake_ipv4(ip)
+}
+
+/// Addresses that proxy apps such as Clash make up for their own adapter.
+fn is_proxy_fake_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 198 && (o[1] == 18 || o[1] == 19)
 }
 
 fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
@@ -257,8 +270,13 @@ pub fn inspect_network_bypass() -> NetworkBypassReport {
     let ifaces = netdev::interface::get_interfaces();
     let mut vpn_ifaces = Vec::new();
     let mut all_nics = Vec::new();
+    let mut tunnel_subnets = Vec::new();
 
     for iface in &ifaces {
+        if iface.is_up() && (is_tailscale_iface(iface) || is_active_hijacking_vpn(iface)) {
+            let own = iface.ipv4.iter().filter(|net| !is_proxy_fake_ipv4(net.addr()));
+            tunnel_subnets.extend(own.map(|net| tunnel_subnet(net.addr(), net.prefix_len())));
+        }
         if is_active_hijacking_vpn(iface) {
             let tag = iface
                 .friendly_name
@@ -329,7 +347,13 @@ pub fn inspect_network_bypass() -> NetworkBypassReport {
         vpn_ifaces,
         primary_nic,
         all_nics,
+        tunnel_subnets,
     }
+}
+
+/// Tailscale gives its adapter a single address, but reaches all of 100.64.0.0/10.
+fn tunnel_subnet(ip: Ipv4Addr, prefix_len: u8) -> (Ipv4Addr, u8) {
+    (ip, if is_tailscale_ipv4(ip) { 10 } else { prefix_len })
 }
 
 fn apply_interface_binding(sock: &Socket, nic: &PhysicalNic) -> io::Result<()> {

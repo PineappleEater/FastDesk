@@ -17,6 +17,7 @@ pub mod ml_client;
 pub mod ml_crypto;
 pub mod rendezvous;
 mod host_clipboard;
+mod lines;
 mod liveness;
 #[cfg(any(target_os = "android", test))]
 mod route_watch;
@@ -1496,7 +1497,7 @@ mod tests {
                                 "auth rejected".into()
                             },
                             session_id: 777,
-                            resumed: false,
+                            resumed: hello.resume_session_id == Some(777),
                             host_name: "Win11-CoreHost".into(),
                             host_os: OsKind::Windows,
                             capabilities: HostCapabilities {
@@ -1757,7 +1758,7 @@ mod tests {
             });
 
             // 1. Connect cleanly with valid passphrase
-            let req = CoreStreamStartRequest { network: None,
+            let req = CoreStreamStartRequest { network: None, line: String::new(),
                 passphrase: pass.into(),
                 peer_endpoint_id: host_id.to_string(),
                 direct_addrs: host_addrs.clone(),
@@ -1975,17 +1976,41 @@ mod tests {
             );
             assert!(core_push_clipboard_text(session_gen, CLIPBOARD_TEXT).await.is_err());
 
-            // The connection that got through while the old one was silent carries the next
-            // session. It lives on the same endpoint, which must outlive the old session.
-            let spare = core_client::spare_from_active(&host_id.to_string()).await;
             stop_stream();
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let again = CoreStreamStartRequest { client_name: "Test again".into(), automatic: true, ..legacy_again };
-            connect_core(again).await.unwrap();
-            assert_eq!(core_client::active_connection_id(), Some(spare));
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            assert_eq!(core_client::active_connection_id(), Some(spare));
+
+            // Another line takes over without ending the session.
+            let again = CoreStreamStartRequest { client_name: "Test again".into(), ..legacy_again };
+            let running = connect_core(again).await.unwrap();
+            let moved = |from: Option<usize>| async move {
+                for _ in 0..200 {
+                    let line = stream_status().line;
+                    if !line.failed.is_empty() || core_client::active_connection_id() != from && !line.switching {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                (core_client::active_connection_id(), stream_status().line)
+            };
+            let first = core_client::active_connection_id();
+            assert_eq!(stream_status().line.chosen, "auto");
+            assert!(core_client::core_set_line("direct"));
+            let (second, line) = moved(first).await;
+            assert!(second.is_some() && second != first, "{line:?}");
+            assert_eq!((line.chosen.as_str(), line.failed.as_str()), ("direct", ""));
+            assert_eq!(stream_engine::current_session_gen(), running.session_gen);
+            assert!(stream_status().connected && core_client::core_get_displays().active);
+            // Taking over ends the old connection. Nothing may mistake that for a lost session.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(stream_status().connected);
+            assert_eq!(core_client::active_connection_id(), second);
+
+            // A line that cannot be opened leaves everything as it was.
+            assert!(core_client::core_set_line("tailscale"));
+            let (third, line) = moved(second).await;
+            assert_eq!(third, second);
+            assert_eq!((line.chosen.as_str(), line.failed.as_str()), ("direct", "tailscale"));
             stop_stream();
+            assert!(!core_client::core_set_line("auto"));
 
             // 5. Verify peer without `fastdesk-core/1` ALPN recommends fallback cleanly
             let legacy_ep = Endpoint::builder(presets::Minimal)
@@ -2013,7 +2038,7 @@ mod tests {
                     }
                 })
                 .collect();
-            let legacy_req = CoreStreamStartRequest { network: None,
+            let legacy_req = CoreStreamStartRequest { network: None, line: String::new(),
                 passphrase: pass.into(),
                 peer_endpoint_id: legacy_ep.id().to_string(),
                 direct_addrs: legacy_addrs,

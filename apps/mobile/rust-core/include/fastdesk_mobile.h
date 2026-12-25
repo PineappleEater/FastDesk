@@ -465,6 +465,9 @@ char *fastdesk_mobile_core_force_idr(void);
  * JSON: {"ok":true,"active":bool,"session_id":...,"displays":[...],"active_display_id":"...",
  *        "display_mode":"...","codec":"...","width":...,"height":...,"fps":...,...} */
 char *fastdesk_mobile_core_get_displays(void);
+/* Moves the running session to another line: "auto", "direct", "tailscale", "relay" or "relay:<url>".
+ * The stream status ("line") tells how that went. False without a running session. */
+bool fastdesk_mobile_core_set_line(const char *line);
 /* While enabled, the host reports where the pointer and the caret are. False when it cannot. */
 bool fastdesk_mobile_core_watch_pointer(bool enabled);
 /* Four floats: mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */

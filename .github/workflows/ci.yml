@@ -185,7 +185,7 @@ jobs:
           fi
           swiftc -parse-as-library FastDeskMobile/Sources/{MobileLayout,DockLayout,PictureGlide}.swift Tests/LayoutTests.swift -o "$RUNNER_TEMP/layout-tests"
           "$RUNNER_TEMP/layout-tests"
-          swiftc -parse-as-library FastDeskMobile/Sources/StreamStatus.swift Tests/StreamStatusTests.swift -o "$RUNNER_TEMP/status-tests"
+          swiftc -parse-as-library FastDeskMobile/Sources/{StreamStatus,StreamLine}.swift Tests/StreamStatusTests.swift -o "$RUNNER_TEMP/status-tests"
           swiftc -parse-as-library FastDeskMobile/Sources/ReconnectPlan.swift Tests/ReconnectPlanTests.swift -o "$RUNNER_TEMP/reconnect-tests"
           "$RUNNER_TEMP/reconnect-tests"
           swiftc -parse-as-library FastDeskMobile/Sources/ScrollMomentum.swift Tests/ScrollMomentumTests.swift -o "$RUNNER_TEMP/scroll-tests"

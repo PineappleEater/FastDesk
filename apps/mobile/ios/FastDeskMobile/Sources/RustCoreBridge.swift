@@ -728,6 +728,11 @@ enum RustCoreBridge {
         }.value
     }
 
+    /// The stream status tells how the switch went.
+    static func coreSetLine(_ line: StreamLine) -> Bool {
+        fastdesk_mobile_core_set_line(line.rawValue)
+    }
+
     static func coreForceIdr() async throws {
         try await Task.detached(priority: .userInitiated) {
             let raw = consumeString(fastdesk_mobile_core_force_idr())

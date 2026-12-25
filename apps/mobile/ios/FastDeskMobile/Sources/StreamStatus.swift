@@ -34,6 +34,7 @@ struct StreamStatusModel: Codable, Equatable {
     var host_refused: Bool?
     var taken_over_by: String?
     var clipboard_waiting: Bool?
+    var line: LineStatusModel?
     var error: String?
 
     /// The stream loop still sees every sample. Publish only changes that
@@ -49,7 +50,7 @@ struct StreamStatusModel: Codable, Equatable {
         }
         visible.live_fps = nil
         visible.bitrate_mbps = nil
-        if !route { visible.rtt_ms = nil }
+        if !route { (visible.rtt_ms, visible.line) = (nil, nil) }
         return visible
     }
 

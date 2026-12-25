@@ -1,6 +1,7 @@
 use crate::crypto::{
     WorkspaceKeys, FRAME_AUTH_DENIED, FRAME_AUTH_OK, FRAME_MAGIC, FRAME_TCP_PROXY, FRAME_UDP_JUMBO,
 };
+use crate::lines::{self, Line, Road, Route, Target};
 use crate::rendezvous::DiscoveredPeer;
 use bytes::{BufMut, Bytes, BytesMut};
 use iroh::endpoint::{presets, Connection};
@@ -309,10 +310,9 @@ const SILENCE: Duration = Duration::from_secs(6);
 /// the phone slept or changed networks, is dialled again when something next needs it. The picture
 /// does the same on its own connection.
 struct Link {
-    endpoint: Endpoint,
-    addr: EndpointAddr,
+    target: Target,
     keys: WorkspaceKeys,
-    conn: Mutex<Connection>,
+    way: Mutex<(Arc<Road>, Connection)>,
     dialing: tokio::sync::Mutex<()>,
     #[cfg(target_os = "android")]
     route_watch: Mutex<crate::route_watch::RouteWatch>,
@@ -320,67 +320,81 @@ struct Link {
 }
 
 impl Link {
-    async fn open(endpoint: Endpoint, addr: EndpointAddr, keys: WorkspaceKeys) -> Result<Self, String> {
-        let conn = match Self::dial(&endpoint, &addr, &keys).await {
-            Ok(conn) => conn,
-            Err(e) => {
-                endpoint.close().await;
-                return Err(e);
-            }
-        };
+    async fn open(target: Target, keys: WorkspaceKeys) -> Result<Self, String> {
+        let route = lines::reach(&target, &Line::Auto, FASTDESK_TUNNEL_ALPN, false).await;
+        let way = Self::enter(route.map_err(|e| format!("iroh {e}"))?, &keys, &target).await?;
         Ok(Self {
             #[cfg(target_os = "android")]
-            route_watch: Mutex::new(crate::route_watch::RouteWatch::subscribe(&endpoint, &conn)),
-            endpoint,
-            addr,
+            route_watch: Mutex::new(crate::route_watch::RouteWatch::subscribe(&way.0.endpoint, &way.1)),
+            target,
             keys,
-            conn: Mutex::new(conn),
+            way: Mutex::new(way),
             dialing: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         })
     }
 
-    async fn dial(endpoint: &Endpoint, addr: &EndpointAddr, keys: &WorkspaceKeys) -> Result<Connection, String> {
-        let conn = tokio::time::timeout(
-            Duration::from_secs(12),
-            endpoint.connect(addr.clone(), FASTDESK_TUNNEL_ALPN),
-        )
-        .await
-        .map_err(|_| "iroh connect timed out".to_string())?
-        .map_err(|e| format!("iroh connect failed: {e}"))?;
-        if let Err(e) = authenticate_client_connection(endpoint, &conn, keys, addr.id).await {
+    async fn enter(route: Route, keys: &WorkspaceKeys, target: &Target) -> Result<(Arc<Road>, Connection), String> {
+        let Route { road, conn } = route;
+        if let Err(e) = authenticate_client_connection(&road.endpoint, &conn, keys, target.id).await {
             conn.close(1u32.into(), b"auth failed");
             return Err(e);
         }
-        Ok(conn)
+        Ok((road, conn))
+    }
+
+    fn way(&self) -> (Arc<Road>, Connection) {
+        self.way.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn current(&self) -> Connection {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.way().1
+    }
+
+    /// The connection in use, while it is alive and still the best way.
+    async fn usable(&self) -> Option<Connection> {
+        let (road, conn) = self.way();
+        let outdated = !road.direct
+            && (crate::core_client::direct_route(&self.target.id).is_some() || lines::replaced(&road).await);
+        (conn.close_reason().is_none() && !outdated).then_some(conn)
     }
 
     /// The connection in use, or a new one when that has ended. Callers that come together share
     /// one attempt.
     async fn live(&self) -> Result<Connection, String> {
-        let conn = self.current();
-        if conn.close_reason().is_none() {
+        if let Some(conn) = self.usable().await {
             return Ok(conn);
         }
         let _one = self.dialing.lock().await;
-        let conn = self.current();
-        if conn.close_reason().is_none() {
+        if let Some(conn) = self.usable().await {
             return Ok(conn);
         }
         if self.closed.load(Ordering::Relaxed) {
             return Err("tunnel closed".into());
         }
-        let next = Self::dial(&self.endpoint, &self.addr, &self.keys).await?;
+        // The direct path that carries the picture was tried out already.
+        let beside = match crate::core_client::direct_route(&self.target.id) {
+            Some((road, to)) => {
+                let target = Target { direct: vec![to], ..self.target.clone() };
+                lines::again(&road, &target, FASTDESK_TUNNEL_ALPN).await.ok()
+            }
+            None => None,
+        };
+        let route = match beside {
+            Some(route) => route,
+            None => lines::reach(&self.target, &Line::Auto, FASTDESK_TUNNEL_ALPN, false)
+                .await
+                .map_err(|e| format!("iroh {e}"))?,
+        };
+        let way = Self::enter(route, &self.keys, &self.target).await?;
         #[cfg(target_os = "android")]
         {
             *self.route_watch.lock().unwrap_or_else(|e| e.into_inner()) =
-                crate::route_watch::RouteWatch::subscribe(&self.endpoint, &next);
+                crate::route_watch::RouteWatch::subscribe(&way.0.endpoint, &way.1);
         }
-        *self.conn.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        let next = way.1.clone();
+        // Requests under way finish on the old connection.
+        *self.way.lock().unwrap_or_else(|e| e.into_inner()) = way;
         // The session may have been closed during the dial.
         if self.closed.load(Ordering::Relaxed) {
             next.close(0u32.into(), b"client disconnect");
@@ -439,7 +453,6 @@ impl TunnelSession {
         self.link.route_watch.lock().unwrap_or_else(|e| e.into_inner()).abort();
         self.shutdown.notify_waiters();
         self.link.current().close(0u32.into(), b"client disconnect");
-        self.link.endpoint.close().await;
     }
 }
 
@@ -775,10 +788,8 @@ impl TunnelRegistry {
         } else {
             relay_url_fallback.map(str::trim).filter(|s| !s.is_empty())
         };
-        let endpoint =
-            build_iroh_endpoint_with_opts(relay_opt, invite_code, secret_key_bytes, false).await?;
-        let addr = build_endpoint_addr(&peer.endpoint_id, &peer.direct_addrs, relay_opt)?;
-        let link = Arc::new(Link::open(endpoint, addr, keys.clone()).await?);
+        let target = Target::new(&peer.endpoint_id, &peer.direct_addrs, relay_opt, invite_code, secret_key_bytes)?;
+        let link = Arc::new(Link::open(target, keys.clone()).await?);
         let conn = link.current();
 
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);

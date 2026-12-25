@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -65,7 +66,8 @@ internal fun PictureTopStrip(texture: TextureView?, height: Float, place: () -> 
     }
     // A gradient draws nothing but black in a place without a size.
     Spacer(Modifier.offset { IntOffset(0, -height.roundToInt()) }.fillMaxWidth()
-        .height(with(LocalDensity.current) { height.toDp() }).drawBehind {
+        // The picture may start up to a point lower, and the filter cuts off what lies outside.
+        .height(with(LocalDensity.current) { height.toDp() } + 2.dp).pictureFilter().drawBehind {
         val new = shown ?: before ?: return@drawBehind
         val old = before ?: new
         val part = mix.value
@@ -76,7 +78,7 @@ internal fun PictureTopStrip(texture: TextureView?, height: Float, place: () -> 
             Brush.horizontalGradient(*Array(new.colors.size) {
                 (it + 0.5f) / new.colors.size to lerp(Color(old.colors[it]), Color(new.colors[it]), part)
             }, startX = left, endX = right),
-            Offset(left, 0f), Size(right - left, size.height + ceil(new.gap)),
+            Offset(left, 0f), Size(right - left, height + ceil(new.gap)),
             alpha = if (shown == null) 1f - part else if (before == null) part else 1f)
     })
 }

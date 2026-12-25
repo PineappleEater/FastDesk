@@ -204,7 +204,7 @@ private fun PrimaryMonitor(source: TextureView?, large: Boolean) {
         // One sharp picture for the way from and to full size.
         runCatching { source?.takeIf { source.isAvailable }?.bitmap }.getOrNull()?.let { setImageBitmap(it) }
         target = this
-    } }, modifier = Modifier.fillMaxSize())
+    } }, modifier = Modifier.fillMaxSize().pictureFilter())
     LaunchedEffect(source, target, large) {
         val view = target ?: return@LaunchedEffect
         val texture = source ?: return@LaunchedEffect
@@ -272,7 +272,7 @@ private fun SecondaryMonitor(generation: Long, id: String) {
                     return true
                 }
             }
-        } }, modifier = Modifier.fillMaxSize())
+        } }, modifier = Modifier.fillMaxSize().pictureFilter())
         if (!ready) Text(stringResource(if (unavailable) R.string.mobile_tap_display else R.string.mobile_device_connecting),
             style = MaterialTheme.typography.labelMedium)
     }

@@ -569,6 +569,7 @@ data class CoreStreamStartRequestDto(
     val automatic: Boolean = false,
     /** Only for the note about a lost connection in the computer's log. */
     val network: String? = null,
+    val line: String = "auto",
     val fallback_moonlight: StreamStartRequestDto? = null
 ) {
     // Preserve the chosen display and privacy settings. A decode retry must
@@ -616,6 +617,7 @@ data class StreamStatusResp(
     val takenOverBy: String? = null,
     @SerialName("clipboard_waiting")
     val clipboardWaiting: Boolean = false,
+    val line: LineStatus? = null,
     val error: String? = null
 ) {
     fun isCoreEngine(): Boolean = engine.equals("core", ignoreCase = true)

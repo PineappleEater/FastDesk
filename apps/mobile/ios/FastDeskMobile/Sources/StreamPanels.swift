@@ -177,6 +177,9 @@ enum PowerAction: String, Identifiable {
 struct ControlPanel: View {
     let peer: PeerDevice
     let route: String
+    /// Nil where the way to the computer is fixed.
+    let line: LineStatusModel?
+    let pick: (StreamLine) -> Void
     let locked: Bool
     @Binding var options: StreamSessionOptions
     let core: Bool
@@ -193,9 +196,17 @@ struct ControlPanel: View {
         VStack(spacing: 14) {
             VStack(spacing: 2) {
                 Text(peer.hostname).font(.headline).lineLimit(1)
-                Text(route).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text([route, line?.note?.text].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .accessibilityElement(children: .combine)
+            if let line {
+                Picker(mobileActionLabel("线路", "Route"), selection: Binding(get: { line.line }, set: pick)) {
+                    ForEach(StreamLine.choices(addresses: peer.direct_addrs)) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("stream.line")
+            }
             // One grid of four columns, so the row at the bottom lines up with the tiles.
             let large = typeSize.isAccessibilitySize
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -337,6 +348,30 @@ struct ControlPanel: View {
                 options.hostAudioMuted = !next
                 notice(mobileActionLabel("电脑的声音没有切换：\(error.localizedDescription)", "Could not change the computer’s sound: \(error.localizedDescription)"))
             }
+        }
+    }
+}
+
+extension StreamLine {
+    var title: String {
+        switch self {
+        case .auto: return mobileActionLabel("自动", "Auto")
+        case .direct: return mobileActionLabel("直连", "Direct")
+        case .tailscale: return "Tailscale"
+        case .relay: return mobileActionLabel("中继", "Relay")
+        }
+    }
+}
+
+extension LineStatusModel.Note {
+    var text: String {
+        switch self {
+        case .switching(let line): return mobileActionLabel("正在切换到\(line.title)…", "switching to \(line.title)…")
+        case .failed(let line): return mobileActionLabel("\(line.title)没有接通", "\(line.title) did not connect")
+        case .tryingDirect: return mobileActionLabel("正在尝试直连…", "trying a direct route…")
+        case .directLoses(let percent): return mobileActionLabel("直连丢包 \(percent)%", "direct route loses \(percent)%")
+        case .directIsSlower: return mobileActionLabel("直连更慢", "direct route is slower")
+        case .noDirect: return mobileActionLabel("无法直连", "no direct route")
         }
     }
 }
@@ -558,6 +593,8 @@ struct DisplayPanel: View {
     let restart: () -> Void
     let notice: (String) -> Void
     @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
+    @AppStorage(PictureFilter.lookKey) private var look = PictureFilter.Look.original
+    @AppStorage(PictureFilter.strengthKey) private var strength = PictureFilter.standardStrength
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
 
@@ -756,6 +793,7 @@ struct DisplayPanel: View {
                           selection: Binding(get: { options.dpiPercent }, set: applyScale),
                           choices: scales.map { ($0, "\($0)%") })
             }
+            filter
             Toggle(isOn: Binding(get: { options.chroma444 }, set: { options.chroma444 = $0; restart() })) {
                 Text(mobileActionLabel("彩色文字更清楚", "Sharper colored text")).font(.subheadline)
             }
@@ -766,6 +804,23 @@ struct DisplayPanel: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    @ViewBuilder
+    private var filter: some View {
+        PanelMenu(title: mobileActionLabel("画面滤镜", "Display filter"), value: look.title,
+                  selection: Binding(get: { look }, set: { look = $0; filterChanged() }),
+                  choices: PictureFilter.Look.allCases.map { ($0, $0.title) })
+        if look != .original {
+            let title = mobileActionLabel("滤镜强度", "Filter intensity")
+            ValueSlider(title: title, text: strength.formatted(.percent.precision(.fractionLength(0)))) {
+                Slider(value: Binding(get: { strength }, set: { strength = $0; filterChanged() }), in: 0.25...1, step: 0.05) { Text(title) }
+            }
+        }
+    }
+
+    private func filterChanged() {
+        NotificationCenter.default.post(name: PictureFilter.changed, object: nil)
     }
 
     private var requested: DesktopSize {
@@ -848,5 +903,18 @@ struct DisplayPanel: View {
     private func refreshPicture() {
         guard core else { RustCoreBridge.requestIdrFrame(); return }
         Task { try? await RustCoreBridge.coreForceIdr() }
+    }
+}
+
+extension PictureFilter.Look {
+    var title: String {
+        switch self {
+        case .original: return mobileActionLabel("原画", "Original")
+        case .sharpen: return mobileActionLabel("锐化", "Sharpen")
+        case .warm: return mobileActionLabel("暖色", "Warm")
+        case .dark: return mobileActionLabel("深色", "Dark")
+        case .vivid: return mobileActionLabel("鲜艳", "Vivid")
+        case .mono: return mobileActionLabel("单色", "Mono")
+        }
     }
 }

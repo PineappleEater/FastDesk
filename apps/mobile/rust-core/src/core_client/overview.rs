@@ -15,18 +15,23 @@ struct Feed {
 pub(super) struct MonitorFeeds {
     auth: Zeroizing<[u8; 32]>,
     os: OsKind,
-    address: iroh::EndpointAddr,
+    target: Target,
     feeds: Mutex<HashMap<u64, Feed>>,
 }
 
 impl MonitorFeeds {
-    pub(super) fn new(auth: [u8; 32], os: OsKind, address: iroh::EndpointAddr) -> Self {
+    pub(super) fn new(auth: [u8; 32], os: OsKind, target: Target) -> Self {
         Self {
             auth: Zeroizing::new(auth),
             os,
-            address,
+            target,
             feeds: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Whether other monitors are on show. They live on the connection of the session.
+    pub(super) fn busy(&self) -> bool {
+        !self.feeds.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     pub(super) fn stop_all(&self) {
@@ -81,23 +86,24 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
     );
     drop(feeds);
     let wanted = id.to_owned();
-    let endpoint = h.endpoint.clone();
-    let address = h.overview.address.clone();
+    let road = Arc::clone(&h.road);
+    let target = h.overview.target.clone();
     let key = h.overview.auth.clone();
     let os = h.overview.os;
     crate::shared_runtime().spawn(async move {
         let connect = async {
-            let conn = endpoint.connect(address, CORE_ALPN).await.ok()?;
+            let conn = lines::again(&road, &target, CORE_ALPN).await.ok()?.conn;
             let pair = CoreClientSession::attach(
                 0,
                 conn.clone(),
-                *endpoint.id().as_bytes(),
+                *road.endpoint.id().as_bytes(),
                 *key,
                 "FastDesk Mobile".into(),
                 os,
                 spec,
                 None,
                 false,
+                None,
                 None,
             )
             .await;

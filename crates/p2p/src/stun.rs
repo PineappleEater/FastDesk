@@ -352,9 +352,123 @@ pub async fn probe_stun_for_bind(
     probe_stun_on_socket(&sock).await
 }
 
+/// How long each server took to answer, in milliseconds.
+pub type Replies = HashMap<SocketAddrV4, u32>;
+
+/// Asks the same servers over the physical adapter and over the system's own route, which a
+/// VPN may have taken over. Returns the replies of both.
+pub async fn compare_udp_paths(nic: PhysicalNic) -> (Replies, Replies) {
+    let targets = resolve_stun_targets().await;
+    let physical = bind_udp_with_physical_bypass(nic.ip, Some(&nic));
+    let system = bind_udp_with_physical_bypass(Ipv4Addr::UNSPECIFIED, None);
+    tokio::join!(time_replies(physical, targets.clone()), time_replies(system, targets))
+}
+
+async fn time_replies(sock: std::io::Result<std::net::UdpSocket>, targets: Vec<SocketAddrV4>) -> Replies {
+    const ASK_AT_MS: [u64; 3] = [0, 150, 300];
+    const LIMIT_MS: u64 = 800;
+    let mut replies = Replies::new();
+    let Some(sock) = sock.ok().and_then(|s| tokio::net::UdpSocket::from_std(s).ok()) else {
+        return replies;
+    };
+    let asked: Vec<(SocketAddrV4, [u8; 12])> = targets.into_iter().map(|t| (t, rand::random())).collect();
+    let started = tokio::time::Instant::now();
+    let mut round = 0;
+    let mut buf = [0u8; 1024];
+    while replies.len() < asked.len() {
+        let next = started + Duration::from_millis(ASK_AT_MS.get(round).copied().unwrap_or(LIMIT_MS));
+        tokio::select! {
+            got = sock.recv_from(&mut buf) => {
+                let Ok((n, _)) = got else { continue };
+                // The time counts from the first question, so a lost packet makes a path slower.
+                let ms = started.elapsed().as_millis().max(1) as u32;
+                for (target, tx) in &asked {
+                    if parse_binding_response(&buf[..n], tx).is_some() {
+                        replies.entry(*target).or_insert(ms);
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(next) => {
+                if round == ASK_AT_MS.len() {
+                    break;
+                }
+                round += 1;
+                for (target, tx) in &asked {
+                    if !replies.contains_key(target) {
+                        let _ = sock.send_to(&build_binding_request(*tx), SocketAddr::V4(*target)).await;
+                    }
+                }
+            }
+        }
+    }
+    replies
+}
+
+/// Whether direct connections should leave through the physical adapter while a VPN is on.
+/// `otherwise` decides when neither path is clearly the slower one for every server.
+pub fn prefers_physical(physical: &Replies, system: &Replies, otherwise: bool) -> bool {
+    const MARGIN_MS: u32 = 30;
+    if physical.is_empty() {
+        return system.is_empty() && otherwise;
+    }
+    let slower = physical
+        .iter()
+        .filter_map(|(server, ms)| system.get(server).map(|other| *ms > other.saturating_add(MARGIN_MS)));
+    let (mut some_slower, mut some_fine) = (false, false);
+    for is_slower in slower {
+        some_slower |= is_slower;
+        some_fine |= !is_slower;
+    }
+    match (some_fine, some_slower) {
+        (_, false) => true,
+        (false, true) => false,
+        (true, true) => otherwise,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vpn_does_not_carry_direct_connections_when_the_network_itself_is_faster() {
+        let server = |n: u8| SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, n), 3478);
+        let replies = |list: &[(u8, u32)]| list.iter().map(|(n, ms)| (server(*n), *ms)).collect::<Replies>();
+        // Wi-Fi answers in 4 ms, the company VPN in 235 ms. How the relay is reached does not matter.
+        let (wifi, vpn) = (replies(&[(1, 4), (2, 57)]), replies(&[(1, 235), (2, 113)]));
+        assert!(prefers_physical(&wifi, &vpn, false));
+        assert!(!prefers_physical(&vpn, &wifi, true));
+        // Nothing gets through outside the VPN.
+        assert!(!prefers_physical(&replies(&[]), &vpn, true));
+        // Only the network itself answers.
+        assert!(prefers_physical(&wifi, &replies(&[]), false));
+        // Near servers are faster without the VPN, far ones with it. Do what the relay does.
+        let (near, far) = (replies(&[(1, 10), (2, 260)]), replies(&[(1, 70), (2, 65)]));
+        assert!(prefers_physical(&near, &far, true));
+        assert!(!prefers_physical(&near, &far, false));
+        // No answer at all, for example before the network is up.
+        assert!(prefers_physical(&replies(&[]), &replies(&[]), true));
+        assert!(!prefers_physical(&replies(&[]), &replies(&[]), false));
+    }
+
+    #[tokio::test]
+    async fn the_time_of_a_reply_counts_from_the_first_question() {
+        let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(at) = server.local_addr().unwrap() else { unreachable!() };
+        let answering = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            // The first question is lost.
+            let _ = server.recv_from(&mut buf).await.unwrap();
+            let (_, from) = server.recv_from(&mut buf).await.unwrap();
+            let tx: [u8; 12] = buf[8..20].try_into().unwrap();
+            let reply = mk_stun_response(tx, ATTR_XOR_MAPPED_ADDRESS, Ipv4Addr::new(203, 0, 114, 9), 4242);
+            server.send_to(&reply, from).await.unwrap();
+        });
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").and_then(|s| s.set_nonblocking(true).map(|()| s));
+        let replies = time_replies(sock, vec![at]).await;
+        answering.await.unwrap();
+        assert!((150..700).contains(&replies[&at]), "{replies:?}");
+    }
 
     fn mk_stun_response(tx: [u8; 12], attr_type: u16, ip: Ipv4Addr, port: u16) -> Vec<u8> {
         let mut pkt = vec![0u8; 32];

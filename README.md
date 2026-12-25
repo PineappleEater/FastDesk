@@ -113,7 +113,7 @@ On macOS 26, iOS 26 and later, FastDesk uses the system's native Liquid Glass. A
 - **Colors.** Seven accent colors and seven window backgrounds, or any custom color.
 - **Transparency.** Set the main window and the sidebar separately.
 - **Window material.** Windows 11 offers the Acrylic and Mica system materials.
-- **Display filters.** Sharpen, Warm, Dark, Vivid and Mono, each with adjustable strength.
+- **Display filters.** Sharpen, Warm, Dark, Vivid and Mono, each with adjustable strength, on computers, phones and tablets.
 
 The control center, display and input panels on the phone are made of Liquid Glass, so the remote picture stays visible while they are open.
 

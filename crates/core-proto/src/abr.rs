@@ -142,6 +142,16 @@ impl AdaptiveBitrateController {
         self.current_kbps = if start { cap } else { self.current_kbps.min(cap) };
     }
 
+    /// Goes on with the rate of the connection before this one.
+    pub fn start_at(&mut self, kbps: u32) {
+        let (floor, cap) = if self.was_relay {
+            (self.min_relay_kbps, self.max_relay_kbps)
+        } else {
+            (self.min_direct_kbps, self.max_direct_kbps)
+        };
+        self.current_kbps = kbps.clamp(floor, cap.max(floor));
+    }
+
     pub fn current_bitrate_kbps(&self) -> u32 {
         self.current_kbps
     }
