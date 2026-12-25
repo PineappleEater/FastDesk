@@ -6,8 +6,16 @@ All notable changes to FastDesk are documented in this file.
 
 ## [0.3.24] - 2026-12-25
 
+### Added
+
+- Phones and tablets have the display filters of the computer app: Sharpen, Warm, Dark, Vivid and Mono, each with adjustable strength, under Display. They only change what this device shows. On Android they need version 13 or later.
+- The control center on phones and tablets lets you choose the route: Auto, Direct, Tailscale where the computer has it, or Relay. The session goes on while the route changes, and a route that does not connect leaves everything as it was. The choice is remembered for each computer. The line above it tells why Auto stays on the relay, for example because a direct route loses packets.
+
 ### Changed
 
+- On phones and tablets, Auto tries a direct route beside the running session and only moves there when it is faster than the relay and loses almost nothing. When a direct route gets worse, the session goes back to the relay. Before, the first direct route that opened carried the picture, even when it lost half of all packets.
+- A computer no longer leaves the relay for a direct route that is much slower.
+- While a VPN is on, a computer measures whether direct connections are faster with or without it. Before, they followed whatever suited the relay, so a VPN could slow them down.
 - On phones and tablets, an enlarged picture that follows the mouse now moves past its border when the mouse gets close to the edge of the desktop. An empty strip appears there, and the mouse stays 72 points away from the edge of the screen instead of ending up where it is hard to see. Two fingers still stop at the border with the full trackpad.
 - Always follow no longer keeps the mouse near the middle. The picture moves evenly with the mouse across the whole desktop.
 - With the trackpad layouts, the mouse speed is adjustable from 0.5× to 2×, under Input and in Settings.

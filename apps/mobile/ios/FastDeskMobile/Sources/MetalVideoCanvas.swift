@@ -14,15 +14,23 @@ final class HardwareSampleVideoDecoder {
     private var resetGeneration: UInt64 = 0
     private var recovering = false
     private var lastRecoveryRequest: CFTimeInterval = 0
+    /// Pictures take the way through the filter. Changes only with a complete picture.
+    private var filtering = false
+    private lazy var filtered = FilteredVideo(
+        show: { [weak self] in self?.show($0, generation: $1) },
+        lost: { [weak self] in self?.recover(generation: $0) })
+    private var observers: [NSObjectProtocol] = []
 
     // Obtain the renderer on the UI thread once. iOS 17+ supports submitting
     // samples directly on the ordered video callback instead of the UI queue.
     private let renderSample: ((CMSampleBuffer) -> Bool)?
 
     private let requestRefresh: () -> Void
+    private weak var layer: AVSampleBufferDisplayLayer?
 
     init(layer: AVSampleBufferDisplayLayer, requestRefresh: @escaping () -> Void = { RustCoreBridge.requestIdrFrame() }) {
         self.requestRefresh = requestRefresh
+        self.layer = layer
         if #available(iOS 17.0, *) {
             let renderer = layer.sampleBufferRenderer
             renderSample = { sample in
@@ -37,6 +45,52 @@ final class HardwareSampleVideoDecoder {
         } else {
             renderSample = nil
         }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: PictureFilter.changed, object: nil, queue: nil) { [weak self] _ in self?.filterChanged() },
+            // The system does not draw for an app in the background.
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in self?.redraw() },
+        ]
+    }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    private func filterChanged() {
+        if redraw() != (PictureFilter.current.look != .original) { requestRefresh() }
+    }
+
+    /// Returns whether pictures go through the filter.
+    @discardableResult
+    private func redraw() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if filtering { filtered.redraw() }
+        return filtering
+    }
+
+    private func show(_ sample: CMSampleBuffer, generation: UInt64) {
+        guard let renderSample else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let layer = self.layer, self.isResetGenerationCurrent(generation) else { return }
+                if layer.status == .failed || layer.requiresFlushToResumeDecoding { layer.flush() }
+                layer.enqueue(sample)
+            }
+            return
+        }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        // The first try may only have cleared an error.
+        if resetGeneration == generation, !renderSample(sample) { _ = renderSample(sample) }
+    }
+
+    /// The video can only go on with a complete picture.
+    private func recover(generation: UInt64) {
+        stateLock.lock()
+        let now = CACurrentMediaTime()
+        let ask = resetGeneration == generation && (!recovering || now - lastRecoveryRequest >= 0.25)
+        if ask { (recovering, lastRecoveryRequest) = (true, now) }
+        stateLock.unlock()
+        if ask { DispatchQueue.main.async { [weak self] in self?.requestRefresh() } }
     }
 
     /// Rises with every complete picture. A display switch starts with one.
@@ -59,6 +113,7 @@ final class HardwareSampleVideoDecoder {
         resetGeneration &+= 1
         recovering = false
         lastRecoveryRequest = 0
+        if filtering { filtered.stop() }
         stateLock.unlock()
     }
 
@@ -130,8 +185,17 @@ final class HardwareSampleVideoDecoder {
     func enqueueAccessUnit(_ bytes: UnsafePointer<UInt8>, length: Int, keyframe: Bool, to displayLayer: AVSampleBufferDisplayLayer) {
         stateLock.lock()
         let fmt = _formatDescription
+        if keyframe {
+            _keyframes &+= 1
+            if filtering != (PictureFilter.current.look != .original) {
+                filtering.toggle()
+                if !filtering { filtered.stop() }
+                // Nothing that is still on its way through the filter may follow this picture.
+                resetGeneration &+= 1
+            }
+        }
+        let throughFilter = filtering
         let expectedGen = resetGeneration
-        if keyframe { _keyframes &+= 1 }
         stateLock.unlock()
         guard let fmt, length > 0 else { return }
 
@@ -167,13 +231,15 @@ final class HardwareSampleVideoDecoder {
         )
         guard sbStatus == noErr, let sampleBuffer else { return }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(
-                dict,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
-            )
+        sampleBuffer.showAtOnce()
+
+        if throughFilter {
+            stateLock.lock()
+            if keyframe { recovering = false }
+            let broken = recovering
+            stateLock.unlock()
+            if broken { recover(generation: expectedGen) } else { filtered.add(sampleBuffer, epoch: expectedGen) }
+            return
         }
 
         if let renderSample {

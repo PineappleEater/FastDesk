@@ -162,7 +162,7 @@ the left, in the same order, and a small arrow folds it away. They never cover t
 
 | Display | Rotate | Control center | Input | Keyboard |
 | --- | --- | --- | --- | --- |
-| Displays, picture shape, quality, zoom | | Privacy, sound, lock, tools, power, disconnect | Touch layout, mouse speed on a pad, scroll speed, following the mouse, on iOS zoom while working | |
+| Displays, picture shape, quality, zoom, filter | | Route, privacy, sound, lock, tools, power, disconnect | Touch layout, mouse speed on a pad, scroll speed, following the mouse, on iOS zoom while working | |
 
 The two on the left change what you see, the two on the right change how you work.
 
@@ -187,6 +187,25 @@ The two on the left change what you see, the two on the right change how you wor
 
 `DockLayout.swift` and `DockLayout.kt` hold all positions with the same numbers. The layout tests
 on both platforms check that nothing overlaps.
+
+## Routes and filters
+
+The control center shows the route in use under the name of the computer and, below it, the choices: Auto, Direct,
+Tailscale if the computer has an address there, and Relay. A choice moves the running session. The caption adds one
+short remark while that runs, when it failed, and when Auto knows why a direct route is no good (`LineStatusModel.note`,
+`LineStatus.note`). A failed choice jumps back to the route before it. The last one that worked is
+remembered for each computer. A connection always starts over whatever answers first and then moves to the chosen route.
+
+`rust-core/src/lines.rs` opens the routes and `core_client/keeper.rs` moves the session. The relay and a direct route
+live on separate endpoints, because iroh leaves the relay for any direct path that opens and never goes back.
+A direct path is tried out with a second of traffic. It has to lose at most 3% and be within
+25 ms or 10 ms faster than the relay. A bad one is left alone for a minute, then longer, up to half an hour.
+
+The filters use the names, the numbers and the default strength of the computer app (`displayFilter.ts`,
+`metal_window.m`) and change nothing on the computer. On iOS the app decodes the video itself while a filter is on
+(`PictureFilter.swift`), and leaves that to the system otherwise. On Android 13 and later the system applies a
+shader while it draws the window (`PictureFilter.kt`). It has to go around the enlarged video, not into it, or an enlarged
+picture gets blurry.
 
 ## One vocabulary, one style
 

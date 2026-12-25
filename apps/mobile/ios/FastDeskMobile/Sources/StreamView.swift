@@ -1486,7 +1486,9 @@ struct StreamView: View {
                 select: selectDisplay, restart: retryManually, notice: flash)
         case .controls:
             ControlPanel(
-                peer: peer, route: liveLinkBadgeText, locked: streamStatus?.desktop_state == "lock_screen",
+                peer: peer, route: liveLinkBadgeText,
+                line: streamStatus?.isCoreEngine == true && streamHasVideo && activeLinkMode != "guest" ? streamStatus?.line : nil,
+                pick: pickLine, locked: streamStatus?.desktop_state == "lock_screen",
                 options: $options, core: streamStatus?.isCoreEngine == true,
                 baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken,
                 open: { closePanel(); tool = $0 },
@@ -1497,6 +1499,19 @@ struct StreamView: View {
             InputPanel(landscape: landscape, mode: $options.touchMode, zoomEnabled: $focusEnabled, zoomScale: $focusScale,
                        showGestures: { closePanel(); tool = .gestures })
         }
+    }
+
+    private func pickLine(_ line: StreamLine) {
+        guard line != streamStatus?.line?.line, RustCoreBridge.coreSetLine(line) else { return }
+        // Shown at once. The next status tells what the phone core made of it.
+        streamStatus?.line?.chosen = line.rawValue
+        streamStatus?.line?.switching = true
+    }
+
+    /// The line this computer was last reached on is the first choice next time.
+    private func remember(_ line: LineStatusModel) {
+        guard !line.switching, let chosen = StreamLine(rawValue: line.chosen), chosen != StreamLine.saved(for: peer.id) else { return }
+        UserDefaults.standard.set(chosen.rawValue, forKey: StreamLine.key(peer.id))
     }
 
     private func togglePanel(_ next: StreamPanel) {
@@ -2117,6 +2132,7 @@ struct StreamView: View {
             if let status {
                 trace.observe(status)
                 if status.clipboard_waiting == true { await receiveCopied() }
+                if let line = status.line { remember(line) }
                 let route = panel == .controls || (status.frames_received ?? 0) == 0
                 let next = status.presentation(route: route)
                 if streamStatus != next { streamStatus = next }
@@ -2286,6 +2302,7 @@ struct StreamView: View {
             wire_format: UInt8(FD_WIRE_HVCC_AVCC),
             automatic: automatic,
             network: link.kind,
+            line: StreamLine.saved(for: peer.id).rawValue,
             fallback_moonlight: fallbackMoonlight
         )
 

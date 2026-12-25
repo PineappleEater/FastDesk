@@ -65,7 +65,7 @@ internal fun PictureTopStrip(texture: TextureView?, height: Float, place: () -> 
     }
     // A gradient draws nothing but black in a place without a size.
     Spacer(Modifier.offset { IntOffset(0, -height.roundToInt()) }.fillMaxWidth()
-        .height(with(LocalDensity.current) { height.toDp() }).drawBehind {
+        .height(with(LocalDensity.current) { height.toDp() }).pictureFilter().drawBehind {
         val new = shown ?: before ?: return@drawBehind
         val old = before ?: new
         val part = mix.value

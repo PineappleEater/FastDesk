@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -41,6 +43,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 internal enum class StreamPanel(private val zh: String, private val en: String) {
     DISPLAY("显示", "Display"), CONTROLS("控制中心", "Control center"), INPUT("操作", "Input");
@@ -126,7 +129,7 @@ internal enum class StreamTool { TERMINAL, FILES, CLIPBOARD, GESTURES }
 
 @Composable
 internal fun ControlPanel(
-    peer: PeerDevice, route: String, options: StreamSessionOptions, locked: Boolean,
+    peer: PeerDevice, route: String, line: LineStatus?, pickLine: (StreamLine) -> Unit, options: StreamSessionOptions, locked: Boolean,
     togglePrivacy: () -> Unit, togglePhoneSound: () -> Unit, toggleComputerSound: () -> Unit,
     lock: () -> Unit, unlock: (askAgain: Boolean) -> Unit, tasks: () -> Unit,
     open: (StreamTool) -> Unit, power: (PowerAction) -> Unit, disconnect: () -> Unit
@@ -135,7 +138,13 @@ internal fun ControlPanel(
     val phone = deviceWord()
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(peer.hostname, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(route, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(listOfNotNull(route.ifEmpty { null }, line?.note).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+    // Nothing to choose where the way to the computer is fixed.
+    if (line != null) {
+        val lines = StreamLine.choices(peer.direct_addrs)
+        Segments(lines.map { it.title }, lines.indexOf(line.line), Modifier.semantics { contentDescription = words("线路", "Route") }) { pickLine(lines[it]) }
     }
     val tiles = listOf<@Composable (Modifier) -> Unit>(
         { PanelTile(Icons.Outlined.VisibilityOff, words("防窥", "Privacy"), it, options.privacyScreen, onClick = togglePrivacy) },
@@ -400,6 +409,7 @@ internal fun DisplayPanel(
                 }
             }
         }
+        if (PictureFilter.available) FilterRows()
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             val label = words("彩色文字更清楚", "Sharper colored text")
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -413,6 +423,23 @@ internal fun DisplayPanel(
             Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(words("刷新画面", "Refresh the picture"), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun FilterRows() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
+    val looks = PictureLook.entries
+    PanelMenu(words("画面滤镜", "Display filter"), looks.map { it.title }, looks.indexOf(PictureFilter.look)) {
+        PictureFilter.choose(prefs, look = looks[it])
+    }
+    if (PictureFilter.look != PictureLook.ORIGINAL) {
+        val strength = PictureFilter.strength
+        ValueSlider(words("滤镜强度", "Filter intensity"), "${(strength * 100).roundToInt()}%") { spoken ->
+            Slider(value = strength, onValueChange = { PictureFilter.choose(prefs, strength = it) }, valueRange = 0.25f..1f, steps = 14,
+                colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent), modifier = spoken)
         }
     }
 }

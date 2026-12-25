@@ -203,6 +203,8 @@ object NativeCore {
     external fun coreSetPrivacy(enabled: Boolean): String
     external fun coreSetBitrate(bitrateKbps: Int): String
     external fun coreForceIdr(): String
+    /** "auto", "direct", "tailscale" or "relay". The stream status tells how the switch went. */
+    external fun coreSetLine(line: String): Boolean
     external fun coreGetDisplays(): String
     external fun coreUnlockDesktop(password: String): String
     /** While enabled, the host reports where the pointer and the caret are. False when it cannot. */

@@ -45,7 +45,6 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -335,7 +334,8 @@ fun StreamScreen(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE).also(PictureFilter::load) }
+    val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
 
     var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
     var options by remember {
@@ -756,7 +756,7 @@ fun StreamScreen(
             wire_format = 1
         )
         fun savedPassword() = if (tunnel.link_mode == "guest" || !peer.isWindows()) null
-            else SecurePasswordStore.getPassword(context, peer.endpoint_id.ifBlank { peer.device_id })?.ifEmpty { null }
+            else SecurePasswordStore.getPassword(context, peerKey)?.ifEmpty { null }
         val effectiveRelay = peer.relay_url.trim().ifEmpty {
             config.relayUrl.trim().ifEmpty { null }
         }
@@ -785,6 +785,7 @@ fun StreamScreen(
             fec_group_size = 4,
             unlock_password = if (lockedMeanwhile) null else savedPassword(),
             wire_format = 1,
+            line = StreamLine.saved(prefs, peerKey).wire,
             fallback_moonlight = if (tunnel.link_mode == "guest") null else moonlightFallback
         )
         // Each attempt owns its decoder reader. Never silently switch protocols after an
@@ -797,7 +798,7 @@ fun StreamScreen(
             val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
                 // A wrong password must not go out with every retry: too many lock the account.
                 unlock_password = if (lockedMeanwhile || !sawDesktop) null else savedPassword(), fallback_moonlight = null, automatic = true,
-                network = NetworkChangeNotifications.kind
+                network = NetworkChangeNotifications.kind, line = StreamLine.saved(prefs, peerKey).wire
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -848,6 +849,8 @@ fun StreamScreen(
                     }
                     if (st != null) {
                         trace.observe(st)
+                        // The line this computer was last reached on is the first choice next time.
+                        st.line?.takeIf { !it.switching }?.let { line -> StreamLine.of(line.chosen)?.let { StreamLine.save(prefs, peerKey, it) } }
                         if (st.clipboardWaiting) {
                             // Text copied on the computer is ready to paste on this device.
                             val copied = withContext(Dispatchers.IO) {
@@ -869,7 +872,7 @@ fun StreamScreen(
                             connection_events = emptyList(), clipboardWaiting = false,
                             frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
                             live_fps = 0f, bitrate_mbps = 0f,
-                            rtt_ms = if (route) st.rtt_ms else 0,
+                            rtt_ms = if (route) st.rtt_ms else 0, line = st.line.takeIf { route },
                             status_text = if (st.connected && st.stage !in listOf("error", "stopped")) "" else st.status_text
                         )
                         // A short-lived stream can receive its first frame and stop
@@ -1290,7 +1293,6 @@ fun StreamScreen(
             done = if (muted) words("电脑已静音", "Computer muted") else words("电脑已恢复声音", "Computer sound on"))
     }
 
-    val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
 
     fun sendUnlock(password: String, save: Boolean) {
         if (unlocking) return
@@ -1991,7 +1993,7 @@ fun StreamScreen(
                     }
                 }
             },
-            modifier = placed(canvas).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).clipToBounds()
+            modifier = placed(canvas).absolutePadding(right = pad.right.dp, bottom = pad.bottom.dp).pictureFilter()
                 .graphicsLayer {
                     val at = shownPicture(size)
                     scaleX = at.width / size.width.coerceAtLeast(1f)
@@ -2469,7 +2471,12 @@ fun StreamScreen(
                         showAll = { releaseTouches(); panel = null; overview = OverviewStage(it) },
                         select = { selectDisplay(it) }, notice = { toastMsg = it })
                     StreamPanel.CONTROLS -> ControlPanel(
-                        peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge, options = options,
+                        peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge,
+                        line = streamStatus?.line?.takeIf { isCoreEngine && pictureReady && liveLinkMode != "guest" },
+                        pickLine = { line ->
+                            // Shown at once. The next status tells what the phone core made of it.
+                            if (NativeCore.coreSetLine(line.wire)) streamStatus = streamStatus?.let { it.copy(line = it.line?.copy(chosen = line.wire, switching = true)) }
+                        }, options = options,
                         locked = streamStatus?.desktopState == "lock_screen",
                         togglePrivacy = { togglePrivacyScreen() },
                         togglePhoneSound = { options = options.copy(localAudioMuted = !options.localAudioMuted) },

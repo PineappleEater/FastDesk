@@ -422,6 +422,7 @@ struct CoreStreamStartRequestModel: Codable {
     var automatic: Bool
     /// Only for the note about a lost connection in the computer's log.
     var network: String?
+    var line: String
     var fallback_moonlight: StreamStartRequestModel?
 }
 
