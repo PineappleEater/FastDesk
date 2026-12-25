@@ -1,3 +1,4 @@
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -11,6 +12,8 @@
 #import <stdint.h>
 #import <stdbool.h>
 #import <string.h>
+#import <dlfcn.h>
+#import <math.h>
 #ifdef FD_HAS_OPUS
 #include <opus.h>
 #endif
@@ -54,6 +57,7 @@ static uint64_t fd_now_us(void) {
     dispatch_queue_t _audioQueue;
     dispatch_source_t _keepaliveTimer;
     SCStream *_stream;
+    SCStreamConfiguration *_config;
     VTCompressionSessionRef _vt;
 #ifdef FD_HAS_OPUS
     OpusEncoder *_opus;
@@ -71,6 +75,7 @@ static uint64_t fd_now_us(void) {
 }
 - (BOOL)startCapture;
 - (void)stopCapture;
+- (void)setCursorInPicture:(BOOL)enabled;
 - (void)encodePixelBuffer:(CVPixelBufferRef)pb forceKey:(BOOL)forceKey;
 @end
 
@@ -593,6 +598,8 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
         return NO;
     }
 
+    _config = cfg;
+
     // Keepalive timer: ensures immediate IDR delivery on static desktops & instant client IDR recovery
     __weak FdMacCaptureSession *weakSelf = self;
     _keepaliveTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _captureQueue);
@@ -621,6 +628,14 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
     });
     dispatch_resume(_keepaliveTimer);
     return YES;
+}
+
+- (void)setCursorInPicture:(BOOL)enabled {
+    if (!_stream || !_config || _config.showsCursor == enabled) return;
+    _config.showsCursor = enabled;
+    [_stream updateConfiguration:_config completionHandler:^(NSError *error) {
+        if (error) NSLog(@"[FastDesk Host-Mac] showsCursor=%d failed: %@", enabled, error);
+    }];
 }
 
 - (void)stopCapture {
@@ -788,6 +803,56 @@ void fd_host_mac_capture_set_bitrate(void *handle, int bitrate_kbps) {
     FdMacCaptureSession *sess = (__bridge FdMacCaptureSession *)handle;
     [sess setBitrateKbps:bitrate_kbps];
 }
+
+// The viewer draws the mouse itself, or wants it in the picture again.
+void fd_host_mac_capture_cursor_in_picture(void *handle, bool enabled) {
+    if (!handle) return;
+    FdMacCaptureSession *sess = (__bridge FdMacCaptureSession *)handle;
+    [sess setCursorInPicture:enabled];
+}
+
+// Rises with every new shape of the mouse. 0 when this system does not count them.
+int fd_host_mac_cursor_shape_number(void) {
+    static int (*number)(void) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ number = (int (*)(void))dlsym(RTLD_DEFAULT, "CGSCurrentCursorSeed"); });
+    return number ? number() : 0;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+bool fd_host_mac_cursor_visible(void) {
+    return CGCursorIsVisible();
+}
+
+// Draws the shape of the mouse as premultiplied BGRA, `scale` pixels per point. Returns false when
+// there is none or it does not fit.
+bool fd_host_mac_cursor_shape(uint8_t *bgra, size_t cap, int *w, int *h, double *hot_x, double *hot_y, double *scale) {
+    @autoreleasepool {
+        NSCursor *cursor = [NSCursor currentSystemCursor];
+        const NSSize size = cursor.image.size;
+        if (!cursor || size.width < 1 || size.height < 1) return false;
+        *scale = fmin(4.0, fmax(1.0, floor(96.0 / fmax(size.width, size.height))));
+        *w = (int)ceil(size.width * *scale);
+        *h = (int)ceil(size.height * *scale);
+        *hot_x = cursor.hotSpot.x * *scale;
+        *hot_y = cursor.hotSpot.y * *scale;
+        if ((size_t)*w * (size_t)*h * 4 > cap) return false;
+        memset(bgra, 0, (size_t)*w * (size_t)*h * 4);
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(bgra, (size_t)*w, (size_t)*h, 8, (size_t)*w * 4, space,
+                                                 (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(space);
+        if (!ctx) return false;
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+        [cursor.image drawInRect:NSMakeRect(0, 0, size.width * *scale, size.height * *scale)];
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextRelease(ctx);
+        return true;
+    }
+}
+#pragma clang diagnostic pop
 
 void fd_host_mac_capture_stop(void *handle) {
     if (!handle) return;

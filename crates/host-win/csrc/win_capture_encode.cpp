@@ -1430,14 +1430,41 @@ typedef HRESULT (WINAPI *PFN_D3DCompile)(
 
 struct CursorState {
     bool visible = false;
+    // False while the viewer draws the mouse itself.
+    bool in_picture = true;
     bool has_shape = false;
     bool shape_dirty = false;
     int x = 0;
     int y = 0;
     int w = 0;
     int h = 0;
+    int hot_x = 0;
+    int hot_y = 0;
     std::vector<uint8_t> raw_shape;
     std::vector<uint8_t> bgra; // premultiplied BGRA (w * h * 4)
+
+    // Such pixels invert what is below them, which a fixed image cannot do. Black inside a white
+    // outline reads on every background.
+    void outline_inverted(const std::vector<uint8_t> &inverted) {
+        for (int row = 0; row < h; row++) {
+            for (int col = 0; col < w; col++) {
+                uint8_t *dp = &bgra[((size_t)row * (size_t)w + (size_t)col) * 4];
+                if (inverted[(size_t)row * (size_t)w + (size_t)col]) {
+                    dp[0] = dp[1] = dp[2] = 0;
+                    dp[3] = 255;
+                    continue;
+                }
+                if (dp[3]) continue;
+                bool beside = false;
+                for (int y = row - 1; y <= row + 1 && !beside; y++) {
+                    for (int x = col - 1; x <= col + 1 && !beside; x++) {
+                        beside = x >= 0 && y >= 0 && x < w && y < h && inverted[(size_t)y * (size_t)w + (size_t)x];
+                    }
+                }
+                if (beside) dp[0] = dp[1] = dp[2] = dp[3] = 255;
+            }
+        }
+    }
 
     void update_shape_from_dxgi(const DXGI_OUTDUPL_POINTER_SHAPE_INFO &info, const uint8_t *buf, UINT buf_len) {
         if (!buf || buf_len == 0 || info.Width == 0 || info.Height == 0) return;
@@ -1449,7 +1476,10 @@ struct CursorState {
         if (sw <= 0 || sh <= 0 || sw > 512 || sh > 512) return;
         w = sw;
         h = sh;
+        hot_x = (int)info.HotSpot.x;
+        hot_y = (int)info.HotSpot.y;
         bgra.assign((size_t)w * (size_t)h * 4, 0);
+        std::vector<uint8_t> inverted((size_t)w * (size_t)h, 0);
 
         if (info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR) {
             for (int row = 0; row < h; row++) {
@@ -1488,14 +1518,11 @@ struct CursorState {
                         dp[col * 4 + 2] = r;
                         dp[col * 4 + 3] = 255;
                     } else if (b || g || r) {
-                        // XOR pixel -> render visible crisp inverted/white highlight
-                        dp[col * 4 + 0] = 240;
-                        dp[col * 4 + 1] = 240;
-                        dp[col * 4 + 2] = 240;
-                        dp[col * 4 + 3] = 230;
+                        inverted[(size_t)row * (size_t)w + (size_t)col] = 1;
                     }
                 }
             }
+            outline_inverted(inverted);
             has_shape = true;
             shape_dirty = true;
         } else if (info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME) {
@@ -1516,11 +1543,11 @@ struct CursorState {
                         // Solid white
                         dp[col * 4 + 0] = 255; dp[col * 4 + 1] = 255; dp[col * 4 + 2] = 255; dp[col * 4 + 3] = 255;
                     } else if (and_b && xor_b) {
-                        // Inverted XOR pixel (e.g. I-beam): crisp black core so text cursor is clearly visible
-                        dp[col * 4 + 0] = 20; dp[col * 4 + 1] = 20; dp[col * 4 + 2] = 20; dp[col * 4 + 3] = 235;
+                        inverted[(size_t)row * (size_t)w + (size_t)col] = 1;
                     }
                 }
             }
+            outline_inverted(inverted);
             has_shape = true;
             shape_dirty = true;
         }
@@ -2353,7 +2380,7 @@ struct NvencEncoder {
     void compose_for_encode_slot(int slot, CursorState &cur, int src_w, int src_h) {
         if (!active || slot < 0 || slot >= kNumSlots || !clean_tex || !enc_tex[slot] || !nv_ctx) return;
         nv_ctx->CopyResource(enc_tex[slot], clean_tex);
-        if (cur.visible && cur.has_shape) {
+        if (cur.visible && cur.in_picture && cur.has_shape) {
             cursor_overlay.draw(nv_dev, nv_ctx, enc_tex[slot], width, height, src_w, src_h, cur);
         }
     }
@@ -3290,6 +3317,14 @@ struct CrossAdapterBridge {
     }
 };
 
+typedef struct {
+    int visible; // on the captured display
+    int x, y;    // the point that clicks, in pixels of that display
+    int src_w, src_h;
+    int shape;   // rises with every new shape, 0 before the first one
+    int w, h, hot_x, hot_y;
+} FdWinCursor;
+
 struct WinCaptureSession {
     int width;
     int height;
@@ -3313,9 +3348,11 @@ struct WinCaptureSession {
     std::atomic<bool> force_idr{true};
     std::atomic<int> pending_bitrate_kbps{0};
     std::atomic<int> desktop_state{0};
-    // Last pointer position on the captured display, and the size it refers to.
-    std::atomic<int64_t> pointer_at{-1};
-    std::atomic<int64_t> pointer_size{0};
+    std::atomic<bool> cursor_in_picture{true};
+    // The mouse as the capture saw it last.
+    std::mutex cursor_mtx;
+    FdWinCursor cursor_now = {};
+    std::vector<uint8_t> cursor_bgra;
     std::thread video_thread;
     std::thread audio_thread;
 
@@ -3441,6 +3478,7 @@ struct WinCaptureSession {
         int dupl_src_w = width;
         int dupl_src_h = height;
         CursorState cursor;
+        cursor.in_picture = cursor_in_picture.load();
         std::vector<uint8_t> fp16_lut;
         float fp16_lut_scale = -1.0f;
         std::vector<uint8_t> hdr_cpu_bgra;
@@ -3805,7 +3843,7 @@ struct WinCaptureSession {
         auto mailbox_publish_cursor = [&](const CursorState &cur, int sw, int sh) {
             {
                 std::lock_guard<std::mutex> lk(mailbox.mtx);
-                mailbox.cursor_snap.visible = cur.visible;
+                mailbox.cursor_snap.visible = cur.visible && cur.in_picture;
                 mailbox.cursor_snap.x = cur.x;
                 mailbox.cursor_snap.y = cur.y;
                 if (cur.shape_dirty || (!mailbox.cursor_snap.has_shape && cur.has_shape)) {
@@ -4361,6 +4399,15 @@ struct WinCaptureSession {
             bool got_new = false;
             bool got_pix = false;
             uint64_t loop_now = now_us();
+            if (cursor.in_picture != cursor_in_picture.load(std::memory_order_relaxed)) {
+                cursor.in_picture = !cursor.in_picture;
+                if (async_nvenc) {
+                    mailbox_publish_cursor(cursor, dupl_src_w, dupl_src_h);
+                    cursor.shape_dirty = false;
+                } else {
+                    got_new = has_frame;
+                }
+            }
             // Detect desktop transitions (Default <-> Winlogon/UAC):
             // DXGI ALREADY returns DXGI_ERROR_ACCESS_LOST in <1ms on any real desktop switch,
             // so only poll OpenInputDesktop while idle (no active frame in last 120ms) or every 5s
@@ -4430,12 +4477,6 @@ struct WinCaptureSession {
                         cursor.visible = (finfo.PointerPosition.Visible != 0);
                         cursor.x = finfo.PointerPosition.Position.x;
                         cursor.y = finfo.PointerPosition.Position.y;
-                        // Another display reports the pointer when it leaves this one.
-                        if (finfo.PointerPosition.Visible) {
-                            pointer_size.store(((int64_t)dupl_src_w << 32) | (uint32_t)dupl_src_h);
-                            pointer_at.store(((int64_t)(cursor.x < 0 ? 0 : cursor.x) << 32) |
-                                             (uint32_t)(cursor.y < 0 ? 0 : cursor.y));
-                        }
                         if (finfo.PointerShapeBufferSize > 0) {
                             if (cursor.raw_shape.size() < finfo.PointerShapeBufferSize) {
                                 cursor.raw_shape.resize(finfo.PointerShapeBufferSize);
@@ -4448,9 +4489,29 @@ struct WinCaptureSession {
                                     &req_sz,
                                     &sinfo))) {
                                 cursor.update_shape_from_dxgi(sinfo, cursor.raw_shape.data(), req_sz);
+                                std::lock_guard<std::mutex> lk(cursor_mtx);
+                                cursor_now.shape++;
+                                cursor_now.w = cursor.w;
+                                cursor_now.h = cursor.h;
+                                cursor_now.hot_x = cursor.hot_x;
+                                cursor_now.hot_y = cursor.hot_y;
+                                cursor_bgra = cursor.bgra;
                             }
                         }
-                        if (async_nvenc) {
+                        {
+                            std::lock_guard<std::mutex> lk(cursor_mtx);
+                            cursor_now.visible = cursor.visible;
+                            // Another display reports the mouse when it leaves this one.
+                            if (cursor.visible) {
+                                cursor_now.x = cursor.x + cursor.hot_x;
+                                cursor_now.y = cursor.y + cursor.hot_y;
+                                cursor_now.src_w = dupl_src_w;
+                                cursor_now.src_h = dupl_src_h;
+                            }
+                        }
+                        // A mouse that is not in the picture changes nothing in it.
+                        if (!cursor.in_picture) {
+                        } else if (async_nvenc) {
                             mailbox_publish_cursor(cursor, dupl_src_w, dupl_src_h);
                             cursor.shape_dirty = false;
                         } else if (has_frame) {
@@ -5018,16 +5079,35 @@ void *fd_host_win_capture_start(int width,
     );
 }
 
-int fd_host_win_capture_pointer(void *handle, int *x, int *y, int *w, int *h) {
+// The viewer draws the mouse itself, or wants it in the picture again.
+void fd_host_win_capture_cursor_in_picture(void *handle, int enabled) {
     auto *sess = (WinCaptureSession *)handle;
-    const int64_t at = sess ? sess->pointer_at.load() : -1;
-    const int64_t size = sess ? sess->pointer_size.load() : 0;
-    if (at < 0 || size <= 0) return 0;
-    *x = (int)(at >> 32);
-    *y = (int)(at & 0xffffffff);
-    *w = (int)(size >> 32);
-    *h = (int)(size & 0xffffffff);
+    if (sess) sess->cursor_in_picture.store(enabled != 0);
+}
+
+// Copies the premultiplied BGRA of the shape too when it fits.
+int fd_host_win_capture_cursor(void *handle, FdWinCursor *out, uint8_t *bgra, size_t cap) {
+    auto *sess = (WinCaptureSession *)handle;
+    if (!sess || !out) return 0;
+    std::lock_guard<std::mutex> lk(sess->cursor_mtx);
+    if (sess->cursor_now.src_w <= 0) return 0;
+    *out = sess->cursor_now;
+    if (bgra && sess->cursor_bgra.size() <= cap) {
+        std::memcpy(bgra, sess->cursor_bgra.data(), sess->cursor_bgra.size());
+    }
     return 1;
+}
+
+// The mouse as Windows sees it, in screen pixels, wherever it is. 0 while an app hides it.
+int fd_host_win_system_cursor(int *x, int *y) {
+    CURSORINFO info = {};
+    info.cbSize = sizeof(info);
+    DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const bool found = GetCursorInfo(&info) && (info.flags & CURSOR_SHOWING);
+    if (before) SetThreadDpiAwarenessContext(before);
+    *x = info.ptScreenPos.x;
+    *y = info.ptScreenPos.y;
+    return found;
 }
 
 // Middle of the blinking caret in screen pixels. Classic apps tell the system, Chromium and

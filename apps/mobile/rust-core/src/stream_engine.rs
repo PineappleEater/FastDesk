@@ -1129,6 +1129,11 @@ pub fn send_input_events(events: &[MoonlightInputEvent]) -> usize {
     if !eng.connected.load(Ordering::Relaxed) || events.is_empty() {
         return 0;
     }
+    let desktop = {
+        let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        (st.width, st.height)
+    };
+    let events = &crate::cursor::steer(events, desktop)[..];
     if eng.active_backend.load(Ordering::Relaxed) == BACKEND_CORE {
         return crate::core_client::send_moonlight_input_events(events);
     }

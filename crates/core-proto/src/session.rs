@@ -4,6 +4,7 @@ use crate::control::{
     read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
     HostCapabilities, ServerHello, StreamSpec,
 };
+use crate::cursor::CursorNow;
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
     decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
@@ -42,9 +43,11 @@ pub fn core_unsupported(error: &str) -> bool {
 /// The host has no fresh list of the user's devices yet. Trying again may work.
 pub const CLOSE_UNVERIFIED: u32 = 8;
 
-/// How long a new connection waits for that list, within the client's handshake timeout.
 /// Quick enough to follow a hand, slow enough to cost nothing next to the picture.
 const POINTER_INTERVAL: Duration = Duration::from_millis(100);
+/// As often as a screen shows it.
+const CURSOR_INTERVAL: Duration = Duration::from_millis(16);
+/// How long a new connection waits for that list, within the client's handshake timeout.
 const VERIFY_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Another device now controls the host. The close reason carries its name.
@@ -245,6 +248,14 @@ pub trait CoreEncoderSession: Send + Sync {
     /// Where the pointer and, when the focused app tells, the text caret are, as fractions
     /// of the streamed display from 0 to 65535.
     fn pointer(&self) -> Option<PointerSpot> {
+        None
+    }
+
+    /// Leaves the mouse out of the picture while the viewer draws it.
+    fn set_local_cursor(&self, _enabled: bool) {}
+
+    /// The mouse of the host. None while the capture cannot tell.
+    fn cursor(&self) -> Option<CursorNow> {
         None
     }
 
@@ -1605,13 +1616,51 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             })
         };
 
+        // 4d. A viewer that draws the mouse itself hears about every change of it.
+        let (local_cursor, mut draws_cursor) = tokio::sync::watch::channel(false);
+        let cursor_task = {
+            let (encoder, ctrl) = (Arc::clone(&encoder), Arc::clone(&ctrl_send_arc));
+            tokio::spawn(async move {
+                let mut known = HashSet::new();
+                let mut last = None;
+                loop {
+                    // Whoever asks again wants to hear it again.
+                    match draws_cursor.has_changed() {
+                        Ok(true) => last = None,
+                        Ok(false) => {}
+                        Err(_) => break,
+                    }
+                    if !*draws_cursor.borrow_and_update() {
+                        if draws_cursor.changed().await.is_err() { break; }
+                        continue;
+                    }
+                    let source = Arc::clone(&encoder);
+                    let Ok(now) = tokio::task::spawn_blocking(move || source.cursor()).await else { break };
+                    if let Some(CursorNow { place, at, shape }) = now {
+                        let id = shape.as_ref().map_or(0, |s| s.id);
+                        if last != Some((place, at, id)) {
+                            last = Some((place, at, id));
+                            let mut w = ctrl.lock().await;
+                            if let Some(shape) = shape.filter(|_| known.insert(id)) {
+                                if write_json_frame(&mut *w, &shape.message()).await.is_err() { break; }
+                            }
+                            let now = ControlMessage::CursorAt { x: at.0, y: at.1, place, shape: id };
+                            if write_json_frame(&mut *w, &now).await.is_err() { break; }
+                        }
+                    }
+                    tokio::time::sleep(CURSOR_INTERVAL).await;
+                }
+            })
+        };
+
         // 5. Pump Stream 0 live control messages
         let mut disconnect_requested = false;
         let mut lock_on_disconnect = false;
         let promote_busy = Arc::new(AtomicBool::new(false));
         while let Ok(msg) = read_json_frame::<_, ControlMessage>(&mut ctrl_recv).await {
             if guest && !matches!(&msg, ControlMessage::Ping {..} | ControlMessage::ForceIdr {..}
-                | ControlMessage::Disconnect {..} | ControlMessage::SetBitrate {..} | ControlMessage::SetFec {..}) {
+                | ControlMessage::Disconnect {..} | ControlMessage::SetBitrate {..} | ControlMessage::SetFec {..}
+                | ControlMessage::WatchPointer {..} | ControlMessage::LocalCursor {..}) {
                 continue;
             }
             match msg {
@@ -1626,6 +1675,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     }
                 }
                 ControlMessage::WatchPointer { enabled } => watch_pointer.store(enabled, Ordering::Relaxed),
+                ControlMessage::LocalCursor { enabled } => {
+                    encoder.set_local_cursor(enabled);
+                    local_cursor.send_replace(enabled);
+                }
                 ControlMessage::ForceIdr { .. } => {
                     if !sink.keyframe_on_its_way() {
                         encoder.force_idr();
@@ -1972,6 +2025,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 | ControlMessage::DisplayChanged { .. }
                 | ControlMessage::DisplayList { .. }
                 | ControlMessage::PointerAt { .. }
+                | ControlMessage::CursorShape { .. }
+                | ControlMessage::CursorAt { .. }
                 | ControlMessage::EncoderStats { .. } => {}
             }
         }
@@ -1985,6 +2040,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
         input_ack_task.abort();
         nack_task.abort();
         pointer_task.abort();
+        cursor_task.abort();
 
         if is_secondary {
             let mut aux = self.aux_sessions.lock().await;
@@ -2967,6 +3023,7 @@ impl CoreClientSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::CursorPlace;
     use crate::wire::{
         VideoCodec, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444, VIDEO_FLAG_FULL_RANGE,
         VIDEO_FLAG_KEYFRAME,
@@ -3125,6 +3182,7 @@ mod tests {
                 supports_input_seq: true,
                 supports_clipboard: false,
                 supports_pointer: true,
+                supports_cursor: true,
             }
         }
         fn start_session(
@@ -3271,6 +3329,13 @@ mod tests {
         fn pointer(&self) -> Option<PointerSpot> {
             Some(PointerSpot { at: (1, 2), caret: Some((3, 4)) })
         }
+        fn set_local_cursor(&self, enabled: bool) {
+            self.log.lock().unwrap().push(if enabled { "cursor out" } else { "cursor in" });
+        }
+        fn cursor(&self) -> Option<CursorNow> {
+            let shape = crate::cursor::CursorShape::new(&[9, 9, 9, 255], 1, 1, (0, 0), 100.0);
+            Some(CursorNow { place: CursorPlace::Shown, at: (5, 6), shape: shape.map(Arc::new) })
+        }
         fn stop(&self) {
             self.log.lock().unwrap().push("stop");
         }
@@ -3298,6 +3363,7 @@ mod tests {
                 supports_input_seq: true,
                 supports_clipboard: false,
                 supports_pointer: true,
+                supports_cursor: true,
             }
         }
         fn start_session(
@@ -3496,6 +3562,52 @@ mod tests {
         assert_eq!(seen(600).await, 1);
         phone.send_control(ControlMessage::WatchPointer { enabled: false }).await.unwrap();
         assert_eq!(seen(350).await, 0);
+        phone.close(false).await;
+        host.abort();
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_draws_the_mouse_gets_its_shape_once() {
+        let keys = derive_workspace_keys("core-proto-e2e-passphrase-2026").unwrap();
+        let (host_ep, phone_ep) = (bind_local_endpoint(Some(crate::CORE_ALPN)).await, bind_local_endpoint(None).await);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let server = CoreHostServer::new(
+            Arc::new(DisplayLogBackend { log: Arc::clone(&log) }),
+            CoreHostConfig { membership: None, auth_key: keys.auth_key, allowed_clients: None },
+        );
+        let (host_id, ep) = (*host_ep.id().as_bytes(), host_ep.clone());
+        let host = tokio::spawn(async move {
+            let conn = ep.accept().await.unwrap().await.unwrap();
+            server.handle_connection(conn, host_id).await
+        });
+        let conn = phone_ep.connect(host_ep.addr(), crate::CORE_ALPN).await.unwrap();
+        let (phone, mut streams) = CoreClientSession::attach(
+            conn, *phone_ep.id().as_bytes(), keys.auth_key, "Phone".into(), OsKind::MacOS, StreamSpec::default(),
+        ).await.unwrap();
+        assert!(phone.server_hello.capabilities.supports_cursor);
+        let mut seen = async |ms| {
+            let (mut shapes, mut places) = (Vec::new(), Vec::new());
+            let until = Instant::now() + Duration::from_millis(ms);
+            while let Ok(Some(msg)) = tokio::time::timeout_at(until.into(), streams.control_rx.recv()).await {
+                match msg {
+                    ControlMessage::CursorShape { id, .. } => shapes.push(id),
+                    ControlMessage::CursorAt { x: 5, y: 6, place: CursorPlace::Shown, shape } => places.push(shape),
+                    _ => {}
+                }
+            }
+            (shapes, places)
+        };
+        let (shapes, places) = seen(200).await;
+        assert!(shapes.is_empty() && places.is_empty());
+        phone.send_control(ControlMessage::LocalCursor { enabled: true }).await.unwrap();
+        let (shapes, places) = seen(400).await;
+        assert_eq!((shapes.len(), &places), (1, &shapes));
+        // Asked again, it says again where the mouse is, but the viewer still has the shape.
+        phone.send_control(ControlMessage::LocalCursor { enabled: false }).await.unwrap();
+        phone.send_control(ControlMessage::LocalCursor { enabled: true }).await.unwrap();
+        let (shapes, places) = seen(400).await;
+        assert!(shapes.is_empty() && !places.is_empty());
+        assert_eq!(*log.lock().unwrap(), ["cursor out", "cursor in", "cursor out"]);
         phone.close(false).await;
         host.abort();
     }
@@ -4213,6 +4325,7 @@ mod tests {
                     supports_input_seq: true,
                     supports_clipboard: true,
                     supports_pointer: true,
+                    supports_cursor: true,
                     ..Default::default()
                 }
             }
@@ -4391,6 +4504,7 @@ mod tests {
                     supports_input_seq: true,
                     supports_clipboard: true,
                     supports_pointer: true,
+                    supports_cursor: true,
                     ..Default::default()
                 }
             }

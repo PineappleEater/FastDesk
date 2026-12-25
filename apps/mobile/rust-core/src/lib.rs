@@ -8,6 +8,7 @@ pub mod wire;
 mod audio_stream;
 pub mod core_client;
 pub mod crypto;
+pub mod cursor;
 pub mod device_group;
 pub mod ffi;
 pub mod jni_bridge;
@@ -1279,6 +1280,7 @@ mod tests {
                 supports_vfr: true,
                 supports_clipboard: false,
                 supports_pointer: false,
+                supports_cursor: false,
             },
             negotiated: StreamSpec::default(),
             displays: vec![RemoteDisplayInfo {
@@ -1508,6 +1510,7 @@ mod tests {
                                 supports_vfr: true,
                                 supports_clipboard: hello.client_name != "Test legacy Core",
                                 supports_pointer: false,
+                                supports_cursor: false,
                             },
                             negotiated: hello.requested.clone(),
                             displays: vec![

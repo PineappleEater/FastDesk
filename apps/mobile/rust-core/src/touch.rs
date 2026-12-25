@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 pub mod magnet;
 mod motion;
-use motion::PointerMotion;
+use motion::{PointerMotion, Reach};
 
 #[cfg(test)]
 mod trackpad_tests;
@@ -188,6 +188,9 @@ pub struct TouchInputTranslator {
     pub pan_x: f32,
     pub pan_y: f32,
     pub trackpad_sensitivity: f32,
+    /// This device says where the mouse goes, so the pointer acceleration of the computer has no part
+    /// in it. Otherwise that comes on top.
+    pub leads_pointer: bool,
     /// UIKit points or Android physical pixels per logical point.
     pub trackpad_units_per_point: f32,
     pub scroll_sensitivity: f32,
@@ -251,6 +254,7 @@ impl TouchInputTranslator {
             pan_x: 0.0,
             pan_y: 0.0,
             trackpad_sensitivity: 1.0,
+            leads_pointer: false,
             trackpad_units_per_point: 1.0,
             scroll_sensitivity: 2.4,
             drag_lock_active: false,
@@ -1031,17 +1035,24 @@ impl TouchInputTranslator {
                         let finger = self.fingers.values_mut().next().unwrap();
                         let delta = (dx / units, dy / units);
                         let gain = self.trackpad_sensitivity / self.zoom;
-                        let (ix, iy) = if self.mode == TouchMode::TrackpadRelative {
-                            // Fixed control/display ratio. A remote pixel per physical
-                            // pixel at most, and never more than a 1:1 visible stroke.
-                            let native = self.display_scale.min(
-                                (self.stream_w as f32 / (self.view_w / units))
-                                    .max(self.stream_h as f32 / (self.view_h / units)),
-                            );
+                        // A remote pixel per physical pixel at most, and never more than a 1:1
+                        // visible stroke.
+                        let native = self.display_scale.min(
+                            (self.stream_w as f32 / (self.view_w / units))
+                                .max(self.stream_h as f32 / (self.view_h / units)),
+                        );
+                        let below = self.mode == TouchMode::TrackpadRelative;
+                        let (ix, iy) = if below && !self.leads_pointer {
                             finger.motion.linear(delta, gain * native)
                         } else {
+                            let long = f32::from(self.stream_w.max(self.stream_h));
+                            let reach = if self.leads_pointer {
+                                Reach { slow: if below { (0.6 * native).max(0.8) } else { 0.8 }, fast: (long / 220.0).clamp(4.0, 16.0) }
+                            } else {
+                                Reach { slow: 0.8, fast: (long / 285.0).clamp(4.0, 12.0) }
+                            };
                             finger.motion.translate(
-                                delta, now_ms, self.stream_w.max(self.stream_h),
+                                delta, now_ms, reach,
                                 self.direct_dragging || self.drag_lock_active, gain,
                             )
                         };
