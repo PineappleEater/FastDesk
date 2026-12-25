@@ -1163,6 +1163,13 @@ final class TouchTranslatorWrapper {
         return out.prefix(count).compactMap(RustCoreBridge.decodeCEvent)
     }
 
+    /// Continues after two fingers let go of an enlarged picture. Nil when it is at its border.
+    func coastPicture(by delta: CGPoint) -> DecodedInputEvent? {
+        var event = FdInputEvent()
+        guard let handle, fastdesk_mobile_touch_coast_picture(handle, Float(delta.x), Float(delta.y), &event) else { return nil }
+        return RustCoreBridge.decodeCEvent(event)
+    }
+
     func pinch(scale: CGFloat, dx: CGFloat, dy: CGFloat) -> DecodedInputEvent? {
         guard let handle else { return nil }
         return RustCoreBridge.decodeCEvent(

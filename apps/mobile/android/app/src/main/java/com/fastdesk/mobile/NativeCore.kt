@@ -167,6 +167,7 @@ object NativeCore {
     external fun touchSetScrollSpeed(handle: Long, wheelPerPixel: Float)
     external fun touchSetPointerSpeed(handle: Long, speed: Float)
     external fun touchSlidePictureJson(handle: Long, dx: Float, dy: Float): String
+    external fun touchCoastPictureJson(handle: Long, dx: Float, dy: Float): String
     external fun shortcutEventsJson(shortcutName: String): String
 
     external fun streamStart(requestJson: String): String

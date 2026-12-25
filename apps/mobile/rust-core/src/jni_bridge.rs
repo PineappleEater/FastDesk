@@ -773,6 +773,22 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSlidePictureJson
     )
 }
 
+/// Continues after two fingers let go of an enlarged picture.
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchCoastPictureJson(
+    mut env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    dx: jfloat,
+    dy: jfloat,
+) -> jstring {
+    let events: Vec<_> = unsafe { (handle as *mut TouchInputTranslator).as_mut() }
+        .and_then(|t| t.coast_picture(dx, dy))
+        .into_iter()
+        .collect();
+    ret_str(&mut env, serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()))
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchResetZoomJson(
     mut env: JNIEnv,

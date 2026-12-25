@@ -33,6 +33,11 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     private var coasting = false
     /** Moves the picture and then the page after one finger slid over it. */
     var slide: ((Float, Float) -> Unit)? = null
+    /** Moves an enlarged picture on after two fingers let go of it. */
+    var pan: ((Float, Float) -> Unit)? = null
+    private var panned = false
+    private var zoom = 1f
+    private var pinchedAt = 0L
     /** The scroll strip of the full-screen trackpad moves the page alone, even while the picture is enlarged. */
     var pageOnly = false
 
@@ -48,6 +53,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         brake = false
         sliding = false
         coasting = false
+        panned = false
     }
 
     fun beginTouch() {
@@ -71,18 +77,32 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
                     tracker?.recycle()
                     tracker = VelocityTracker.obtain()
                     scrolling = false
-                } else blocked = true
+                } else {
+                    blocked = true
+                    panned = false
+                }
             }
         }
         // One finger only produces these on the picture. A pad moves the pointer.
         val one = event.pointerCount == 1
-        val moved = events.any { it.kind == "viewport_changed" }
+        val view = events.lastOrNull { it.kind == "viewport_changed" }
+        val moved = view != null
+        if (view != null && abs(view.zoom - zoom) > 0.002f) {
+            zoom = view.zoom
+            pinchedAt = event.eventTime
+        }
         val scrolled = events.any { it.kind == "high_res_scroll" }
-        if (holding || (moved && !one)) blocked = true
+        if (holding) blocked = true
+        if (moved && !one) {
+            panned = event.pointerCount == 2 && !blocked
+            if (!panned) blocked = true
+        }
         if (one && (moved || scrolled)) sliding = true
         if (scrolled || sliding) scrolling = true
         tracker?.addMovement(event)
         if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.pointerCount == 2) {
+            // Fingers that just enlarged it rarely lift together. That is no throw.
+            if (panned && event.eventTime - pinchedAt < 100) blocked = true
             finish(event, strip = false)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) {
@@ -119,7 +139,7 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         val velocity = tracker ?: return
         tracker = null
         try {
-            if (!scrolling || blocked || !ValueAnimator.areAnimatorsEnabled()) return
+            if (!(scrolling || panned) || blocked || !ValueAnimator.areAnimatorsEnabled()) return
             velocity.computeCurrentVelocity(1000, metrics.scaledMaximumFlingVelocity.toFloat())
             fun speed(horizontal: Boolean): Int {
                 var sum = 0f
@@ -130,14 +150,15 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
                 val v = sum / event.pointerCount
                 return if (abs(v) >= metrics.scaledMinimumFlingVelocity) v.roundToInt() else 0
             }
-            val vx = if (strip || pageOnly) 0 else speed(true)
+            val vx = if (strip || (pageOnly && !panned)) 0 else speed(true)
             val vy = speed(false)
             if (vx == 0 && vy == 0) return
             lastX = 0f
             lastY = 0f
             stripped = strip
             // The page settles sooner than in a phone app, because the remote picture follows a moment later.
-            scroller.setFriction(ViewConfiguration.getScrollFriction() * if (strip) 1f else 1.6f)
+            // An enlarged picture is only a few screens wide, so it settles sooner still.
+            scroller.setFriction(ViewConfiguration.getScrollFriction() * if (strip) 1f else if (panned) 2.4f else 1.6f)
             scroller.fling(0, 0, vx, vy, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
             frames.postFrameCallback(this)
         } finally {
@@ -157,6 +178,10 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
 
     private fun send(dx: Float, dy: Float) {
         val slide = slide
+        if (panned) {
+            pan?.invoke(dx, dy)
+            return
+        }
         if (coasting && slide != null) return slide(dx, dy)
         remainderX += dx * wheelPerPixel
         remainderY += dy * wheelPerPixel

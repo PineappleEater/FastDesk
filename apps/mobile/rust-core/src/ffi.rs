@@ -891,6 +891,23 @@ pub extern "C" fn fastdesk_mobile_touch_slide_picture(
     write_c_events(t.0.slide_picture(dx, dy), out_events_ptr, out_capacity)
 }
 
+/// Continues after two fingers let go of an enlarged picture. False when it is at its border.
+///
+/// # Safety
+/// `out` must have room for one event.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_touch_coast_picture(
+    ptr: *mut FdTouchTranslator,
+    dx: f32,
+    dy: f32,
+    out: *mut FdInputEvent,
+) -> bool {
+    let (Some(t), Some(out)) = (ptr.as_mut(), out.as_mut()) else { return false };
+    let Some(event) = t.0.coast_picture(dx, dy) else { return false };
+    *out = to_c_event(event);
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_touch_set_input_size(
     ptr: *mut FdTouchTranslator,

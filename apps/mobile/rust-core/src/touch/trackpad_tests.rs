@@ -577,3 +577,20 @@ fn a_led_pointer_brings_its_own_acceleration() {
     let steady = travel(TrackpadRelative, false, 60.) / travel(TrackpadRelative, false, 1200.);
     assert!((0.8..=1.1).contains(&steady), "{steady}");
 }
+
+#[test]
+fn a_picture_that_two_fingers_let_go_coasts_to_its_border() {
+    for mode in [TrackpadRelative, FullTrackpad, DirectTouch] {
+        let mut pad = TouchInputTranslator::new(mode, 400., 300., 1600, 1200);
+        assert!(pad.coast_picture(10., 10.).is_none());
+        pad.apply_pinch_pan(2., 0., 0.);
+        let moved = |event| match event {
+            Some(super::MoonlightInputEvent::ViewportChanged { pan_x, pan_y, .. }) => Some((pan_x, pan_y)),
+            _ => None,
+        };
+        assert_eq!(moved(pad.coast_picture(150., -20.)), Some((150., -20.)));
+        assert_eq!(moved(pad.coast_picture(150., -20.)), Some((200., -40.)));
+        assert_eq!(moved(pad.coast_picture(150., 0.)), None);
+        assert_eq!(moved(pad.coast_picture(f32::NAN, 0.)), None);
+    }
+}

@@ -544,6 +544,11 @@ fun StreamScreen(
         applyTouch(events)
     }
     SideEffect {
+        momentum.pan = { dx, dy ->
+            applyTouch(runCatching {
+                NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(NativeCore.touchCoastPictureJson(touchHandle, dx, dy))
+            }.getOrDefault(emptyList()))
+        }
         momentum.slide = { dx, dy ->
             applyTouch(runCatching {
                 NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(NativeCore.touchSlidePictureJson(touchHandle, dx, dy))

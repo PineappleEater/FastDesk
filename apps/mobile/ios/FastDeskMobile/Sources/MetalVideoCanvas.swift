@@ -367,6 +367,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     /// One finger is moving the picture or the page.
     private var pictureSlid = false
     private var blockCoast = false
+    /// Two fingers are moving the picture, and when they last changed its size.
+    private var picturePanned = false
+    private var pinched: TimeInterval = 0
     private var stoppingTouch: ObjectIdentifier?
     private var explicitHold = false
     private var rightKeyDown = false
@@ -830,6 +833,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         momentum.stop()
         touchScrolled = false
         pictureSlid = false
+        picturePanned = false
         blockCoast = true
     }
 
@@ -863,7 +867,18 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func finishScroll(_ pan: UIPanGestureRecognizer) {
-        guard pan.state == .ended, touchScrolled, !pictureSlid, !blockCoast, !explicitHold else { return }
+        guard pan.state == .ended, !explicitHold else { return }
+        if picturePanned {
+            picturePanned = false
+            // Fingers that just enlarged it rarely lift together. That is no throw.
+            guard ProcessInfo.processInfo.systemUptime - pinched > 0.1 else { return }
+            momentum.start(WheelProjection(velocity: pan.velocity(in: self), rate: ScrollSpeed.pictureCoast), wheel: 1) { [weak self] delta in
+                guard let self, let event = translator.coastPicture(by: delta) else { return }
+                dispatchEvents([event])
+            }
+            return
+        }
+        guard touchScrolled, !pictureSlid, !blockCoast else { return }
         touchScrolled = false
         momentum.start(WheelProjection(velocity: pan.velocity(in: self), rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode))
@@ -1279,6 +1294,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                     inputSize.height -= pad.keys
                 }
                 blockCoast = false
+                picturePanned = false
                 touchScrolled = false
                 pictureSlid = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
@@ -1291,6 +1307,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             } else if touchIds.count > 2 {
                 if explicitHold || heldButtons.contains(1) { suppressThreeFingerTap = true }
                 blockCoast = true
+                picturePanned = false
             }
         }
         if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
@@ -1303,7 +1320,10 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             switch event {
             case .highResScroll where oneFinger, .viewportChanged where oneFinger: pictureSlid = true
             case .highResScroll: touchScrolled = true
-            case .viewportChanged: blockCoast = true
+            case let .viewportChanged(zoom, _, _):
+                blockCoast = true
+                picturePanned = touchIds.count == 2
+                if abs(CGFloat(zoom) - currentZoom) > 0.002 { pinched = ProcessInfo.processInfo.systemUptime }
             default: break
             }
         }

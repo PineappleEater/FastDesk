@@ -465,23 +465,12 @@ impl TouchInputTranslator {
     /// Moves the picture with a finger. An enlarged desktop moves until its edge
     /// is reached, then the rest scrolls the remote page.
     pub fn slide_picture(&mut self, dx: f32, dy: f32) -> Vec<MoonlightInputEvent> {
-        fn take(pan: f32, by: f32, limit: f32) -> f32 {
-            let limit = limit.max(0.0);
-            if by > 0.0 { by.min((limit - pan).max(0.0)) } else { by.max((-limit - pan).min(0.0)) }
-        }
         let mut out = Vec::new();
         if !dx.is_finite() || !dy.is_finite() {
             return out;
         }
-        let (mut px, mut py) = (0.0, 0.0);
-        if self.zoom > 1.0 {
-            let (_, _, w, h) = self.fit_rect();
-            px = take(self.pan_x, dx, (w * self.zoom - self.view_w) * 0.5);
-            py = take(self.pan_y, dy, (h * self.zoom - self.view_h) * 0.5);
-            if px != 0.0 || py != 0.0 {
-                out.push(self.apply_pinch_pan(1.0, px, py));
-            }
-        }
+        let (px, py) = self.room_for_picture(dx, dy);
+        out.extend(self.coast_picture(dx, dy));
         let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
         if self.scroll_axis != ScrollAxis::Horizontal {
             self.accum_scroll_v += (dy - py) / units * self.scroll_sensitivity;
@@ -502,6 +491,28 @@ impl TouchInputTranslator {
         self.accum_scroll_v -= delta_v as f32;
         self.accum_scroll_h -= delta_h as f32;
         Some(MoonlightInputEvent::HighResScroll { delta_v, delta_h })
+    }
+
+    /// Moves an enlarged picture on after two fingers let go of it, no further than to its border.
+    pub fn coast_picture(&mut self, dx: f32, dy: f32) -> Option<MoonlightInputEvent> {
+        let (dx, dy) = self.room_for_picture(dx, dy);
+        (dx != 0.0 || dy != 0.0).then(|| self.apply_pinch_pan(1.0, dx, dy))
+    }
+
+    /// How much of this way an enlarged picture can go before its border comes into view.
+    fn room_for_picture(&self, dx: f32, dy: f32) -> (f32, f32) {
+        fn take(pan: f32, by: f32, limit: f32) -> f32 {
+            let limit = limit.max(0.0);
+            if by > 0.0 { by.min((limit - pan).max(0.0)) } else { by.max((-limit - pan).min(0.0)) }
+        }
+        if self.zoom <= 1.0 || !dx.is_finite() || !dy.is_finite() {
+            return (0.0, 0.0);
+        }
+        let (_, _, w, h) = self.fit_rect();
+        (
+            take(self.pan_x, dx, (w * self.zoom - self.view_w) * 0.5),
+            take(self.pan_y, dy, (h * self.zoom - self.view_h) * 0.5),
+        )
     }
 
     pub fn apply_pinch_pan(&mut self, scale_delta: f32, pan_dx: f32, pan_dy: f32) -> MoonlightInputEvent {

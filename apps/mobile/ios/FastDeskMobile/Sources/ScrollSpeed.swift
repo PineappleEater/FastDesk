@@ -7,6 +7,8 @@ enum ScrollSpeed {
     /// Between the two system rates. The page settles sooner than in a phone app,
     /// because the remote picture follows a moment later.
     static let coast: CGFloat = 0.9965
+    /// An enlarged picture is only a few screens wide, so it settles sooner than a page.
+    static let pictureCoast: CGFloat = 0.995
     /// The strip is short, so it covers more of the page than a finger on it would.
     static let strip: CGFloat = 2
 

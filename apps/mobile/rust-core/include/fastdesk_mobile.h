@@ -278,6 +278,8 @@ size_t fastdesk_mobile_touch_slide_picture(
     FdInputEvent *out_events_ptr,
     size_t out_capacity
 );
+/* Continues after two fingers let go of an enlarged picture. False when it is at its border. */
+bool fastdesk_mobile_touch_coast_picture(FdTouchTranslator *ptr, float dx, float dy, FdInputEvent *out);
 
 void fastdesk_mobile_touch_set_input_size(FdTouchTranslator *ptr, float width, float height);
 /* Scales the motion of the pointer on the trackpads. 1 is the usual speed. */
