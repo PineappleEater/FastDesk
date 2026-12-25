@@ -52,7 +52,7 @@ const zh = {
     label: "触控模式",
     items: [
       { id: "direct" as ModeId, name: "直接触控", when: "像使用手机应用一样浏览网页、点击按钮。", gestures: [["单指滑动", "滚动页面"], ["点按后按住", "拖动或选择文字"], ["轻点", "点击对应位置"]] },
-      { id: "pad" as ModeId, name: "下方触控板", when: "配备左右按键与滚动条，适合长时间使用。", gestures: [["在触控板上滑动", "移动指针"], ["左键与右键", "停住按下，滑动拖动"], ["滚动条", "滚动长页面"]] },
+      { id: "pad" as ModeId, name: "下方触控板", when: "左右键与触控板连为一体。手指滑过时只移动指针，停留 0.25 秒后按下，并伴随震动，不易误触。", gestures: [["滑动，可经过左右键", "移动指针"], ["在左键或右键上停留", "按下，继续滑动可拖动"], ["滚动条", "滚动长页面"]] },
       { id: "full" as ModeId, name: "全屏触控板", when: "手指不会遮挡目标，适合精细操作。", gestures: [["在任意位置滑动", "移动指针"], ["轻点", "左键单击"], ["双指轻点", "右键单击"]] },
     ],
     rows: [
@@ -63,6 +63,16 @@ const zh = {
       ["操作时放大", "移动指针或输入文字时，自动放大指针附近的画面。适用于 iPhone 和 iPad。"],
       ["滚动速度", "每种触控模式均可单独调整滚动速度。"],
     ] as Row[],
+    swipes: {
+      title: "三指手势，切换窗口与桌面",
+      lead: "与笔记本触控板的用法一致，支持 Windows 和 Mac。在屏幕任意位置滑动即可，不限于触控板区域，三种触控模式均可使用。",
+      items: [
+        ["三指上滑", "任务视图，显示所有窗口", "调度中心，显示所有窗口"],
+        ["三指左右滑动", "切换窗口，不抬手可继续选择", "切换桌面和全屏应用"],
+        ["三指下滑", "显示桌面", "显示当前应用的所有窗口"],
+      ],
+      fine: "上滑或下滑后，反向滑动即可返回。Windows 还支持四指左右滑动切换虚拟桌面。",
+    },
   },
   ipad: {
     title: "iPad 专属布局",
@@ -207,7 +217,7 @@ const en: typeof zh = {
     label: "Touch mode",
     items: [
       { id: "direct", name: "Direct touch", when: "Browse pages and tap buttons just as in a phone app.", gestures: [["Slide one finger", "Scroll the page"], ["Tap, then hold", "Drag or select text"], ["Tap", "Click that point"]] },
-      { id: "pad", name: "Trackpad", when: "Left and right buttons and a scroll strip, for longer sessions.", gestures: [["Slide on the pad", "Move the pointer"], ["Left and right button", "Rest to press, slide to drag"], ["Scroll strip", "Scroll long pages"]] },
+      { id: "pad", name: "Trackpad", when: "Both buttons are part of the pad. Sliding across them only moves the pointer. Rest for a quarter of a second to press, and you feel it.", gestures: [["Slide, buttons included", "Move the pointer"], ["Rest on a button", "Press, then slide to drag"], ["Scroll strip", "Scroll long pages"]] },
       { id: "full", name: "Full trackpad", when: "Your finger never covers the target. For precise work.", gestures: [["Slide anywhere", "Move the pointer"], ["Tap", "Left click"], ["Tap with two fingers", "Right click"]] },
     ],
     rows: [
@@ -218,6 +228,16 @@ const en: typeof zh = {
       ["Zoom while working", "Enlarges the area around the pointer as you move or type. For iPhone and iPad."],
       ["Scroll speed", "Adjust the scroll speed separately for each touch mode."],
     ],
+    swipes: {
+      title: "Three fingers switch windows and desktops",
+      lead: "Swipe as you would on a laptop's trackpad, with Windows and with Mac. It works anywhere on the screen, not only on the pad, and in all three touch modes.",
+      items: [
+        ["Swipe up", "Task View shows all windows", "Mission Control shows all windows"],
+        ["Swipe left or right", "Switch windows. Keep sliding to pick another", "Switch desktops and full-screen apps"],
+        ["Swipe down", "Show the desktop", "Show all windows of the app"],
+      ],
+      fine: "After a swipe up or down, swipe the other way to go back. On Windows, four fingers sideways switch virtual desktops.",
+    },
   },
   ipad: {
     title: "A layout made for iPad",

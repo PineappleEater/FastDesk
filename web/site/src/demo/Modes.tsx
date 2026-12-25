@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ModeId } from "../homeCopy";
 import type { Lang } from "../i18n";
 import { Cursor, Game, Menu, Page, Sheet, Taskbar, Window } from "./Desktop";
-import { pace, stillMotion, useScene } from "./motion";
+import { stillMotion, useRounds, useScene } from "./motion";
 import { Finger, Picture, PhoneFrame, shot } from "./Phone";
 
 /* One phone for each way to control the computer. Every step says how long it stays and which gesture it shows. */
@@ -54,29 +54,30 @@ function Direct({ lang, playing, show }: SceneProps) {
   );
 }
 
-// Move the pointer, press the left key, move again, press the right key, slide along the scroll strip.
-const PAD: readonly Beat[] = [[700, -1], [350, 0], [850, 0], [550, 1], [260, 1], [900, 1], [350, 0], [800, 0], [500, 1], [260, 1], [1400, 1], [550, 2], [800, 2], [350, 2], [800, 2], [900, 2], [400, -1]];
+// Slide from the pad onto the left key, rest until it goes down. Slide back over the key, then rest on the right one. Slide along the strip.
+const PAD: readonly Beat[] = [[700, -1], [350, 0], [850, 0], [250, 1], [280, 1], [900, 1], [350, 0], [850, 0], [350, 1], [300, 1], [280, 1], [1400, 1], [500, 2], [800, 2], [350, 2], [800, 2], [900, 2], [400, -1]];
 const PAD_MS = times(PAD);
 function Pad({ lang, playing, show }: SceneProps) {
-  const step = useBeats(PAD, PAD_MS, playing, 10, show);
+  const step = useBeats(PAD, PAD_MS, playing, 11, show);
   const names = title(lang);
-  const sheet = step >= 4 && step <= 15;
-  const scroll = step >= 14 && step <= 15 ? 250 : step >= 12 && step <= 13 ? 130 : 0;
-  const finger = [[120, 770], [120, 770], [250, 690], [101, 840], [101, 840], [101, 840], [250, 690], [170, 660], [282, 840], [282, 840], [282, 840], [403, 800], [403, 690], [403, 800], [403, 690], [403, 690], [120, 770]][step];
-  const pointer = step < 2 || step === 16 ? [130, 330] : step < 7 ? [272, 576] : [170, 253];
-  const press = step === 4 || step === 9;
+  const sheet = step >= 5 && step <= 16;
+  const scroll = step >= 15 && step <= 16 ? 250 : step >= 13 && step <= 14 ? 130 : 0;
+  const finger = step < 2 || step === 17 ? [62, 650] : step < 7 ? [165, 838] : step < 12 ? [62, 640] : [403, [13, 15, 16].includes(step) ? 690 : 800];
+  const pointer = step < 2 || step === 17 ? [130, 330] : step < 7 ? [272, 576] : [170, 253];
+  const left = step === 4, right = step === 10;
   return (
     <>
       <Picture h={546}>
         <Window title={names.web} max><Page lang={lang} /></Window>
-        <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 9 && step <= 10 ? 3 : undefined} /></Window></div>
+        <div className={`m-over ${sheet ? "on" : ""}`}><Window title={names.sheet} max><Sheet lang={lang} scroll={scroll} row={step >= 10 && step <= 11 ? 2 : undefined} /></Window></div>
         <Taskbar lang={lang} on={sheet ? 4 : 2} />
-        <Menu lang={lang} x={182} y={204} on={step === 10} />
+        <Menu lang={lang} x={182} y={204} on={step === 11} />
       </Picture>
-      <Cursor className={press ? "press" : ""} x={pointer[0]} y={pointer[1]} />
+      <Cursor className={left || right ? "press" : ""} x={pointer[0]} y={pointer[1]} />
       <img className="p-ui" src={shot(`ui-pad-${lang}-light`)} alt="" loading="lazy" />
-      <span className={`m-key ${press ? "on" : ""} ${step === 9 ? "right" : ""}`} />
-      <Finger x={finger[0]} y={finger[1]} on={step >= 1 && step <= 14 && step !== 5 && step !== 10} down={[2, 4, 7, 9, 12, 14].includes(step)} />
+      <span className={`m-key ${left || right ? "on" : ""} ${right ? "right" : ""}`} />
+      <Finger x={finger[0]} y={finger[1]} on={(step >= 1 && step <= 7 && step !== 5) || (step >= 12 && step <= 15)} down={[2, 3, 4, 7, 13, 15].includes(step)} />
+      <Finger x={282} y={840} on={step === 9 || step === 10} down={right} />
     </>
   );
 }
@@ -93,7 +94,7 @@ function Full({ lang, playing, show }: SceneProps) {
   return (
     <>
       <Picture h={806}>
-        <Window title={names.sheet} max><Sheet lang={lang} pressed={step === 4} filtered={step >= 5 && step <= 10} row={step >= 9 && step <= 10 ? 9 : undefined} /></Window>
+        <Window title={names.sheet} max><Sheet lang={lang} pressed={step === 4} filtered={step >= 5 && step <= 10} row={step >= 9 && step <= 10 ? 6 : undefined} /></Window>
         <Taskbar lang={lang} on={4} />
         <Menu lang={lang} x={161} y={204} on={step === 10} />
       </Picture>
@@ -106,21 +107,10 @@ function Full({ lang, playing, show }: SceneProps) {
 }
 
 const SCENE = { direct: Direct, pad: Pad, full: Full };
-const LENGTH = { direct: DIRECT_MS, pad: PAD_MS, full: FULL_MS };
+const LENGTH: Record<ModeId, readonly number[]> = { direct: DIRECT_MS, pad: PAD_MS, full: FULL_MS };
 export const MODES: ModeId[] = ["direct", "pad", "full"];
 
-/** Plays the modes one after another until someone picks one. */
-export function useModes(playing: boolean) {
-  const [active, setActive] = useState<ModeId>("direct");
-  const [picked, setPicked] = useState(false);
-  useEffect(() => {
-    if (!playing || picked || stillMotion()) return;
-    const total = LENGTH[active].reduce((a, b) => a + b, 0);
-    const timer = window.setTimeout(() => setActive(MODES[(MODES.indexOf(active) + 1) % MODES.length]), total * pace());
-    return () => clearTimeout(timer);
-  }, [active, playing, picked]);
-  return { active, auto: playing && !picked && !stillMotion(), length: LENGTH[active].reduce((a, b) => a + b, 0), pick: (id: ModeId) => { setPicked(true); setActive(id); } };
-}
+export const useModes = (playing: boolean) => useRounds(MODES, LENGTH, playing);
 
 /** One phone that shows all three modes; only the chosen one is visible. */
 export function ModePhone({ lang, active, playing, show }: { lang: Lang; active: ModeId; playing: boolean; show: (gesture: number) => void }) {

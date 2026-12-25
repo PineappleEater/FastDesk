@@ -8,29 +8,34 @@ const pick = (lang: Lang) => (zh: string, en: string) => (lang === "zh" ? zh : e
 
 const Icon = ({ d }: { d: string }) => <svg viewBox="0 0 20 20"><path d={d} /></svg>;
 
-export function Window({ title, dark, max, style, className = "", children }: { title: string; dark?: boolean; max?: boolean; style?: CSSProperties; className?: string; children: ReactNode }) {
+export function Window({ title, dark, max, mac, style, className = "", children }: { title: string; dark?: boolean; max?: boolean; mac?: boolean; style?: CSSProperties; className?: string; children: ReactNode }) {
   return (
-    <div className={`d-win ${dark ? "d-dark" : ""} ${max ? "d-max" : ""} ${className}`} style={style}>
+    <div className={`d-win ${dark ? "d-dark" : ""} ${max ? "d-max" : ""} ${mac ? "d-mac" : ""} ${className}`} style={style}>
       <div className="d-title">
+        {mac ? <span className="lights"><i /><i /><i /></span> : null}
         <b>{title}</b>
-        <span><Icon d="M5 10h10" /><Icon d="M5.5 5.5h9v9h-9z" /><Icon d="M5 5l10 10M15 5L5 15" /></span>
+        {mac ? null : <span><Icon d="M5 10h10" /><Icon d="M5.5 5.5h9v9h-9z" /><Icon d="M5 5l10 10M15 5L5 15" /></span>}
       </div>
       {children}
     </div>
   );
 }
 
+/** Start, files, browser, game, sheet and messages, as on the taskbar and in the dock. */
+const APPS = [
+  <><rect x="2" y="2" width="7" height="7" rx="1.5" fill="#d6402f" /><rect x="11" y="2" width="7" height="7" rx="1.5" fill="#f08a2c" /><rect x="2" y="11" width="7" height="7" rx="1.5" fill="#8a3aa5" /><rect x="11" y="11" width="7" height="7" rx="1.5" fill="#e9b73a" /></>,
+  <path d="M2 5.5A1.5 1.5 0 013.5 4h4l2 2h7A1.5 1.5 0 0118 7.5v7a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 012 14.5z" fill="#eeb040" />,
+  <><circle cx="10" cy="10" r="8" fill="#3b6fd8" /><path d="M2 10h16M10 2c5 5 5 11 0 16M10 2c-5 5-5 11 0 16" stroke="#fff" fill="none" /></>,
+  <><rect x="1.5" y="4" width="17" height="12.5" rx="5" fill="#2f7d5b" /><path d="M6.5 8v4.5M4.25 10.25h4.5" stroke="#fff" strokeWidth="1.5" /><circle cx="12.25" cy="11.75" r="1.15" fill="#fff" /><circle cx="14.75" cy="9" r="1.15" fill="#fff" /></>,
+  <><rect x="3" y="2" width="14" height="16" rx="2" fill="#fff" stroke="#c9553f" /><path d="M6 7h8M6 10h8M6 13h5" stroke="#c9553f" /></>,
+  <path d="M3 4h14v10H9l-4 3v-3H3z" fill="#3a9d6a" />,
+];
+export const AppIcon = ({ n }: { n: number }) => <svg viewBox="0 0 20 20">{APPS[n]}</svg>;
+
 export function Taskbar({ lang, on }: Props & { on: number }) {
   return (
     <div className="d-bar">
-      {[
-        <><rect x="2" y="2" width="7" height="7" rx="1.5" fill="#d6402f" /><rect x="11" y="2" width="7" height="7" rx="1.5" fill="#f08a2c" /><rect x="2" y="11" width="7" height="7" rx="1.5" fill="#8a3aa5" /><rect x="11" y="11" width="7" height="7" rx="1.5" fill="#e9b73a" /></>,
-        <path d="M2 5.5A1.5 1.5 0 013.5 4h4l2 2h7A1.5 1.5 0 0118 7.5v7a1.5 1.5 0 01-1.5 1.5h-13A1.5 1.5 0 012 14.5z" fill="#eeb040" />,
-        <><circle cx="10" cy="10" r="8" fill="#3b6fd8" /><path d="M2 10h16M10 2c5 5 5 11 0 16M10 2c-5 5-5 11 0 16" stroke="#fff" fill="none" /></>,
-        <><rect x="1.5" y="4" width="17" height="12.5" rx="5" fill="#2f7d5b" /><path d="M6.5 8v4.5M4.25 10.25h4.5" stroke="#fff" strokeWidth="1.5" /><circle cx="12.25" cy="11.75" r="1.15" fill="#fff" /><circle cx="14.75" cy="9" r="1.15" fill="#fff" /></>,
-        <><rect x="3" y="2" width="14" height="16" rx="2" fill="#fff" stroke="#c9553f" /><path d="M6 7h8M6 10h8M6 13h5" stroke="#c9553f" /></>,
-        <path d="M3 4h14v10H9l-4 3v-3H3z" fill="#3a9d6a" />,
-      ].map((icon, i) => <i key={i} className={i === on ? "on" : ""}><svg viewBox="0 0 20 20">{icon}</svg></i>)}
+      {APPS.map((_, i) => <i key={i} className={i === on ? "on" : ""}><AppIcon n={i} /></i>)}
       <time>21:40<br />{lang === "zh" ? "12月24日" : "24 Dec"}</time>
     </div>
   );

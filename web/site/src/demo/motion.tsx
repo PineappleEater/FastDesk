@@ -25,6 +25,20 @@ export function useScene(steps: readonly number[], playing: boolean, rest: numbe
   return step;
 }
 
+/** Plays scenes one after another until someone picks one. */
+export function useRounds<Id extends string>(ids: readonly Id[], steps: Record<Id, readonly number[]>, playing: boolean) {
+  const [active, setActive] = useState(ids[0]);
+  const [picked, setPicked] = useState(false);
+  const auto = playing && !picked && !stillMotion();
+  const length = steps[active].reduce((a, b) => a + b, 0);
+  useEffect(() => {
+    if (!auto) return;
+    const timer = window.setTimeout(() => setActive(ids[(ids.indexOf(active) + 1) % ids.length]), length * pace());
+    return () => clearTimeout(timer);
+  }, [active, auto, ids, length]);
+  return { active, auto, length, pick: (id: Id) => { setPicked(true); setActive(id); } };
+}
+
 /** True while the element is on screen. */
 export function useOnScreen(ref: RefObject<Element | null>, margin = "-20% 0px -20% 0px"): boolean {
   const [on, setOn] = useState(false);

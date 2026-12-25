@@ -82,8 +82,25 @@ Three touch modes for different tasks. Switch between them at any time.
 
 | Direct touch | Trackpad | Full trackpad |
 | :---: | :---: | :---: |
-| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, tap and hold to select a sentence, tap the taskbar to open a game" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: move the pointer, click with the left button, open a menu with the right button, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
-| Browse pages and tap buttons just as in a phone app | Left and right buttons and a scroll strip, for longer sessions | Your finger never covers the target, for precise work |
+| <img src="assets/github/mode-direct-en.webp" alt="Direct touch: slide to scroll, tap and hold to select a sentence, tap the taskbar to open a game" width="100%" /> | <img src="assets/github/mode-pad-en.webp" alt="Trackpad: slide over the left button to move the pointer, rest on it to click, open a menu with the right button, scroll with the strip" width="100%" /> | <img src="assets/github/mode-full-en.webp" alt="Full trackpad: the finger slides low on the screen while the pointer reaches a small icon at the top, then two fingers open a menu" width="100%" /> |
+| Browse pages and tap buttons just as in a phone app | Both buttons are part of the pad. Rest for a quarter of a second to press, and you feel it | Your finger never covers the target, for precise work |
+
+### Three-finger gestures
+
+Swipe as you would on a laptop's trackpad, with Windows and with Mac. It works anywhere on the screen, not only on the pad, and in all three touch modes.
+
+<img src="assets/github/swipes-en.webp" alt="A phone connected to Windows and a tablet connected to a Mac: three fingers up show all windows, sideways switch windows and desktops, down shows the desktop or the windows of the app" width="100%" />
+
+| Gesture | Windows | Mac |
+| --- | --- | --- |
+| Three fingers up | Task View shows all windows | Mission Control shows all windows |
+| Three fingers left or right | Switch windows, keep sliding to pick another | Switch desktops and full-screen apps |
+| Three fingers down | Show the desktop | Show all windows of the app |
+| Four fingers left or right | Switch virtual desktops | Switch desktops and full-screen apps |
+
+After a swipe up or down, swipe the other way to go back. An iPad keeps four fingers for itself unless you turn that off under Settings → Multitasking & Gestures.
+
+### More for touch
 
 - **Button snapping.** A tap slightly off target finds the nearest button. For iPhone and iPad with iOS 17.4 or later.
 - **Shared clipboard.** Copy and paste directly between phone and computer.

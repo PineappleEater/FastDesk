@@ -5,6 +5,7 @@ import { Filters } from "../demo/Filters";
 import { useGlassPanels, GlassWindow, LiveApp } from "../demo/Look";
 import { useOnScreen } from "../demo/motion";
 import { ModePhone, useModes } from "../demo/Modes";
+import { SWIPES, SwipeDevices, useSwipes } from "../demo/Swipes";
 import { HeroPhone, shot, useTour } from "../demo/Phone";
 import { Quality } from "../demo/Quality";
 import { Tablet } from "../demo/Tablet";
@@ -71,7 +72,37 @@ function Phones({ lang, theme }: Pick) {
         </div>
       </div>
       <Points rows={c.rows} />
+      <Swipes lang={lang} theme={theme} />
     </section>
+  );
+}
+
+/** Three fingers on a phone that shows Windows and on a tablet that shows a Mac. */
+function Swipes({ lang, theme }: Pick) {
+  const c = HOME[lang].phone.swipes;
+  const stage = useRef<HTMLDivElement>(null);
+  const on = useOnScreen(stage, "-25% 0px -25% 0px");
+  const { active, auto, length, pick } = useSwipes(on);
+  return (
+    <div className="swipes">
+      <h3>{c.title}</h3>
+      <p>{c.lead}</p>
+      <div ref={stage} className="stage" aria-hidden="true">
+        <Scenery theme={theme} pan={3} />
+        <SwipeDevices lang={lang} theme={theme} id={active} playing={on} />
+      </div>
+      <div className="swipes-list">
+        {c.items.map(([name, windows, mac], i) => (
+          <button key={name} type="button" aria-pressed={active === SWIPES[i]} className={active === SWIPES[i] ? "on" : ""} onClick={() => pick(SWIPES[i])}>
+            <span className="modes-time" key={`${active}${auto}`} style={{ "--t": auto && active === SWIPES[i] ? `${length}ms` : "0s" } as CSSProperties} />
+            <b>{name}</b>
+            <span><i>Windows</i><i>{windows}</i></span>
+            <span><i>Mac</i><i>{mac}</i></span>
+          </button>
+        ))}
+      </div>
+      <p className="fine">{c.fine}</p>
+    </div>
   );
 }
 
