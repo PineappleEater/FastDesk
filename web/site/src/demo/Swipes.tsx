@@ -30,7 +30,7 @@ export function WindowsScreen({ lang, all = 0, bare = 0, picking = 0, picked = 0
         const at = order.indexOf(n), to = THUMBS[at];
         return (
           <div key={n} className="v-win" style={{ height: TALL - 44, opacity: 1 - bare, ...place([0, bare * 40, 1], to, all) }}>
-            <b style={{ opacity: all, scale: String(1 / to[2]) }}><AppIcon n={ICON[n]} />{title[n]}</b>
+            <b style={{ opacity: Math.max(0, all * 4 - 3), transitionDelay: all ? ".3s" : "0s", scale: String(1 / to[2]) }}><AppIcon n={ICON[n]} />{title[n]}</b>
             <Window title={title[n]} dark={n === 2} max><App lang={lang} n={n} /></Window>
           </div>
         );

@@ -62,7 +62,7 @@ function Pad({ lang, playing, show }: SceneProps) {
   const names = title(lang);
   const sheet = step >= 5 && step <= 16;
   const scroll = step >= 15 && step <= 16 ? 250 : step >= 13 && step <= 14 ? 130 : 0;
-  const finger = step < 2 || step === 17 ? [62, 650] : step < 7 ? [165, 838] : step < 12 ? [62, 640] : [403, [13, 15, 16].includes(step) ? 690 : 800];
+  const finger = step < 2 || step === 17 ? [62, 650] : step < 7 ? [165, 838] : step < 11 ? [62, 640] : [403, [13, 15, 16].includes(step) ? 690 : 800];
   const pointer = step < 2 || step === 17 ? [130, 330] : step < 7 ? [272, 576] : [170, 253];
   const left = step === 4, right = step === 10;
   return (

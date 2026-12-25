@@ -52,7 +52,7 @@ const zh = {
     label: "触控模式",
     items: [
       { id: "direct" as ModeId, name: "直接触控", when: "像使用手机应用一样浏览网页、点击按钮。", gestures: [["单指滑动", "滚动页面"], ["点按后按住", "拖动或选择文字"], ["轻点", "点击对应位置"]] },
-      { id: "pad" as ModeId, name: "下方触控板", when: "左右键与触控板连为一体。手指滑过时只移动指针，停留 0.25 秒后按下，并伴随震动，不易误触。", gestures: [["滑动，可经过左右键", "移动指针"], ["在左键或右键上停留", "按下，继续滑动可拖动"], ["滚动条", "滚动长页面"]] },
+      { id: "pad" as ModeId, name: "下方触控板", when: "左右键与触控板连为一体。手指滑过时只移动指针，停留 0.25 秒后按下，并伴随震动，不易误触。", gestures: [["在触控板上滑动", "移动指针"], ["在左键或右键上停留", "按下，继续滑动可拖动"], ["滚动条", "滚动长页面"]] },
       { id: "full" as ModeId, name: "全屏触控板", when: "手指不会遮挡目标，适合精细操作。", gestures: [["在任意位置滑动", "移动指针"], ["轻点", "左键单击"], ["双指轻点", "右键单击"]] },
     ],
     rows: [
@@ -217,7 +217,7 @@ const en: typeof zh = {
     label: "Touch mode",
     items: [
       { id: "direct", name: "Direct touch", when: "Browse pages and tap buttons just as in a phone app.", gestures: [["Slide one finger", "Scroll the page"], ["Tap, then hold", "Drag or select text"], ["Tap", "Click that point"]] },
-      { id: "pad", name: "Trackpad", when: "Both buttons are part of the pad. Sliding across them only moves the pointer. Rest for a quarter of a second to press, and you feel it.", gestures: [["Slide, buttons included", "Move the pointer"], ["Rest on a button", "Press, then slide to drag"], ["Scroll strip", "Scroll long pages"]] },
+      { id: "pad", name: "Trackpad", when: "Both buttons are part of the pad. Sliding across them only moves the pointer. Rest for a quarter of a second to press, and you feel it.", gestures: [["Slide on the pad", "Move the pointer"], ["Rest on a button", "Press, then slide to drag"], ["Scroll strip", "Scroll long pages"]] },
       { id: "full", name: "Full trackpad", when: "Your finger never covers the target. For precise work.", gestures: [["Slide anywhere", "Move the pointer"], ["Tap", "Left click"], ["Tap with two fingers", "Right click"]] },
     ],
     rows: [

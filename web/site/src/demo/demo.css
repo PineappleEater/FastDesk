@@ -111,7 +111,7 @@
 .v-win { position: absolute; left: 0; top: 0; width: 460px; transform-origin: 0 0; transition: transform .45s cubic-bezier(.3, .8, .3, 1), opacity .3s; }
 .v-win .d-win.d-max, .v-switch .d-win.d-max { inset: 0; box-shadow: 0 10px 40px rgba(70, 20, 10, .16); }
 .v-win > b, .v-switch b { display: flex; align-items: center; gap: 6px; font-weight: 500; white-space: nowrap; }
-.v-win > b { position: absolute; left: 0; bottom: 100%; margin-bottom: 14px; transform-origin: 0 100%; font-size: 13px; line-height: 20px; transition: opacity .3s; }
+.v-win > b { position: absolute; left: 0; bottom: 100%; margin-bottom: 14px; transform-origin: 0 100%; font-size: 13px; line-height: 20px; transition: opacity .12s; }
 .v-win > b svg, .v-switch b svg { flex: none; width: 16px; }
 .v-desks { position: absolute; left: 0; right: 0; bottom: 56px; display: flex; justify-content: center; gap: 10px; }
 .v-desks span { width: 104px; height: 34px; border-radius: 7px; background: rgba(255, 255, 255, .72); font-size: 12.5px; line-height: 34px; text-align: center; }
