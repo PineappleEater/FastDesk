@@ -207,6 +207,8 @@ pub struct StreamStatusSnapshot {
     pub video_health: String,
     #[serde(default)]
     pub last_video_frame_age_ms: Option<u64>,
+    #[serde(default)]
+    pub line: crate::lines::LineStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1121,6 +1123,7 @@ pub fn stream_status() -> StreamStatusSnapshot {
         last_video_frame_age_ms: st
             .active_video(running, connected, backend)
             .and_then(|v| v.age_ms(Instant::now())),
+        line: crate::lines::status(),
     }
 }
 

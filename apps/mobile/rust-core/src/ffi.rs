@@ -1389,6 +1389,13 @@ pub extern "C" fn fastdesk_mobile_core_set_bitrate(bitrate_kbps: u32) -> *mut c_
     }
 }
 
+/// "auto", "direct", "tailscale", "relay" or "relay:<url>". False without a running session.
+/// The stream status tells how the switch went.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_line(line: *const c_char) -> bool {
+    c_str_to_string(line).is_ok_and(|line| crate::core_client::core_set_line(&line))
+}
+
 #[no_mangle]
 pub extern "C" fn fastdesk_mobile_core_force_idr() -> *mut c_char {
     match shared_runtime().block_on(core_force_idr()) {

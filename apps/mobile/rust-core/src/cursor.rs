@@ -62,6 +62,10 @@ pub fn watch(enabled: bool) {
     change(|cursor| cursor.watched = enabled);
 }
 
+pub fn is_watched() -> bool {
+    shared().watched
+}
+
 pub fn reported(at: (f64, f64)) {
     change(|cursor| cursor.at = at);
 }

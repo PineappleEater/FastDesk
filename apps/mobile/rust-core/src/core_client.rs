@@ -22,11 +22,12 @@ use crate::touch::{
     MoonlightInputEvent, BUTTON_ACTION_PRESS,
 };
 use crate::abr::{AdaptiveBitrateController, NetworkSample};
-use crate::tunnel::{build_endpoint_addr, classify_connection_path, parse_relay_url};
+use crate::lines::{self, Line, LineStatus, Road, Route, Target};
+use crate::tunnel::{classify_connection_path, parse_relay_url};
 pub use crate::wire::*;
 use bytes::{BufMut, Bytes, BytesMut};
-use iroh::endpoint::{presets, Connection, SendStream};
-use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, SecretKey};
+use iroh::endpoint::{Connection, SendStream};
+use iroh::{EndpointId, TransportAddr};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -897,6 +898,7 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         automatic: bool,
         last_drop: Option<String>,
+        resume_session_id: Option<u64>,
     ) -> Result<(Self, CoreClientStreams), String> {
         let host_ep = conn.remote_id();
         let now = now_unix_secs();
@@ -918,7 +920,7 @@ impl CoreClientSession {
             client_os,
             timestamp_secs: now,
             hmac_hex: hex::encode(hmac_tag),
-            resume_session_id: None,
+            resume_session_id,
             requested,
             unlock_password,
             knows_takeover: true,
@@ -1197,6 +1199,16 @@ impl CoreClientSession {
         );
     }
 
+    /// The session goes on over another connection.
+    fn leave(&self) {
+        if let Ok(mut tasks) = self.reader_tasks.lock() {
+            for t in tasks.drain(..) {
+                t.abort();
+            }
+        }
+        self.conn.close(0u32.into(), b"moved");
+    }
+
     pub async fn close(&self, lock_host: bool) {
         self.clipboard_acks
             .lock()
@@ -1393,6 +1405,9 @@ pub struct CoreStreamStartRequest {
     pub unlock_password: Option<String>,
     #[serde(default)]
     pub wire_format: u8,
+    /// "auto", "direct", "tailscale", "relay" or "relay:<url>".
+    #[serde(default)]
+    pub line: String,
     /// Set for a reconnect the user did not ask for. It never takes the computer
     /// from another device.
     #[serde(default)]
@@ -1539,10 +1554,12 @@ pub struct CoreConnectError {
 
 pub(crate) mod overview;
 
+mod keeper;
+
 struct ActiveCoreHandle {
     overview: overview::MonitorFeeds,
     session_gen: u64,
-    endpoint: Endpoint,
+    road: Arc<Road>,
     session: Arc<CoreClientSession>,
     #[cfg(target_os = "android")]
     route_watch: crate::route_watch::RouteWatch,
@@ -1550,16 +1567,74 @@ struct ActiveCoreHandle {
     abr: Mutex<AdaptiveBitrateController>,
     pump_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
-    /// The endpoint now belongs to the spare connection.
-    endpoint_kept: AtomicBool,
+    /// Another connection is taking over. This one may end without ending the session.
+    moving: AtomicBool,
+    ended: AtomicBool,
+    health: Mutex<Health>,
+    /// The host's 32-bit capture clock, extended. It goes on over the next connection.
+    clock: Arc<Mutex<CaptureClock>>,
+}
+
+/// How the connection has been doing, once per second or more.
+#[derive(Debug, Clone, Copy, Default)]
+struct Health {
+    /// Nothing arrives, although the host was asked.
+    silent: bool,
+    /// Seconds in a row in which a lot was lost or very late.
+    bad: u32,
+    rtt_ms: u32,
+}
+
+#[derive(Default)]
+struct CaptureClock {
+    last: Option<u32>,
+    us: u64,
+}
+
+impl CaptureClock {
+    fn read(&mut self, capture_ts_us: u32, since_start: Duration) -> u64 {
+        match self.last {
+            None if capture_ts_us == 0 => return since_start.as_micros() as u64,
+            None => self.us = capture_ts_us.into(),
+            Some(last) => self.us = self.us.saturating_add(capture_ts_us.wrapping_sub(last).into()),
+        }
+        self.last = Some(capture_ts_us);
+        self.us
+    }
+}
+
+/// What the next connection takes over from the running one.
+struct Resume {
+    session_id: u64,
+    kbps: u32,
+    clock: Arc<Mutex<CaptureClock>>,
+    /// Why, for the log of the host.
+    reason: Option<String>,
 }
 
 impl ActiveCoreHandle {
     async fn close(&self, lock_host: bool) {
         self.session.close(lock_host).await;
-        if !self.endpoint_kept.load(Ordering::SeqCst) {
-            self.endpoint.close().await;
+    }
+
+    fn live(&self) -> bool {
+        !self.closed.load(Ordering::Relaxed) && stream_engine::current_session_gen() == self.session_gen
+    }
+
+    /// Runs once, from whichever task sees the link end first.
+    fn end(&self) {
+        if !self.live() || self.moving.load(Ordering::SeqCst) || self.ended.swap(true, Ordering::SeqCst) {
+            return;
         }
+        manager()
+            .display_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active = false;
+        if let Some(reason) = self.session.connection().close_reason() {
+            stream_engine::set_end_reason(self.session_gen, crate::liveness::end_reason(&reason));
+        }
+        stream_engine::set_core_stopped(self.session_gen, "远端桌面连接已断开");
     }
 
     fn abort_pumps(&self) {
@@ -1587,18 +1662,12 @@ struct CoreManager {
     display_update: tokio::sync::Notify,
     resized: tokio::sync::Notify,
     unlocked: tokio::sync::Notify,
-    /// A connection that got through while the running one had gone silent.
-    spare: Mutex<Option<Spare>>,
+    /// Takes the line the user asks for during a session.
+    lines: Mutex<Option<(u64, mpsc::UnboundedSender<Line>)>>,
     /// How the last connection ended, until the next one tells the host.
     last_drop: Mutex<Option<String>>,
     /// Where the host last saw the pointer and the caret.
     pointer: Mutex<Option<PointerAt>>,
-}
-
-struct Spare {
-    peer: String,
-    endpoint: Endpoint,
-    conn: Connection,
 }
 
 /// Fractions of the streamed display, 0 to 1.
@@ -1614,7 +1683,7 @@ impl CoreManager {
         Self {
             active: Mutex::new(None),
             display_state: Mutex::new(CoreDisplaysSnapshot::default()),
-            spare: Mutex::new(None),
+            lines: Mutex::new(None),
             last_drop: Mutex::new(None),
             pointer: Mutex::new(None),
             display_switch: tokio::sync::Mutex::new(()),
@@ -1640,45 +1709,6 @@ fn is_core_unsupported_error(err: &str) -> bool {
         || lower.contains("unsupported")
 }
 
-async fn build_core_iroh_endpoint(
-    relay_url: Option<&str>,
-    invite_code: Option<&str>,
-    secret_key_bytes: Option<[u8; 32]>,
-) -> Result<Endpoint, String> {
-    let transport_cfg = iroh::endpoint::QuicTransportConfig::builder()
-        // Whatever fits here can queue up on a slow relay before the host notices, and
-        // adds to the delay. 192 KiB still carries 15 Mbps over a 100 ms round trip.
-        .stream_receive_window((192 * 1024u32).into())
-        .receive_window((1024 * 1024u32).into())
-        .send_window(16 * 1024 * 1024)
-        .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
-        .datagram_send_buffer_size(2 * 1024 * 1024)
-        .max_concurrent_uni_streams(512u32.into())
-        .default_path_keep_alive_interval(Duration::from_secs(4))
-        .build();
-
-    let mut builder = Endpoint::builder(presets::N0).transport_config(transport_cfg);
-    if let Some(sk) = secret_key_bytes {
-        builder = builder.secret_key(SecretKey::from_bytes(&sk));
-    }
-    if let Some(raw_relay) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(url) = parse_relay_url(raw_relay)? {
-            let mut rcfg = RelayConfig::new(url, None);
-            if let Some(code) = invite_code.map(str::trim).filter(|s| !s.is_empty()) {
-                rcfg = rcfg.with_auth_token(code);
-            }
-            let rmap: RelayMap = rcfg.into();
-            builder = builder.relay_mode(RelayMode::Custom(rmap));
-        }
-    }
-    let ep = builder
-        .bind()
-        .await
-        .map_err(|e| format!("iroh core endpoint bind failed: {e}"))?;
-    let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
-    Ok(ep)
-}
-
 fn decode_secret_key_hex(raw: Option<&str>) -> Option<[u8; 32]> {
     let s = raw?.trim();
     let bytes = hex::decode(s).ok()?;
@@ -1690,81 +1720,48 @@ async fn establish_core_session(
     req: &CoreStreamStartRequest,
     my_gen: u64,
 ) -> Result<CoreConnectResult, CoreConnectError> {
-    let keys: WorkspaceKeys = derive_workspace_keys(&req.passphrase).map_err(|e| {
-        CoreConnectError {
-            message: e,
-            fallback_recommended: false,
-        }
+    let failed = |message: String| CoreConnectError { message, fallback_recommended: false };
+    let keys: WorkspaceKeys = derive_workspace_keys(&req.passphrase).map_err(failed)?;
+    let target = Target::new(
+        &req.peer_endpoint_id,
+        &req.direct_addrs,
+        req.relay_url.as_deref(),
+        req.invite_code.as_deref(),
+        decode_secret_key_hex(req.secret_key_hex.as_deref()),
+    )
+    .map_err(failed)?;
+    let line = Line::parse(&req.line);
+    // Finding a direct path takes seconds and can fail. The picture comes first, over whatever
+    // answers, and the session then moves to the line the user picked.
+    let mut first = if matches!(line, Line::Relay(_)) { line.clone() } else { Line::Auto };
+    lines::update_status(|s| *s = LineStatus { chosen: line.name(), switching: line != first, ..Default::default() });
+    let route = lines::reach(&target, &first, CORE_ALPN, true).await.map_err(|e| {
+        let message = format!("fastdesk-core/1 {e}");
+        CoreConnectError { fallback_recommended: is_core_unsupported_error(&message), message }
     })?;
-    let explicit_relay = req
-        .relay_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let relay_opt = if explicit_relay.is_some() {
-        explicit_relay
-    } else if crate::addrs_are_loopback_only(&req.direct_addrs) {
-        None
-    } else {
-        Some(crate::DEFAULT_PUBLIC_RELAY_URL)
-    };
-    let sk = decode_secret_key_hex(req.secret_key_hex.as_deref()).or_else(crate::device_group::identity_bytes);
-    let (endpoint, ready) = match take_spare(&req.peer_endpoint_id) {
-        Some(spare) => (spare.endpoint, Some(spare.conn)),
-        None => {
-            let endpoint = build_core_iroh_endpoint(relay_opt, req.invite_code.as_deref(), sk)
-                .await
-                .map_err(|e| CoreConnectError {
-                    message: e,
-                    fallback_recommended: false,
-                })?;
-            (endpoint, None)
-        }
-    };
-
-    if stream_engine::current_session_gen() != my_gen {
-        endpoint.close().await;
-        return Err(CoreConnectError {
-            message: "session superseded".into(),
-            fallback_recommended: false,
-        });
+    if line == Line::Direct && route.road.direct {
+        first = Line::Direct;
+        lines::update_status(|s| s.switching = false);
     }
+    let result = run_session(req, &keys, &target, route, my_gen, None).await?;
+    keeper::start(req.clone(), keys, target, first, line, my_gen);
+    Ok(result)
+}
 
-    let addr = build_endpoint_addr(&req.peer_endpoint_id, &req.direct_addrs, relay_opt).map_err(
-        |e| CoreConnectError {
-            message: e,
-            fallback_recommended: false,
-        },
-    )?;
-
-    let addr_for_overview = addr.clone();
-    let addr_again = addr.clone();
-    let dialed = match ready {
-        Some(conn) => Ok(Ok(conn)),
-        None => tokio::time::timeout(Duration::from_secs(10), endpoint.connect(addr, CORE_ALPN)).await,
-    };
-    let conn = match dialed {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
-            endpoint.close().await;
-            let msg = format!("fastdesk-core/1 connect failed: {e}");
-            return Err(CoreConnectError {
-                fallback_recommended: is_core_unsupported_error(&msg),
-                message: msg,
-            });
-        }
-        Err(_) => {
-            endpoint.close().await;
-            return Err(CoreConnectError {
-                message: "fastdesk-core/1 connect timed out".into(),
-                fallback_recommended: false,
-            });
-        }
-    };
-
+/// Runs the session over this connection. With `resume` it goes on where the last one left off:
+/// the host keeps its encoder, and the picture does not go black.
+async fn run_session(
+    req: &CoreStreamStartRequest,
+    keys: &WorkspaceKeys,
+    target: &Target,
+    route: Route,
+    my_gen: u64,
+    resume: Option<Resume>,
+) -> Result<CoreConnectResult, CoreConnectError> {
+    let Route { road, conn } = route;
+    let endpoint = road.endpoint.clone();
     if stream_engine::current_session_gen() != my_gen {
         conn.close(0u32.into(), b"superseded");
-        endpoint.close().await;
         return Err(CoreConnectError {
             message: "session superseded".into(),
             fallback_recommended: false,
@@ -1774,8 +1771,14 @@ async fn establish_core_session(
     let mut spec = req.to_stream_spec();
     let (route, rtt) = classify_connection_path(&conn);
     let ceiling = spec.bitrate_kbps;
-    let mut abr = AdaptiveBitrateController::for_stream_start(0, spec.chroma444, route == "relay", Some(rtt));
+    let relayed = route == "relay";
+    let mut abr = AdaptiveBitrateController::for_stream_start(0, spec.chroma444, relayed, Some(rtt));
     abr.set_ceiling(ceiling, false);
+    if let Some(old) = &resume {
+        // The rate that worked on a direct path may be too much for the relay. The other way
+        // round it is a safe start.
+        abr.start_at(if relayed { old.kbps.min(abr.current_bitrate_kbps()) } else { old.kbps.max(6_000) });
+    }
     spec.bitrate_kbps = abr.current_bitrate_kbps();
     let client_os = req
         .client_os
@@ -1785,12 +1788,17 @@ async fn establish_core_session(
     let unlock_pw = req
         .unlock_password
         .clone()
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty() && resume.is_none());
 
-    stream_engine::mark_core_handshake(my_gen, "quic");
-    let last_drop = manager().last_drop.lock().unwrap_or_else(|e| e.into_inner()).take();
+    // Only a new session shows its steps.
+    let shown = if resume.is_none() { my_gen } else { 0 };
+    stream_engine::mark_core_handshake(shown, "quic");
+    let last_drop = match &resume {
+        Some(old) => old.reason.clone(),
+        None => manager().last_drop.lock().unwrap_or_else(|e| e.into_inner()).take(),
+    };
     let (session, streams) = match CoreClientSession::attach(
-        my_gen,
+        shown,
         conn.clone(),
         *endpoint.id().as_bytes(),
         *keys.auth_key(),
@@ -1798,8 +1806,10 @@ async fn establish_core_session(
         client_os,
         spec,
         unlock_pw,
-        req.automatic,
+        // Going on never takes the computer from another device.
+        req.automatic || resume.is_some(),
         last_drop,
+        resume.as_ref().map(|old| old.session_id),
     )
     .await
     {
@@ -1810,7 +1820,6 @@ async fn establish_core_session(
                 stream_engine::set_end_reason(my_gen, crate::liveness::end_reason(&reason));
             }
             conn.close(1u32.into(), b"handshake_failed");
-            endpoint.close().await;
             return Err(CoreConnectError {
                 fallback_recommended: is_core_unsupported_error(&e),
                 message: e,
@@ -1820,7 +1829,6 @@ async fn establish_core_session(
 
     if stream_engine::current_session_gen() != my_gen {
         session.close(false).await;
-        endpoint.close().await;
         return Err(CoreConnectError {
             message: "session superseded".into(),
             fallback_recommended: false,
@@ -1857,13 +1865,16 @@ async fn establish_core_session(
         },
         last_unlock_message: None,
     };
+    // A host that has lost the session starts a new one, with its own display and size.
+    let goes_on = resume.is_some() && hello.resumed;
+    let clock = resume.filter(|_| goes_on).map(|old| old.clock).unwrap_or_default();
     let session_arc = Arc::new(session);
     let (input_tx, mut input_rx) = mpsc::channel::<Vec<CoreInputEvent>>(256);
 
     let handle = Arc::new(ActiveCoreHandle {
-        overview: overview::MonitorFeeds::new(*keys.auth_key(), client_os, addr_for_overview),
+        overview: overview::MonitorFeeds::new(*keys.auth_key(), client_os, target.clone()),
         session_gen: my_gen,
-        endpoint: endpoint.clone(),
+        road,
         session: Arc::clone(&session_arc),
         #[cfg(target_os = "android")]
         route_watch: crate::route_watch::RouteWatch::subscribe(&endpoint, session_arc.connection()),
@@ -1871,7 +1882,10 @@ async fn establish_core_session(
         abr: Mutex::new(abr),
         pump_tasks: Mutex::new(Vec::new()),
         closed: AtomicBool::new(false),
-        endpoint_kept: AtomicBool::new(false),
+        moving: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
+        health: Mutex::default(),
+        clock: Arc::clone(&clock),
     });
 
     // Publish under the same lock used by stop. A late ServerHello must never
@@ -1879,22 +1893,24 @@ async fn establish_core_session(
     let prev = {
         let mut g = manager().active.lock().unwrap_or_else(|e| e.into_inner());
         if stream_engine::current_session_gen() == my_gen {
-            *manager()
-                .display_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = display_snap;
-            stream_engine::set_core_connected(
-                my_gen,
-                is_hevc,
-                &codec_label,
-                hello.negotiated.width,
-                hello.negotiated.height,
-                hello.negotiated.fps,
-                &link_mode,
-                rtt_ms,
-                hello.negotiated.display_mode.as_str(),
-                &hello.active_display_id,
-            );
+            if !goes_on {
+                *manager()
+                    .display_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = display_snap;
+                stream_engine::set_core_connected(
+                    my_gen,
+                    is_hevc,
+                    &codec_label,
+                    hello.negotiated.width,
+                    hello.negotiated.height,
+                    hello.negotiated.fps,
+                    &link_mode,
+                    rtt_ms,
+                    hello.negotiated.display_mode.as_str(),
+                    &hello.active_display_id,
+                );
+            }
             Some(g.replace(Arc::clone(&handle)))
         } else {
             None
@@ -1902,7 +1918,6 @@ async fn establish_core_session(
     };
     let Some(prev) = prev else {
         session_arc.close(false).await;
-        endpoint.close().await;
         return Err(CoreConnectError {
             message: "session superseded".into(),
             fallback_recommended: false,
@@ -1910,11 +1925,24 @@ async fn establish_core_session(
     };
     if let Some(old) = prev {
         old.abort_pumps();
-        tokio::spawn(async move {
-            old.close(false).await;
-        });
+        if goes_on {
+            old.session.leave();
+        } else {
+            tokio::spawn(async move {
+                old.close(false).await;
+            });
+        }
     }
-    cursor::begin();
+    if goes_on {
+        // The host asks for these once per connection.
+        let kbps = handle.abr.lock().unwrap_or_else(|e| e.into_inner()).current_bitrate_kbps();
+        let _ = handle.session.send_control(ControlMessage::SetBitrate { bitrate_kbps: kbps }).await;
+        if cursor::is_watched() {
+            let _ = handle.session.send_control(ControlMessage::WatchPointer { enabled: true }).await;
+        }
+    } else {
+        cursor::begin();
+    }
 
     let CoreClientStreams {
         mut video_rx,
@@ -1927,9 +1955,6 @@ async fn establish_core_session(
     let h_vid = Arc::clone(&handle);
     let t_video = tokio::spawn(async move {
         let started_at = Instant::now();
-        let mut last_ts_u32: Option<u32> = None;
-        let mut accum_pts_us: u64 = 0;
-
         let mut watchdog = tokio::time::interval(Duration::from_secs(1));
         watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -1963,18 +1988,10 @@ async fn establish_core_session(
             {
                 break;
             }
-            let pts_us = if frame.meta.capture_ts_us == 0 && last_ts_u32.is_none() {
-                started_at.elapsed().as_micros() as u64
-            } else if let Some(prev) = last_ts_u32 {
-                let delta = frame.meta.capture_ts_us.wrapping_sub(prev) as u64;
-                last_ts_u32 = Some(frame.meta.capture_ts_us);
-                accum_pts_us = accum_pts_us.saturating_add(delta);
-                accum_pts_us
-            } else {
-                last_ts_u32 = Some(frame.meta.capture_ts_us);
-                accum_pts_us = frame.meta.capture_ts_us as u64;
-                accum_pts_us
-            };
+            let pts_us = clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .read(frame.meta.capture_ts_us, started_at.elapsed());
 
             let (cur_w, cur_h) = {
                 let ds = manager()
@@ -2012,26 +2029,8 @@ async fn establish_core_session(
         }
     });
 
-    // Runs once, from whichever task sees the link end first.
-    let h_end = Arc::clone(&handle);
-    let end_session = move || {
-        if h_end.closed.load(Ordering::Relaxed) || stream_engine::current_session_gen() != my_gen {
-            return;
-        }
-        manager()
-            .display_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active = false;
-        if let Some(reason) = h_end.session.connection().close_reason() {
-            stream_engine::set_end_reason(my_gen, crate::liveness::end_reason(&reason));
-        }
-        stream_engine::set_core_stopped(my_gen, "远端桌面连接已断开");
-    };
-
     // Task 3: Control message pump (DisplayChanged, DisplayList, Pong, EncoderStats, UnlockResult)
     let h_ctrl = Arc::clone(&handle);
-    let end_control = end_session.clone();
     let t_control = tokio::spawn(async move {
         while let Some(msg) = control_rx.recv().await {
             if h_ctrl.closed.load(Ordering::Relaxed)
@@ -2142,7 +2141,7 @@ async fn establish_core_session(
                 ControlMessage::BitrateApplied { .. } | _ => {}
             }
         }
-        end_control();
+        h_ctrl.end();
     });
 
     // Task 4: Non-blocking binary input writer (Stream 1)
@@ -2164,53 +2163,26 @@ async fn establish_core_session(
     // Task 5: Ping heartbeat (RTT measurement, dead-link detection + host desktop_state & deferred display promotion)
     let sess_ping = Arc::clone(&session_arc);
     let h_ping = Arc::clone(&handle);
-    let peer = req.peer_endpoint_id.clone();
     let network = req.network.clone().unwrap_or_default();
     let t_ping = tokio::spawn(async move {
         let seq = AtomicU64::new(1);
         let mut link = crate::liveness::Liveness::new(crate::liveness::received(sess_ping.connection()));
         let mut last_nacked = 0u64;
         let mut sampled = Instant::now();
-        let mut second: Option<tokio::task::JoinHandle<Option<Connection>>> = None;
+        let mut best_ms = u32::MAX;
         loop {
             tokio::time::sleep(link.wait()).await;
-            if h_ping.closed.load(Ordering::Relaxed)
-                || stream_engine::current_session_gen() != my_gen
-                || sess_ping.connection().close_reason().is_some()
-            {
+            if !h_ping.live() || sess_ping.connection().close_reason().is_some() {
                 break;
             }
+            // The keeper looks for another way as soon as this one is suspicious.
             let lost = link.lost(crate::liveness::received(sess_ping.connection()));
-            // Ask for a second connection as soon as this one is suspicious. If the host answers
-            // there while this one stays silent, this one is dead, however slow the network is.
-            let mut through = None;
-            if link.suspect() {
-                match second.take_if(|task| task.is_finished()) {
-                    Some(task) => through = task.await.ok().flatten(),
-                    None if second.is_none() && !lost => {
-                        let (endpoint, addr) = (h_ping.endpoint.clone(), addr_again.clone());
-                        second = Some(tokio::spawn(async move {
-                            let dial = endpoint.connect(addr, CORE_ALPN);
-                            tokio::time::timeout(Duration::from_secs(4), dial).await.ok()?.ok()
-                        }));
-                    }
-                    None => {}
-                }
-            } else if let Some(task) = second.take() {
-                tokio::spawn(async move {
-                    if let Ok(Some(conn)) = task.await { conn.close(0u32.into(), b"not_needed"); }
-                });
-            }
-            if lost || through.is_some() {
+            h_ping.health.lock().unwrap_or_else(|e| e.into_inner()).silent = link.suspect();
+            if lost && !h_ping.moving.load(Ordering::SeqCst) {
                 let (mode, ms) = classify_connection_path(sess_ping.connection());
-                let how = if through.is_some() { "a new connection got through" } else { "no answer" };
                 *manager().last_drop.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(format!("{network} {mode} {ms} ms, silent {} ms, {how}", link.silence().as_millis()).trim().into());
-                if let Some(conn) = through {
-                    h_ping.endpoint_kept.store(true, Ordering::SeqCst);
-                    keep_spare(Spare { peer, endpoint: h_ping.endpoint.clone(), conn });
-                }
-                end_session();
+                    Some(format!("{network} {mode} {ms} ms, silent {} ms, no answer", link.silence().as_millis()).trim().into());
+                h_ping.end();
                 break;
             }
             let s = seq.fetch_add(1, Ordering::Relaxed);
@@ -2224,6 +2196,15 @@ async fn establish_core_session(
                     let mut g = sess_ping.reassembler.lock().unwrap_or_else(|e| e.into_inner());
                     (g.take_loss_ppm(), g.smoothness_stats().0)
                 };
+                if ms > 0 {
+                    best_ms = best_ms.min(ms);
+                }
+                {
+                    let mut health = h_ping.health.lock().unwrap_or_else(|e| e.into_inner());
+                    let late = rtt_ms >= best_ms.saturating_mul(4).max(400);
+                    health.bad = if loss_ppm >= 80_000 || late { health.bad + 1 } else { 0 };
+                    health.rtt_ms = ms;
+                }
                 let sample = NetworkSample {
                     rtt_ms,
                     loss_ppm,
@@ -2363,43 +2344,27 @@ pub async fn connect_core(req: CoreStreamStartRequest) -> Result<CoreConnectResu
     }
 }
 
-/// Kept only for the reconnect that follows at once.
-fn keep_spare(spare: Spare) {
-    let id = spare.conn.stable_id();
-    *manager().spare.lock().unwrap_or_else(|e| e.into_inner()) = Some(spare);
-    shared_runtime().spawn(async move {
-        // The host waits six seconds for a hello.
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let unused = {
-            let mut g = manager().spare.lock().unwrap_or_else(|e| e.into_inner());
-            g.take_if(|s| s.conn.stable_id() == id)
-        };
-        if let Some(s) = unused {
-            s.conn.close(0u32.into(), b"not_needed");
-            s.endpoint.close().await;
-        }
-    });
+/// Moves the running session to another line. The app reads the outcome from the stream status.
+pub fn core_set_line(line: &str) -> bool {
+    let lines = manager().lines.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((gen, ask)) = lines.as_ref() else { return false };
+    *gen == stream_engine::current_session_gen() && ask.send(Line::parse(line)).is_ok()
 }
 
-#[cfg(test)]
-pub(crate) async fn spare_from_active(peer: &str) -> usize {
-    let h = active_handle().unwrap();
-    let addr = h.session.connection().remote_id();
-    let conn = h.endpoint.connect(addr, CORE_ALPN).await.unwrap();
-    let id = conn.stable_id();
-    h.endpoint_kept.store(true, Ordering::SeqCst);
-    keep_spare(Spare { peer: peer.into(), endpoint: h.endpoint.clone(), conn });
-    id
+/// The direct address in use, for other traffic to the same computer.
+pub(crate) fn direct_route(peer: &EndpointId) -> Option<(Arc<Road>, std::net::SocketAddr)> {
+    let h = active_handle().ok().filter(|h| h.road.direct && h.session.connection().remote_id() == *peer)?;
+    let paths = h.session.connection().paths();
+    let to = paths.iter().find(|p| p.is_selected()).map(|p| p.remote_addr().clone());
+    match to {
+        Some(TransportAddr::Ip(to)) => Some((Arc::clone(&h.road), to)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn active_connection_id() -> Option<usize> {
     active_handle().ok().map(|h| h.session.connection().stable_id())
-}
-
-fn take_spare(peer: &str) -> Option<Spare> {
-    let mut g = manager().spare.lock().unwrap_or_else(|e| e.into_inner());
-    g.take_if(|s| s.peer == peer && s.conn.close_reason().is_none())
 }
 
 impl PointerAt {
@@ -2786,6 +2751,8 @@ mod interactive_tests {
 #[cfg(test)]
 mod clipboard_tests {
     use super::*;
+    use crate::tunnel::build_endpoint_addr;
+    use iroh::{endpoint::presets, Endpoint};
     use std::net::SocketAddr;
 
     #[test]
@@ -3002,6 +2969,7 @@ mod clipboard_tests {
             StreamSpec::default(),
             None,
             false,
+            None,
             None,
         )
         .await

@@ -1137,6 +1137,16 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetBitrate(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetLine(
+    mut env: JNIEnv,
+    _cls: JClass,
+    line: JString,
+) -> jboolean {
+    let line = get_str(&mut env, &line);
+    u8::from(crate::core_client::core_set_line(&line))
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreForceIdr(
     mut env: JNIEnv,
     _cls: JClass,
