@@ -761,7 +761,7 @@ fun StreamScreen(
             width = video.width,
             height = video.height,
             fps = video.fps,
-            bitrate_kbps = video.bitrateKbps(),
+            bitrate_kbps = minOf(video.bitrateKbps(), 60_000),
             chroma444 = video.chroma444,
             virtual_display = useVirtualDisplay,
             wire_format = 1

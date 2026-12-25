@@ -513,9 +513,7 @@ data class StreamSessionOptions(
     }
 
     fun bitrateKbps(): Int = when (preset) {
-        StreamPreset.BALANCED -> 20000
-        StreamPreset.TRUE_COLOR_OFFICE -> 60000
-        StreamPreset.LOW_LATENCY_GAMING -> 45000
+        StreamPreset.BALANCED, StreamPreset.TRUE_COLOR_OFFICE, StreamPreset.LOW_LATENCY_GAMING -> 200000
         StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
     }
 }
@@ -552,7 +550,7 @@ data class CoreStreamStartRequestDto(
     val width: Int = 1920,
     val height: Int = 1080,
     val fps: Int = 60,
-    val bitrate_kbps: Int = 20000,
+    val bitrate_kbps: Int = 200000,
     val codec: String = "h264",
     val chroma444: Boolean = false,
     val ten_bit: Boolean = false,

@@ -11,6 +11,7 @@ All notable changes to FastDesk are documented in this file.
 ### Changed
 
 - The left and right keys are now part of the trackpad, as on a laptop. A finger slides across them to move the pointer. One that rests on a key for a quarter of a second presses it, with a vibration, and a short touch no longer clicks. The same finger or another one can then drag.
+- Phones, tablets and computers now allow up to 200 Mbps by default (Smooth on mobile stays at 8 Mbps) and start at the full rate right away on a local network. A still screen still sends next to nothing, so the higher limit only makes new windows sharp faster. On Windows, larger single frames are allowed at high bitrates so a full-screen switch is sharp on the first frame.
 
 ### Fixed
 

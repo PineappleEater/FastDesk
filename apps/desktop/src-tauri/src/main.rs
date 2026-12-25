@@ -5310,10 +5310,11 @@ async fn execute_route_switch(
             .map(|g| g.clone())
             .unwrap_or_default();
         let next_is_relay = path_st.is_relay || target_route == RouteKind::P2pRelay;
-        let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+        let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
             cur_cfg.bitrate_kbps,
-            next_spec.chroma444,
             next_is_relay,
+            path_st.link_mode == "lan",
+            path_st.rtt_ms,
         )
         .current_bitrate_kbps();
         next_spec.bitrate_kbps = next_bitrate;
@@ -6828,10 +6829,11 @@ async fn reconnect_active_core_session(
                 .map(|g| g.clone())
                 .unwrap_or_default();
             let next_is_relay = path_st.is_relay || dial_mode == TunnelDialMode::RelayOnly;
-            let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::new(
+            let next_bitrate = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
                 cur_cfg.bitrate_kbps,
-                next_spec.chroma444,
                 next_is_relay,
+                path_st.link_mode == "lan",
+                path_st.rtt_ms,
             )
             .current_bitrate_kbps();
             next_spec.bitrate_kbps = next_bitrate;
@@ -7793,8 +7795,8 @@ async fn open_stream_attempt(
                             req_spec.clamp_to_decoder_caps(probe_local_decoder_caps());
                             let startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
                                 config.bitrate_kbps,
-                                req_spec.chroma444,
                                 core_link_mode == "relay",
+                                core_link_mode == "lan",
                                 path_st.rtt_ms,
                             );
                             req_spec.bitrate_kbps = startup_abr.current_bitrate_kbps();
@@ -8447,7 +8449,7 @@ async fn open_stream_attempt(
                                     let stop_c = Arc::clone(&core_stop);
                                     let cli_c = Arc::clone(&client_arc);
                                     let active_core_c = Arc::clone(&active_core);
-                                    let auto_br = config.bitrate_kbps == 0;
+                                    let mut cur_cfg_bitrate = config.bitrate_kbps;
                                     let init_is_relay = core_link_mode == "relay";
                                     let core_session_id = seq;
                                     let core_peer_norm = config.host_name.to_lowercase();
@@ -8474,7 +8476,6 @@ async fn open_stream_attempt(
                                             tokio::time::sleep(Duration::from_millis(220));
                                         tokio::pin!(fallback_unlock_sleep);
                                         let ping_epoch = Instant::now();
-                                        let mut last_abr_tick = Instant::now();
                                         let mut pending_ping: Option<(u64, Instant)> = None;
                                         let mut last_app_rtt_ms: Option<u32> = None;
                                         let mut last_pong_at: Option<Instant> = None;
@@ -8511,12 +8512,10 @@ async fn open_stream_attempt(
                                                     if stop_c.load(Ordering::Relaxed) {
                                                         break;
                                                     }
-                                                    let tick_dt_ms = last_abr_tick.elapsed().as_millis().max(1) as u64;
-                                                    last_abr_tick = Instant::now();
                                                     if active_core_c.reconnecting.load(Ordering::Acquire) {
                                                         last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
-                                                        let _ = cli_c.take_video_rx_bytes();
+                                                        let _ = cli_c.take_video_rx();
                                                         pending_ping = None;
                                                         last_app_rtt_ms = None;
                                                         last_pong_at = None;
@@ -8550,7 +8549,7 @@ async fn open_stream_attempt(
                                                     if (conn_dead || stalled) && !health_notified_disconnected {
                                                         last_abr_nack_recovered = None;
                                                         abr.reset_client_queue_streak();
-                                                        let _ = cli_c.take_video_rx_bytes();
+                                                        let _ = cli_c.take_video_rx();
                                                         pending_ping = None;
                                                         last_app_rtt_ms = None;
                                                         last_pong_at = None;
@@ -8603,10 +8602,7 @@ async fn open_stream_attempt(
                                                         .flatten()
                                                         .max();
                                                     let real_loss_ppm = cli_c.take_loss_ppm();
-                                                    let rx_bytes = cli_c.take_video_rx_bytes();
-                                                    let observed_rx_kbps = Some(
-                                                        ((rx_bytes.saturating_mul(8)) / tick_dt_ms).min(u32::MAX as u64) as u32,
-                                                    );
+                                                    let rx = cli_c.take_video_rx();
                                                     let display_rtt_opt = measured_rtt;
                                                     let st = app_c.state::<AppState>();
                                                     if let Ok(slot) = st.stream.lock() {
@@ -8766,7 +8762,26 @@ async fn open_stream_attempt(
                                                     }
                                                     // A fabricated RTT during path selection can permanently lower
                                                     // the controller's baseline and trigger repeated bitrate cuts.
-                                                    if let (true, Some(rtt)) = (auto_br, measured_rtt) {
+                                                    if let Some(latest_cfg_br) = st
+                                                        .meta
+                                                        .lock()
+                                                        .ok()
+                                                        .and_then(|g| {
+                                                            g.as_ref()
+                                                                .filter(|m| m.session_id == core_session_id)
+                                                                .map(|m| m.current_config.bitrate_kbps)
+                                                        })
+                                                    {
+                                                        if latest_cfg_br != cur_cfg_bitrate {
+                                                            cur_cfg_bitrate = latest_cfg_br;
+                                                            abr.set_ceiling(if cur_cfg_bitrate == 0 {
+                                                                200_000
+                                                            } else {
+                                                                cur_cfg_bitrate
+                                                            });
+                                                        }
+                                                    }
+                                                    if let (true, Some(rtt)) = (cur_cfg_bitrate == 0, measured_rtt) {
                                                         let nack_recovered = cli_c.smoothness_stats().0;
                                                         let interval_nack_recovered = last_abr_nack_recovered
                                                             .replace(nack_recovered)
@@ -8777,8 +8792,10 @@ async fn open_stream_attempt(
                                                                 rtt_ms: rtt,
                                                                 loss_ppm: real_loss_ppm,
                                                                 is_relay: path.is_relay,
+                                                                is_lan: path.link_mode == "lan",
                                                                 client_queue_frames: active_core_c.decode_queue_frames(),
-                                                                observed_rx_kbps,
+                                                                observed_rx_kbps: Some(rx.average_kbps),
+                                                                peak_rx_kbps: Some(rx.peak_kbps),
                                                             },
                                                             interval_nack_recovered,
                                                         );
@@ -9800,12 +9817,13 @@ async fn reconfigure_stream(
                 let _ = persist_workspace_config(&wcfg);
             }
         }
-        let (mut cfg, link_mode, sidecar_ip, sidecar_port, https_port, br_opt, core_opt) = {
+        let (mut cfg, link_mode, active_rtt_ms, sidecar_ip, sidecar_port, https_port, br_opt, core_opt) = {
             let g = state.meta.lock().map_err(|e| e.to_string())?;
             let m = g.as_ref().ok_or_else(|| "当前没有活跃远控会话".to_string())?;
             (
                 m.current_config.clone(),
                 m.link_mode.clone(),
+                m.active_rtt_ms,
                 m.sidecar_ip.clone(),
                 m.sidecar_port,
                 m.https_port,
@@ -9836,7 +9854,15 @@ async fn reconfigure_stream(
             (width, height)
         };
         let eff_bitrate = if bitrate_kbps == 0 {
-            if link_mode == "relay" {
+            if core_opt.is_some() {
+                fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
+                    0,
+                    link_mode == "relay",
+                    link_mode == "lan",
+                    active_rtt_ms,
+                )
+                .current_bitrate_kbps()
+            } else if link_mode == "relay" {
                 20_000
             } else if chroma444 {
                 80_000

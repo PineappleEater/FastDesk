@@ -2256,7 +2256,7 @@ struct StreamView: View {
             width: UInt32(options.resolutionWidth),
             height: UInt32(options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.bitrateKbps,
+            bitrate_kbps: min(options.bitrateKbps, 60_000),
             chroma444: options.chroma444,
             virtual_display: options.displayMode.usesVirtualDisplay,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC)

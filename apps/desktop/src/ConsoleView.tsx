@@ -2695,12 +2695,14 @@ export default function ConsoleView({
         colorBitDepth === "auto" &&
         (bitrateOption === 0 || bitrateOption === 25000)
       ? "smooth"
-      : chromaSubsampling === "420" && fpsOption === 144 && bitrateOption === 80000
+      : chromaSubsampling === "420" &&
+        fpsOption === 144 &&
+        (bitrateOption === 0 || bitrateOption === 80000)
       ? "esports"
       : chromaSubsampling === "420" &&
         fpsOption === 60 &&
         colorBitDepth === "10" &&
-        bitrateOption === 60000
+        (bitrateOption === 0 || bitrateOption === 60000)
       ? "cinema"
       : "custom";
 
@@ -2725,11 +2727,11 @@ export default function ConsoleView({
       applyColorPreferences("420", "auto");
     } else if (id === "esports") {
       setFpsOption(144);
-      setBitrateOption(80000);
+      setBitrateOption(0);
       applyColorPreferences("420", "8");
     } else {
       setFpsOption(60);
-      setBitrateOption(60000);
+      setBitrateOption(0);
       applyColorPreferences("420", "10");
     }
   }

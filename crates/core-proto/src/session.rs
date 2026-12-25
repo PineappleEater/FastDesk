@@ -1,5 +1,6 @@
 //! Single-QUIC FastDesk Core host & client session engine with <50ms hot path migration.
 
+use crate::abr::{RxMeter, RxRate};
 use crate::control::{
     read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
     HostCapabilities, ServerHello, StreamSpec,
@@ -2241,7 +2242,7 @@ pub struct CoreClientSession {
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
-    video_rx_bytes: Arc<AtomicU64>,
+    video_rx_rate: Arc<RxMeter>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
     input_journal: Arc<Mutex<ClientInputJournal>>,
@@ -2356,7 +2357,7 @@ impl CoreClientSession {
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
-            video_rx_bytes: Arc::new(AtomicU64::new(0)),
+            video_rx_rate: Arc::default(),
             ctrl_send: Arc::new(AsyncMutex::new(ctrl_send)),
             input_send: Arc::new(AsyncMutex::new(input_send)),
             input_journal: Arc::new(Mutex::new(ClientInputJournal::default())),
@@ -2506,7 +2507,7 @@ impl CoreClientSession {
         let broken_dg = Arc::clone(&self.conn_broken);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
-        let vid_bytes_dg = Arc::clone(&self.video_rx_bytes);
+        let vid_bytes_dg = Arc::clone(&self.video_rx_rate);
         let v_tx = self.video_tx.clone();
         let a_tx = self.audio_tx.clone();
         let reasm_dg = Arc::clone(&self.reassembler);
@@ -2543,13 +2544,13 @@ impl CoreClientSession {
                                         None
                                     };
                                     for frame in ev.frames {
-                                        let flen = frame.payload.len() as u64;
+                                        let flen = frame.payload.len();
                                         if v_tx.try_send(frame).is_err() {
                                             g.mark_awaiting_keyframe();
                                             reason = Some("client_queue_full");
                                             break;
                                         }
-                                        vid_bytes_dg.fetch_add(flen, Ordering::Relaxed);
+                                        vid_bytes_dg.add(flen);
                                     }
                                     (ev.nacks, reason, g.keyframe_request_gap())
                                 };
@@ -2598,7 +2599,7 @@ impl CoreClientSession {
         let broken_uni = Arc::clone(&self.conn_broken);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
-        let vid_bytes_uni = Arc::clone(&self.video_rx_bytes);
+        let vid_bytes_uni = Arc::clone(&self.video_rx_rate);
         let v_tx_uni = self.video_tx.clone();
         let reasm_uni = Arc::clone(&self.reassembler);
         let ctrl_send_uni = Arc::clone(&self.ctrl_send);
@@ -2631,13 +2632,13 @@ impl CoreClientSession {
                             None
                         };
                         for f in ev.frames {
-                            let flen = f.payload.len() as u64;
+                            let flen = f.payload.len();
                             if v_tx_c.try_send(f).is_err() {
                                 g.mark_awaiting_keyframe();
                                 reason = Some("uni_queue_full");
                                 break;
                             }
-                            vid_bytes_task.fetch_add(flen, Ordering::Relaxed);
+                            vid_bytes_task.add(flen);
                         }
                         reason
                     };
@@ -2721,9 +2722,9 @@ impl CoreClientSession {
             .saturating_sub(self.last_video_rx_ms.load(Ordering::Relaxed))
     }
 
-    /// Snapshot and reset received video payload bytes since the last call.
-    pub fn take_video_rx_bytes(&self) -> u64 {
-        self.video_rx_bytes.swap(0, Ordering::Relaxed)
+    /// How much video arrived since the last call.
+    pub fn take_video_rx(&self) -> RxRate {
+        self.video_rx_rate.take()
     }
 
     /// Reconnect or hot-migrate this live session onto a freshly dialed QUIC `new_conn`.

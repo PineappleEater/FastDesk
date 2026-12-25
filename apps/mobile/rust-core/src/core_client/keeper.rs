@@ -266,6 +266,7 @@ impl Keeper {
         let resume = Resume {
             session_id: h.session.server_hello.session_id,
             kbps: h.abr.lock().unwrap_or_else(|e| e.into_inner()).current_bitrate_kbps(),
+            relayed: mode == "relay",
             clock: Arc::clone(&h.clock),
             reason: Some(format!("{network} {mode} {ms} ms, moves on: {why:?}").trim().into()),
         };

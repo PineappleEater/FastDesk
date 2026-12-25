@@ -117,10 +117,8 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var bitrateKbps: UInt32 {
         switch self {
-        case .balanced: return 20000
-        case .trueColorOffice: return 60000
-        case .lowLatencyGaming: return 45000
-        case .smoothLowBandwidth: return 8000
+        case .balanced, .trueColorOffice, .lowLatencyGaming: return 200_000
+        case .smoothLowBandwidth: return 8_000
         }
     }
 }
