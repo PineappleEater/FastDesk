@@ -494,6 +494,7 @@ fun StreamScreen(
 
     // The mouse keys and the strip in use, with the bits of [NativeCore.touchState].
     var padLight by remember { mutableIntStateOf(0) }
+    var stripY by remember { mutableFloatStateOf(-1f) }
 
     fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
         if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
@@ -1009,11 +1010,13 @@ fun StreamScreen(
         panY = panY.coerceIn(-limitY, limitY)
     }
 
-    // Ticks let go of the button after a tap and between edge strokes.
+    // Ticks let go of the button after a tap, press resting keys, and step edge strokes.
     LaunchedEffect(touchHandle) {
         while (true) {
-            delay(40)
+            delay(16)
             val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, android.os.SystemClock.uptimeMillis())
+            val nextLight = NativeCore.touchState(touchHandle) and 7
+            if (nextLight != padLight) padLight = nextLight
             if (jsonStr != "[]") {
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
@@ -2362,6 +2365,9 @@ fun StreamScreen(
                         val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
                         stripInUse = momentum.pageOnly && !lifted && event.pointerCount == 1 &&
                             (stripInUse || decoded.any { it.kind == "high_res_scroll" })
+                        if (light and 4 != 0 || stripInUse) {
+                            stripY = event.getY(0)
+                        }
                         lastFinger[0] = event.getX(0)
                         lastFinger[1] = event.getY(0)
                         applyFingers(decoded)
@@ -2371,7 +2377,7 @@ fun StreamScreen(
                     onKey = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
-                            applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.LEFT_KEY })
+                            applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
                         }
                     }
                 }
@@ -2384,8 +2390,8 @@ fun StreamScreen(
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, padLight, ::clickKey, placed(canvas))
-            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, placed(canvas))
+            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, placed(canvas))
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, stripY, placed(canvas))
             dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, padLight, ::clickKey, placed(it).glass(Corner.medium)) }
         }
 

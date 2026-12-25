@@ -49,9 +49,15 @@ struct StreamDock: View {
 
     private func item(_ icon: String, _ title: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button { press(action) } label: {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+            Group {
+                if landscape {
+                    Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                } else {
+                    VStack(spacing: 2) {
+                        Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
+                        Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
             }
             .foregroundStyle(selected ? Color.accentColor : Color.primary)
             .padding(.horizontal, 2)
@@ -598,13 +604,15 @@ struct DisplayPanel: View {
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
 
-    private var canFit: Bool { core && options.displayMode.usesVirtualDisplay }
+    private var supportsVirtual: Bool { core && snapshot?.supports_virtual_display != false }
+    private var supportsPrivacy: Bool { core && (snapshot?.supports_privacy_screen ?? peer.isWindows) }
+    private var canFit: Bool { supportsVirtual && options.displayMode.usesVirtualDisplay }
 
     var body: some View {
         VStack(spacing: 14) {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
             VStack(spacing: 8) {
-                if core {
+                if supportsVirtual {
                     Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
@@ -689,7 +697,7 @@ struct DisplayPanel: View {
                 }
             }
         }
-        if core, !guest, !options.displayMode.usesVirtualDisplay {
+        if supportsVirtual, !guest, !options.displayMode.usesVirtualDisplay {
             Button { apply(.superScreen) } label: {
                 card(mobileActionLabel("虚拟显示器", "Virtual"),
                      fitWindow ? mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)") : mobileActionLabel("已停用", "Off"),
@@ -772,10 +780,13 @@ struct DisplayPanel: View {
 
     private var details: some View {
         VStack(spacing: 0) {
-            if core {
+            let modes = DisplayModeOption.allCases.filter {
+                (!$0.usesVirtualDisplay || supportsVirtual) && ($0 != .physicalPrivacy || supportsPrivacy)
+            }
+            if core, modes.count > 1 {
                 PanelMenu(title: mobileActionLabel("使用的显示器", "Display to use"), value: options.displayMode.title,
                           selection: Binding(get: { options.displayMode }, set: apply),
-                          choices: DisplayModeOption.allCases.map { ($0, $0.title) })
+                          choices: modes.map { ($0, $0.title) })
             }
             if !(canFit && fitWindow) {
                 PanelMenu(title: mobileActionLabel("分辨率", "Resolution"),

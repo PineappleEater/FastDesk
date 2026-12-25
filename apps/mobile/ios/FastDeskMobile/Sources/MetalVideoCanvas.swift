@@ -402,6 +402,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     var onThreeFingerTap: (() -> Void)?
     /// A mouse key or the scroll strip came into use, or is no longer.
     var onPadLight: ((PadLight) -> Void)?
+    var onStripY: ((CGFloat?) -> Void)?
     private var padLight: PadLight = [] {
         didSet { if padLight != oldValue { onPadLight?(padLight) } }
     }
@@ -1024,11 +1025,14 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         // A tap at the edge of the full-screen trackpad is a click. It scrolls only when the finger moves.
         if touchMode == .fullTrackpad, !pictureSlid { light.remove(.strip) }
         padLight = light
+        if light.contains(.strip) {
+            onStripY?(lastFinger.y)
+        }
     }
 
     private func startLongPressTimerIfNeeded() {
         guard longPressTimer == nil else { return }
-        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+        longPressTimer = Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.touchIds.isEmpty && !self.translator.needsReleaseTick {
                 self.stopLongPressTimer()
@@ -1326,8 +1330,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func place(of touch: UITouch, at point: CGPoint) -> PadPlace? {
-        // In landscape the left key lies beside this view and passes its touches on.
-        touch.view === self ? padLayout.place(at: point, in: bounds.size) : .leftKey
+        // In landscape the left key lies beside this view and acts as a direct button.
+        touch.view === self ? padLayout.place(at: point, in: bounds.size) : .sideLeftKey
     }
 
     private func handleDirectTouches(_ touches: [UITouch], phase: UInt8) {
@@ -1593,6 +1597,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onZoomChanged: (CGFloat) -> Void
     var onThreeFingerTap: (() -> Void)? = nil
     var onPadLight: ((PadLight) -> Void)? = nil
+    var onStripY: ((CGFloat?) -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
@@ -1608,6 +1613,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onZoomChanged = onZoomChanged
         v.onThreeFingerTap = onThreeFingerTap
         v.onPadLight = onPadLight
+        v.onStripY = onStripY
         v.remoteMac = remoteMac
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         v.onSelected = onSelected
@@ -1625,6 +1631,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onZoomChanged = onZoomChanged
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.onPadLight = onPadLight
+        uiView.onStripY = onStripY
         uiView.remoteMac = remoteMac
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         uiView.onSelected = onSelected

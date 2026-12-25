@@ -83,8 +83,7 @@ struct TrackpadLayout {
         guard visible, point.x >= viewport.width || point.y >= viewport.height else { return nil }
         let end = size.width - margin - Self.strip
         if point.x >= end - Self.gap / 2 {
-            let inset = onRight ? Self.gap + Self.stripInset(size.height) : 0
-            return point.y >= inset && point.y <= size.height - inset ? .strip : nil
+            return .strip
         }
         guard !onRight, keys > 0, point.y >= size.height - keys else { return nil }
         return point.x < (margin + end - Self.gap) / 2 ? .leftKey : .rightKey
@@ -94,7 +93,7 @@ struct TrackpadLayout {
 /// What a finger landed on, when that is not simply the picture or the pad. The numbers are those of
 /// `fastdesk_mobile_touch_land`.
 enum PadPlace: UInt8 {
-    case leftKey = 1, rightKey, strip
+    case leftKey = 1, rightKey, strip, sideLeftKey
 }
 
 /// The parts of the pad in use, which light up. The bits are those of `fastdesk_mobile_touch_state`.

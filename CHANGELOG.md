@@ -7,10 +7,12 @@ All notable changes to FastDesk are documented in this file.
 ### Added
 
 - Swipe with three fingers anywhere on the screen of the phone or tablet, and the computer does what its own trackpad would. Up shows all windows and down goes back. On Windows, down shows the desktop and sideways switches windows, and four fingers sideways switch desktops. On a Mac, down shows the windows of the app and sideways goes to the next space or full-screen app.
+- Macs now create a virtual display shaped to match your phone or tablet (`Fit phone` / `Fit iPad`) and restore the Mac's displays when you disconnect.
 
 ### Changed
 
-- The left and right keys are now part of the trackpad, as on a laptop. A finger slides across them to move the pointer. One that rests on a key for a quarter of a second presses it, with a vibration, and a short touch no longer clicks. The same finger or another one can then drag.
+- The left and right keys on the portrait trackpad remain part of the pad so a finger can slide across them to move the pointer. A quick tap clicks on lift with visual and haptic feedback, resting about 0.19 s presses and holds for dragging, and the standalone left button in landscape clicks immediately on press.
+- The landscape control bar now shows icons without labels so text never overflows the capsule, the scroll strip shows a finger-following glow, and the entire right edge activates scrolling in landscape.
 - Phones, tablets and computers now allow up to 200 Mbps by default (Smooth on mobile stays at 8 Mbps) and start at the full rate right away on a local network. A still screen still sends next to nothing, so the higher limit only makes new windows sharp faster. On Windows, larger single frames are allowed at high bitrates so a full-screen switch is sharp on the first frame.
 
 ### Fixed

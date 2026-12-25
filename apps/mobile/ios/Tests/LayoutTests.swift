@@ -22,8 +22,10 @@ enum LayoutTests {
             precondition(upright.place(at: CGPoint(x: x, y: y), in: phone) == place, "\(x) \(y)")
         }
         let wide = TrackpadLayout(in: landscape, video: video, zoom: 1, landscape: true)
-        precondition(wide.place(at: CGPoint(x: 800, y: 200), in: landscape) == .strip)
-        for (x, y) in [(800, 40), (800, 400), (740, 419), (100, 419)] {
+        for (x, y) in [(800, 40), (800, 200), (800, 400)] {
+            precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "\(x) \(y)")
+        }
+        for (x, y) in [(740, 419), (100, 419)] {
             precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == nil)
         }
         precondition(TrackpadLayout(in: phone, video: video, zoom: 1, landscape: false, typing: true).keys == 0)

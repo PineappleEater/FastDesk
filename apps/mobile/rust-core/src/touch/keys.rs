@@ -1,6 +1,6 @@
-//! The two mouse keys are part of the pad. A finger that lands on one and slides moves the pointer
-//! like anywhere else. One that rests presses the key. A short touch does nothing, because glass
-//! cannot be felt and a thumb often lies there by accident.
+//! The portrait mouse keys are part of the pad. A finger that lands on one and slides moves the
+//! pointer like anywhere else. A quick tap clicks on lift, and resting presses and holds it. The
+//! landscape left button beside the controls presses immediately on touch.
 
 use super::{
     left_button, MoonlightInputEvent, PointerMotion, TouchInputTranslator, TouchPhase, TouchPoint,
@@ -14,6 +14,8 @@ pub enum Place {
     RightKey,
     /// The strip beside the pad on which one finger scrolls.
     Strip,
+    /// The standalone left button beside the controls in landscape.
+    SideLeftKey,
 }
 
 impl Place {
@@ -22,13 +24,16 @@ impl Place {
             1 => Some(Self::LeftKey),
             2 => Some(Self::RightKey),
             3 => Some(Self::Strip),
+            4 => Some(Self::SideLeftKey),
             _ => None,
         }
     }
 }
 
-/// A finger that rests this long on a key presses it.
-const REST_MS: u64 = 250;
+/// Natural press-settle delay before a resting thumb holds a portrait key down.
+const REST_MS: u64 = 190;
+/// Minimum hold/highlight duration for a quick tap so remote apps and the eye register it.
+const KEY_TAP_FLASH_MS: u64 = 65;
 /// Points a finger may roll while it rests.
 const ROLL: f32 = 6.0;
 
@@ -60,6 +65,22 @@ impl TouchInputTranslator {
 
     pub fn holds_key(&self, button: u8) -> bool {
         self.keys.values().any(|key| key.held && key.button() == button)
+            || self.key_tap_release.is_some_and(|(b, _)| b == button)
+    }
+
+    pub(super) fn has_resting_key(&self) -> bool {
+        self.keys.values().any(|key| !key.held && !key.idle)
+    }
+
+    pub(super) fn flush_key_tap(&mut self) -> Option<MoonlightInputEvent> {
+        let (button, _) = self.key_tap_release.take()?;
+        if button == BUTTON_LEFT && (self.keys.values().any(|k| k.held && k.button() == BUTTON_LEFT) || self.drag_lock_active) {
+            return None;
+        }
+        if button == BUTTON_RIGHT && self.keys.values().any(|k| k.held && k.button() == BUTTON_RIGHT) {
+            return None;
+        }
+        Some(MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button })
     }
 
     /// Bits 0 and 1: the left and right key are down. Bit 2: a finger scrolls on the strip.
@@ -79,18 +100,34 @@ impl TouchInputTranslator {
             match pt.phase {
                 TouchPhase::Began => {
                     self.brushed = None;
+                    out.extend(self.flush_key_tap());
                     if let Some(place) = self.landed.get(&pt.id).copied().filter(|&at| at != Place::Strip) {
                         self.landed.remove(&pt.id);
-                        self.keys.insert(pt.id, KeyFinger {
-                            place,
-                            start: (pt.x, pt.y),
-                            last: (pt.x, pt.y),
-                            down_ms: now_ms,
-                            held: false,
-                            idle: false,
-                            dragging: false,
-                            motion: PointerMotion::new(now_ms),
-                        });
+                        if place == Place::SideLeftKey {
+                            self.keys.insert(pt.id, KeyFinger {
+                                place,
+                                start: (pt.x, pt.y),
+                                last: (pt.x, pt.y),
+                                down_ms: now_ms,
+                                held: true,
+                                idle: false,
+                                dragging: false,
+                                motion: PointerMotion::new(now_ms),
+                            });
+                            out.extend(self.set_drag_lock(true));
+                        } else {
+                            let idle = self.swipe.is_some() || self.fingers.values().any(|f| f.moved_beyond_tap);
+                            self.keys.insert(pt.id, KeyFinger {
+                                place,
+                                start: (pt.x, pt.y),
+                                last: (pt.x, pt.y),
+                                down_ms: now_ms,
+                                held: false,
+                                idle,
+                                dragging: false,
+                                motion: PointerMotion::new(now_ms),
+                            });
+                        }
                     } else {
                         pass.push(pt);
                     }
@@ -101,13 +138,31 @@ impl TouchInputTranslator {
                 },
                 TouchPhase::Ended | TouchPhase::Cancelled => match self.keys.remove(&pt.id) {
                     Some(key) if key.held => {
-                        if !self.holds_key(key.button()) {
-                            lifted.push(key.button());
+                        let button = key.button();
+                        if !self.keys.values().any(|other| other.held && other.button() == button) {
+                            if key.place == Place::SideLeftKey
+                                && pt.phase == TouchPhase::Ended
+                                && now_ms.saturating_sub(key.down_ms) < KEY_TAP_FLASH_MS
+                                && !self.fingers.values().any(|f| f.moved_beyond_tap)
+                            {
+                                self.drag_lock_active = false;
+                                self.key_tap_release = Some((BUTTON_LEFT, key.down_ms + KEY_TAP_FLASH_MS));
+                            } else {
+                                lifted.push(button);
+                            }
                         }
                     }
-                    Some(key) if pt.phase == TouchPhase::Ended => {
+                    Some(key) if pt.phase == TouchPhase::Ended && !key.idle => {
                         if self.fingers.len() == 1 && self.fingers.values().all(|f| !f.moved_beyond_tap) {
                             self.brushed = Some((pt.id, key));
+                        } else if self.fingers.is_empty() && self.keys.is_empty() && self.swipe.is_none() {
+                            let button = key.button();
+                            if button == BUTTON_LEFT && self.drag_lock_active {
+                                out.extend(self.set_drag_lock(false));
+                            } else {
+                                out.push(MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button });
+                                self.key_tap_release = Some((button, now_ms + KEY_TAP_FLASH_MS));
+                            }
                         }
                     }
                     Some(_) => {}
@@ -133,6 +188,12 @@ impl TouchInputTranslator {
     }
 
     fn key_moved(&mut self, mut key: KeyFinger, pt: TouchPoint, pass: &mut Vec<TouchPoint>) -> Option<MoonlightInputEvent> {
+        // The landscape left button is strictly a button; moving a thumb on it never moves the pointer.
+        if key.place == Place::SideLeftKey {
+            key.last = (pt.x, pt.y);
+            self.keys.insert(pt.id, key);
+            return None;
+        }
         let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
         let mut event = None;
         let rolled = (pt.x - key.start.0).hypot(pt.y - key.start.1) > ROLL * units;
@@ -173,7 +234,7 @@ impl TouchInputTranslator {
         if let Some((other, key)) = self.brushed.take() {
             self.join(other, &key, pass);
             pass.push(TouchPoint { id: other, x: key.last.0, y: key.last.1, phase: TouchPhase::Ended });
-        } else if let Some(other) = self.keys.iter().find_map(|(&other, key)| (!key.held).then_some(other)) {
+        } else if let Some(other) = self.keys.iter().find_map(|(&other, key)| (!key.held && key.place != Place::SideLeftKey).then_some(other)) {
             let key = self.keys.remove(&other).expect("found above");
             self.join(other, &key, pass);
         }
@@ -192,6 +253,9 @@ impl TouchInputTranslator {
         }
         let mut out = Vec::new();
         for button in buttons {
+            if self.key_tap_release.is_some_and(|(b, _)| b == button) {
+                out.extend(self.flush_key_tap());
+            }
             if button == BUTTON_LEFT {
                 out.extend(self.set_drag_lock(true));
             } else if self.keys.values().filter(|key| key.held && key.button() == button).count() == 1 {
@@ -211,12 +275,15 @@ impl TouchInputTranslator {
     /// The input goes away while fingers are still on the keys.
     pub(super) fn release_keys(&mut self) -> Vec<MoonlightInputEvent> {
         let mut out = Vec::new();
-        if self.holds_key(BUTTON_LEFT) && std::mem::take(&mut self.drag_lock_active) {
+        let left_held = self.keys.values().any(|k| k.held && k.button() == BUTTON_LEFT);
+        let right_held = self.keys.values().any(|k| k.held && k.button() == BUTTON_RIGHT);
+        if left_held && std::mem::take(&mut self.drag_lock_active) {
             out.push(left_button(BUTTON_ACTION_RELEASE));
         }
-        if self.holds_key(BUTTON_RIGHT) {
+        if right_held {
             out.push(MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_RELEASE, button: BUTTON_RIGHT });
         }
+        out.extend(self.flush_key_tap());
         self.keys.clear();
         out
     }

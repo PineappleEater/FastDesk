@@ -210,6 +210,8 @@ pub struct TouchInputTranslator {
     keys: HashMap<u32, keys::KeyFinger>,
     /// Touched a key and lifted while one other finger rested on the pad.
     brushed: Option<(u32, keys::KeyFinger)>,
+    /// A quick tap on a mouse key keeps its button down until this time.
+    key_tap_release: Option<(u8, u64)>,
     swipe: Option<swipe::Swipe>,
     /// The view that the last swipe up or down opened.
     shown: Option<swipe::Way>,
@@ -279,6 +281,7 @@ impl TouchInputTranslator {
             landed: HashMap::new(),
             keys: HashMap::new(),
             brushed: None,
+            key_tap_release: None,
             swipe: None,
             shown: None,
             fingers: HashMap::new(),
@@ -401,6 +404,7 @@ impl TouchInputTranslator {
         self.landed.clear();
         self.keys.clear();
         self.brushed = None;
+        self.key_tap_release = None;
         self.swipe = None;
         self.shown = None;
         self.drag_owner = None;
@@ -596,15 +600,21 @@ impl TouchInputTranslator {
     }
 
     pub fn needs_release_tick(&self) -> bool {
-        self.edge_deadline.is_some() || self.tap_release.is_some()
+        self.edge_deadline.is_some() || self.tap_release.is_some() || self.key_tap_release.is_some()
             || self.swipe.is_some() || self.holds_key(BUTTON_LEFT) || self.holds_key(BUTTON_RIGHT)
+            || self.has_resting_key()
     }
 
     fn expire_hold(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {
-        if self.edge_deadline.or(self.tap_release).is_some_and(|deadline| now_ms >= deadline) {
-            return self.release_active_drag_events();
+        let mut out = if self.edge_deadline.or(self.tap_release).is_some_and(|deadline| now_ms >= deadline) {
+            self.release_active_drag_events()
+        } else {
+            Vec::new()
+        };
+        if self.key_tap_release.is_some_and(|(_, deadline)| now_ms >= deadline) {
+            out.extend(self.flush_key_tap());
         }
-        Vec::new()
+        out
     }
 
     pub fn tick_long_press(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {

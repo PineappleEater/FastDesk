@@ -77,8 +77,8 @@ const zh: Doc = {
           head: ["想做的事", "在画面上", "在触控板上"],
           rows: [
             ["移动鼠标", "不需要，点哪里就是哪里", "单指滑动"],
-            ["点击", "轻点", "轻点，或停在左键上，震动后松开"],
-            ["右键", "长按后松开", "双指轻点，或停在右键上，震动后松开"],
+            ["点击", "轻点", "轻点；竖屏左键轻点抬手或停住按住，横屏左键按下即点击"],
+            ["右键", "长按后松开", "双指轻点，或轻点/停住右键"],
             ["双击", "快速点两下", "快速点两下"],
             ["翻页", "单指滑动", "双指滑动，或用滚动条"],
             ["选文字、拖动窗口", "长按后滑动，或点一下再按住滑动", "点一下再按住滑动，或停在左键上，震动后滑动"],
@@ -107,7 +107,7 @@ const zh: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "虚拟显示器", text: "连接 Windows 时默认使用。FastDesk 按您设备的尺寸新建一块屏幕，并关掉那台电脑的物理屏幕。没接显示器或合着盖子也能用。断开后会恢复原样。" },
+            { term: "虚拟显示器", text: "连接 Windows 或 Mac 时支持按当前设备的尺寸创建虚拟显示器。Windows 上会同时关掉物理屏幕，没接显示器或合着盖子也能用；Mac 上会镜像到虚拟显示器。断开后都会自动恢复原样。" },
             { term: "物理屏幕", text: "看那台电脑正在用的屏幕，随时可以切换。" },
             { term: "防窥", text: "让那台电脑的屏幕全黑，您这边照常显示。断开后自动恢复。" },
             { term: "多台显示器", text: "在工具栏里切换，也可以在第二个窗口里打开另一块屏幕。" },
@@ -232,8 +232,8 @@ const en: Doc = {
           head: ["To", "On the picture", "On the trackpad"],
           rows: [
             ["Move the pointer", "Not needed, tap where you want to click", "Slide one finger"],
-            ["Click", "Tap", "Tap, or rest on the left key until it vibrates, then lift"],
-            ["Right-click", "Hold, then lift", "Tap with two fingers, or rest on the right key until it vibrates, then lift"],
+            ["Click", "Tap", "Tap; quick tap or rest on portrait Left, press directly on landscape Left"],
+            ["Right-click", "Hold, then lift", "Tap with two fingers, or tap or rest on Right"],
             ["Double-click", "Tap twice", "Tap twice"],
             ["Scroll", "Slide one finger", "Slide two fingers, or use the scroll strip"],
             ["Select text or move a window", "Hold, then slide. Or tap, then hold and slide", "Tap, then hold and slide. Or rest on the left key until it vibrates, then slide"],
@@ -262,7 +262,7 @@ const en: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "Virtual display", text: "The default for Windows. FastDesk adds a display in the size of your device and turns the physical one off. It works without a monitor and with the lid closed. Everything returns to normal when you disconnect." },
+            { term: "Virtual display", text: "Creates a display shaped to your device on Windows and Mac. On Windows it turns the physical screen off and works with no monitor or with the lid closed; on Mac it mirrors onto the virtual display. Everything returns to normal when you disconnect." },
             { term: "Physical display", text: "Shows the screen the computer is using. You can switch at any time." },
             { term: "Privacy", text: "Turns that computer's screen black while yours stays on. It comes back when you disconnect." },
             { term: "Several displays", text: "Switch between them in the toolbar, or open another one in a second window." },

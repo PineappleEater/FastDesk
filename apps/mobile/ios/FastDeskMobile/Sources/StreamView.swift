@@ -1187,6 +1187,7 @@ struct StreamView: View {
     @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
     @State private var padLight: PadLight = []
+    @State private var stripY: CGFloat? = nil
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1320,6 +1321,7 @@ struct StreamView: View {
                     toggleNativeKeyboard()
                 },
                 onPadLight: { padLight = $0 },
+                onStripY: { stripY = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
                     return closePanel()
@@ -1374,7 +1376,7 @@ struct StreamView: View {
 
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, typing: typing, light: padLight, click: { button in
+                    landscape: landscape, typing: typing, light: padLight, stripY: stripY, click: { button in
                         inputSession.canvas?.click(button)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
@@ -2197,7 +2199,8 @@ struct StreamView: View {
     }
 
     private var adaptiveSize: DesktopSize? {
-        guard fitWindow, options.displayMode.usesVirtualDisplay else { return nil }
+        guard fitWindow, options.displayMode.usesVirtualDisplay,
+              displayChoices?.supports_virtual_display != false else { return nil }
         return DesktopSize.matching(canvas: desktopCanvas, landscape: desktopWindow.width > desktopWindow.height,
                                     separate: options.touchMode == .trackpadRelative,
                                     limit: max(options.resolutionWidth, options.resolutionHeight))

@@ -69,17 +69,56 @@ fn held_keys(events: &[MoonlightInputEvent]) -> i32 {
 }
 
 #[test]
-fn a_short_touch_on_a_key_does_nothing() {
-    for place in [Place::LeftKey, Place::RightKey] {
-        for phase in [Ended, Cancelled] {
-            let mut hand = Hand::new(TrackpadRelative);
-            hand.key(0, 1, place);
-            assert!(hand.0.tick_long_press(200).is_empty());
-            assert!(hand.one(phase, 240, 1, 80., 730.).is_empty());
-            assert!(hand.0.tick_long_press(600).is_empty());
-            assert_eq!(hand.0.state_code(), 0);
-        }
+fn a_quick_tap_on_a_key_clicks_on_lift_and_cancelled_does_not() {
+    for (place, down, up, code) in [(Place::LeftKey, LEFT_DOWN, LEFT_UP, 1), (Place::RightKey, RIGHT_DOWN, RIGHT_UP, 2)] {
+        let mut hand = Hand::new(TrackpadRelative);
+        hand.key(0, 1, place);
+        assert!(hand.0.tick_long_press(120).is_empty());
+        assert_eq!(hand.one(Ended, 140, 1, 80., 730.), [down]);
+        assert_eq!(hand.0.state_code(), code);
+        assert!(hand.0.needs_release_tick());
+        assert!(hand.0.tick_long_press(204).is_empty());
+        assert_eq!(hand.0.tick_long_press(205), [up]);
+        assert_eq!(hand.0.state_code(), 0);
+
+        // A second quick tap flushes the first click cleanly.
+        hand.key(300, 1, place);
+        assert_eq!(hand.one(Ended, 350, 1, 80., 730.), [down]);
+        hand.0.land(2, place);
+        assert_eq!(hand.one(Began, 370, 2, 80., 730.), [up]);
+        assert_eq!(hand.one(Ended, 420, 2, 80., 730.), [down]);
+        assert_eq!(hand.0.tick_long_press(500), [up]);
+
+        // Cancelled touches never click.
+        hand.key(600, 3, place);
+        assert!(hand.one(Cancelled, 640, 3, 80., 730.).is_empty());
+        assert!(hand.0.tick_long_press(900).is_empty());
+        assert_eq!(hand.0.state_code(), 0);
     }
+}
+
+#[test]
+fn side_left_key_presses_at_once_and_never_slides_pointer() {
+    let mut hand = Hand::new(TrackpadRelative);
+    hand.0.land(1, Place::SideLeftKey);
+    assert_eq!(hand.one(Began, 0, 1, 20., 300.), [LEFT_DOWN]);
+    assert_eq!(hand.0.state_code(), 1);
+    assert!(hand.one(Moved, 16, 1, 60., 340.).is_empty());
+    assert!(hand.one(Moved, 32, 1, 90., 360.).is_empty());
+    // Right hand drags on the pad while the thumb holds the left key.
+    assert!(hand.one(Began, 40, 2, 200., 600.).is_empty());
+    assert!(matches!(hand.one(Moved, 56, 2, 220., 600.)[..], [MouseMoveRel { dx: 1.., dy: 0 }]));
+    assert!(hand.one(Ended, 80, 2, 220., 600.).is_empty());
+    assert_eq!(hand.one(Ended, 120, 1, 90., 360.), [LEFT_UP]);
+    assert_eq!(hand.0.state_code(), 0);
+
+    // An ultra-fast tap stays pressed for the minimum flash window.
+    hand.0.land(3, Place::SideLeftKey);
+    assert_eq!(hand.one(Began, 200, 3, 20., 300.), [LEFT_DOWN]);
+    assert!(hand.one(Ended, 220, 3, 20., 300.).is_empty());
+    assert_eq!(hand.0.state_code(), 1);
+    assert_eq!(hand.0.tick_long_press(265), [LEFT_UP]);
+    assert_eq!(hand.0.state_code(), 0);
 }
 
 #[test]
@@ -90,8 +129,8 @@ fn a_finger_that_rests_on_a_key_presses_it_until_it_lifts() {
             hand.key(0, 1, place);
             // A thumb rolls a little as it settles.
             assert!(hand.one(Moved, 60, 1, if code == 1 { 84. } else { 304. }, 732.).is_empty());
-            assert!(hand.0.tick_long_press(249).is_empty());
-            assert_eq!(hand.0.tick_long_press(250), [down]);
+            assert!(hand.0.tick_long_press(189).is_empty());
+            assert_eq!(hand.0.tick_long_press(190), [down]);
             assert_eq!(hand.0.state_code(), code);
             assert!(hand.0.tick_long_press(280).is_empty());
             assert_eq!(hand.one(phase, 900, 1, 84., 732.), [up]);
@@ -148,7 +187,7 @@ fn the_pointer_keeps_moving_while_a_thumb_settles_on_the_key() {
     hand.key(0, 1, Place::LeftKey);
     hand.one(Began, 30, 2, 200., 600.);
     assert!(matches!(hand.one(Moved, 60, 2, 210., 600.)[..], [MouseMoveRel { .. }]));
-    assert_eq!(hand.one(Moved, 260, 2, 212., 600.)[0], LEFT_DOWN);
+    assert_eq!(hand.one(Moved, 200, 2, 212., 600.)[0], LEFT_DOWN);
     assert!(matches!(hand.one(Moved, 270, 2, 222., 600.)[..], [MouseMoveRel { .. }]));
     assert!(hand.one(Ended, 300, 2, 222., 600.).is_empty());
     assert_eq!(hand.one(Ended, 320, 1, 80., 730.), [LEFT_UP]);

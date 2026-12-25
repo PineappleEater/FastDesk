@@ -27,8 +27,10 @@ class MobileLayoutTest {
             Triple(20f, 780f, null), Triple(20f, 100f, null), Triple(430f, 100f, null)
         )) assertEquals("$x $y", place, upright.place(x, y, 440f, 860f))
         val wide = TrackpadLayout(832f, 420f, 1920, 1080, 1f, true, true)
-        assertEquals(PadPlace.STRIP, wide.place(800f, 200f, 832f, 420f))
-        for ((x, y) in listOf(800f to 40f, 800f to 400f, 740f to 419f, 100f to 419f)) assertNull(wide.place(x, y, 832f, 420f))
+        for ((x, y) in listOf(800f to 40f, 800f to 200f, 800f to 400f)) {
+            assertEquals("$x $y", PadPlace.STRIP, wide.place(x, y, 832f, 420f))
+        }
+        for ((x, y) in listOf(740f to 419f, 100f to 419f)) assertNull(wide.place(x, y, 832f, 420f))
         assertEquals(0f, TrackpadLayout(440f, 860f, 1920, 1080, 1f, true, false, typing = true).keys, 0f)
         assertNull(TrackpadLayout(440f, 860f, 1920, 1080, 1f, false, false).place(20f, 859f, 440f, 860f))
     }

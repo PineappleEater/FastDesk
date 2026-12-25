@@ -81,6 +81,7 @@ struct TrackpadControls: View {
     let landscape: Bool
     let typing: Bool
     let light: PadLight
+    let stripY: CGFloat?
     /// Both for VoiceOver only. The canvas below takes every touch.
     let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
@@ -88,23 +89,44 @@ struct TrackpadControls: View {
     private var stripInUse: Bool { light.contains(.strip) }
 
     var body: some View {
-        if mode == .fullTrackpad { scrollHint } else { separatePad }
+        Group {
+            if mode == .fullTrackpad { scrollHint } else { separatePad }
+        }
+        .coordinateSpace(name: "streamCanvas")
     }
 
     /// Shows where one finger scrolls.
     private var scrollHint: some View {
-        Capsule()
-            // Reads on a white page and on a dark window.
-            .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
-            .frame(width: stripInUse ? 7 : 4, height: 88)
-            .padding(.trailing, 5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let targetY = stripInUse ? (stripY ?? height / 2) : height / 2
+            let clampedY = min(max(44, targetY), max(44, height - 44))
+            ZStack {
+                if stripInUse {
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.12), .clear],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 48
+                    )
+                    .frame(width: 48, height: 96)
+                    .position(x: proxy.size.width - 8, y: clampedY)
+                    .allowsHitTesting(false)
+                }
+                Capsule()
+                    // Reads on a white page and on a dark window.
+                    .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
+                    .frame(width: stripInUse ? 7 : 4, height: 88)
+                    .position(x: proxy.size.width - 5 - (stripInUse ? 3.5 : 2), y: clampedY)
+                    .animation(.easeOut(duration: 0.15), value: stripInUse)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.15), value: stripInUse)
             .accessibilityElement()
             .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
             .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+        }
     }
 
     private var separatePad: some View {
@@ -150,7 +172,31 @@ struct TrackpadControls: View {
             Image(systemName: "arrow.up.arrow.down")
                 .frame(width: TrackpadLayout.strip)
                 .frame(maxHeight: .infinity)
-                .background(.primary.opacity(stripInUse ? 0.12 : 0), in: Capsule())
+                .overlay {
+                    GeometryReader { geo in
+                        let frame = geo.frame(in: .named("streamCanvas"))
+                        let rawY = (stripY ?? frame.midY) - frame.minY
+                        let clampedY = min(max(16, rawY), max(16, geo.size.height - 16))
+                        ZStack {
+                            RadialGradient(
+                                colors: [.primary.opacity(0.28), .primary.opacity(0.08), .clear],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: 56
+                            )
+                            .frame(width: 112, height: 112)
+                            .position(x: geo.size.width / 2, y: clampedY)
+                            Capsule()
+                                .fill(Color.primary.opacity(0.32))
+                                .frame(width: 3, height: 28)
+                                .position(x: geo.size.width - 5.5, y: clampedY)
+                        }
+                        .opacity(stripInUse ? 1 : 0)
+                        .animation(.easeOut(duration: 0.18), value: stripInUse)
+                    }
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+                }
                 .remoteSurface(Capsule())
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
@@ -245,8 +291,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
-                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."))
+                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏右侧的左键按下即点击。",
+                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",

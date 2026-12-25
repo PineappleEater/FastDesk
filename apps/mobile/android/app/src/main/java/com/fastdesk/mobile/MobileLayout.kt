@@ -76,8 +76,7 @@ internal class TrackpadLayout(
         if (!visible || (x < width - right && y < height - bottom)) return null
         val end = width - margin - STRIP
         if (x >= end - DockLayout.GAP / 2) {
-            val inset = if (right > 0f) DockLayout.GAP + stripInset(height) else 0f
-            return PadPlace.STRIP.takeIf { y in inset..height - inset }
+            return PadPlace.STRIP
         }
         if (keys == 0f || y < height - keys) return null
         return if (x < (margin + end - DockLayout.GAP) / 2) PadPlace.LEFT_KEY else PadPlace.RIGHT_KEY
@@ -91,7 +90,7 @@ internal class TrackpadLayout(
 }
 
 /** What a finger landed on, when that is not simply the picture or the pad. */
-internal enum class PadPlace(val code: Int) { LEFT_KEY(1), RIGHT_KEY(2), STRIP(3) }
+internal enum class PadPlace(val code: Int) { LEFT_KEY(1), RIGHT_KEY(2), STRIP(3), SIDE_LEFT_KEY(4) }
 
 internal data class DesktopSize(val width: Int, val height: Int) {
     companion object {
