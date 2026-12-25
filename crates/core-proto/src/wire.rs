@@ -666,8 +666,20 @@ impl VideoReassembler {
     }
 
     fn keyframe_arriving(&self) -> bool {
+        self.arriving_keyframe().is_some()
+    }
+
+    fn arriving_keyframe(&self) -> Option<u32> {
         let now = self.now();
-        self.in_flight.values().any(|f| f.meta.is_keyframe() && !self.expired(f, now))
+        let mut arriving = self.in_flight.iter().filter(|(_, f)| f.meta.is_keyframe() && !self.expired(f, now));
+        arriving.next_back().map(|(&id, _)| id)
+    }
+
+    /// After a loss, only a keyframe and what follows it can be drawn.
+    fn is_of_use(&self, frame_id: u32, is_keyframe: bool) -> bool {
+        !self.awaiting_keyframe
+            || is_keyframe
+            || self.arriving_keyframe().is_some_and(|key| frame_id > key && frame_id - key < 10_000)
     }
 
     /// The least time between two keyframe requests. An earlier one cannot have been answered.
@@ -727,9 +739,10 @@ impl VideoReassembler {
             }
             // Only NACK trailing shards beyond `max_data_shard_seen` once parity shards,
             // a newer frame, or a slightly longer idle gap confirms the tail actually dropped.
+            // On a long path the sender may only be slow, and then it would send them twice.
             let include_tail = f.received_parity > 0
                 || has_newer
-                || idle >= self.nack_delay.saturating_mul(2);
+                || idle >= self.nack_delay.saturating_mul(2).max(self.path_rtt / 4);
             let mut missing_shards = Vec::with_capacity(missing_cnt.min(MAX_PER_NACK));
             for (idx, slot) in f.data.iter().enumerate() {
                 if slot.is_none() && (include_tail || idx < f.max_data_shard_seen) {
@@ -893,7 +906,12 @@ impl VideoReassembler {
 
         if self.awaiting_keyframe {
             // Never feed broken P-frames into VideoToolbox / D3D11!
-            ev.request_idr = !self.keyframe_arriving();
+            if self.is_of_use(completed_id, false) {
+                let now = self.now();
+                self.ready.entry(completed_id).or_insert((frame, now));
+            } else {
+                ev.request_idr = !self.keyframe_arriving();
+            }
             return;
         }
 
@@ -931,6 +949,13 @@ impl VideoReassembler {
         let ds = header.data_shards as usize;
         let ps = header.parity_shards as usize;
         if ds == 0 || ds > 4096 || ps > 2048 {
+            return ev;
+        }
+        if !self.is_of_use(header.frame_id, header.flags & VIDEO_FLAG_KEYFRAME != 0) {
+            // Asking for the rest of it would only delay the keyframe.
+            self.gc_expired(&mut ev);
+            ev.request_idr = !self.keyframe_arriving();
+            self.idr_requested_total += u64::from(ev.request_idr);
             return ev;
         }
 
@@ -1124,6 +1149,37 @@ mod tests {
         r.push_shard(header, payload);
         r.advance_ms(300);
         assert!(r.poll_nacks().request_idr);
+    }
+
+    #[test]
+    fn after_a_loss_only_what_can_be_drawn_is_asked_for() {
+        let mut r = VideoReassembler::default();
+        r.test_time = Some(Instant::now());
+        r.set_path_rtt(Duration::from_millis(80));
+        let push = |r: &mut VideoReassembler, shards: Vec<(VideoShardHeader, Bytes)>| {
+            let events: Vec<_> = shards.into_iter().map(|(header, payload)| r.push_shard(header, payload)).collect();
+            let shown: Vec<u32> = events.iter().flat_map(|ev| &ev.frames).map(|f| f.meta.frame_id).collect();
+            (shown, events.iter().any(|ev| ev.request_idr), events.iter().any(|ev| !ev.nacks.is_empty()))
+        };
+        assert_eq!(push(&mut r, shards(1, true, 3_000)).0, [1]);
+        // Picture 2 never arrives as a whole.
+        push(&mut r, shards(2, false, 5_000).split_off(4));
+        r.advance_ms(300);
+        assert!(r.poll_nacks().request_idr);
+        // The host still sends shards of it. They are of no use any more.
+        assert_eq!(push(&mut r, shards(2, false, 5_000).split_off(3)), (vec![], true, false));
+        r.advance_ms(40);
+        assert!(r.poll_nacks().nacks.is_empty());
+        // A keyframe misses a shard. What comes after it waits, and appears together with it.
+        let mut key = shards(3, true, 5_000);
+        let missing = key.remove(1);
+        assert!(push(&mut r, key).0.is_empty());
+        assert_eq!(push(&mut r, shards(4, false, 900)), (vec![], false, false));
+        assert_eq!(push(&mut r, shards(5, false, 900)), (vec![], false, false));
+        r.advance_ms(3);
+        assert_eq!(r.poll_nacks().nacks, [VideoNackPacket { frame_id: 3, missing_shards: vec![1] }]);
+        r.advance_ms(90);
+        assert_eq!(push(&mut r, vec![missing]).0, [3, 4, 5]);
     }
 
     #[test]

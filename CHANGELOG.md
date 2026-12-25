@@ -14,6 +14,8 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
+- After the picture stood still for a while, the first movement could take seconds to appear, and the picture stayed blurry after that. The computer took the few small packets of a still picture for all the network could carry. It now remembers the speed from before. This concerned every kind of connection.
+- When a picture got lost on a direct connection, phones and tablets kept asking for parts of it that were of no use any more, which held up the new picture they needed. Pictures that follow a new full picture on its way are now kept instead of being dropped.
 - After an interruption, phones and tablets kept lowering the bitrate for many seconds, and the picture stayed blurry.
 
 ## [0.3.24] - 2026-12-25

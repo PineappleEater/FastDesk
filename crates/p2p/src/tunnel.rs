@@ -617,7 +617,7 @@ impl P2pNode {
                 .receive_window((2 * 1024 * 1024u32).into())
                 .send_window(1024 * 1024)
                 .initial_rtt(Duration::from_millis(60))
-                .congestion_controller_factory(congestion())
+                .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
                 .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
                 .datagram_send_buffer_size(2 * 1024 * 1024)
                 .max_concurrent_uni_streams(512u32.into())
@@ -1662,7 +1662,7 @@ impl P2pNode {
             .receive_window((1024 * 1024u32).into())
             .send_window(512 * 1024)
             .initial_rtt(Duration::from_millis(60))
-            .congestion_controller_factory(congestion())
+            .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
@@ -1751,7 +1751,7 @@ impl P2pNode {
             .receive_window((1024 * 1024u32).into())
             .send_window(512 * 1024)
             .initial_rtt(Duration::from_millis(60))
-            .congestion_controller_factory(congestion())
+            .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
@@ -2559,12 +2559,6 @@ pub fn relay_path(samples: &[PathSample]) -> Option<&PathSample> {
         .iter()
         .filter(|s| s.kind == "relay")
         .min_by_key(|s| (!s.selected, s.rtt_ms.is_none()))
-}
-
-/// The default controller halves its rate after a single lost packet, which leaves a long
-/// path with a little loss almost unused.
-fn congestion() -> Arc<noq_proto::congestion::Bbr3Config> {
-    Arc::default()
 }
 
 pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathStatus {

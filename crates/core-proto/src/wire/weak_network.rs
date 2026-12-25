@@ -536,8 +536,10 @@ fn weak_network_persistent_direct_bottleneck() {
         "direct-congested persistent: delivered={}/{} capture_to_reassembly_p95_us={p95} idr_requests={}",
         impaired.received, impaired.sent, impaired.idr_requests,
     );
-    assert!(impaired.received >= 2_350);
-    assert!(p95 < 25_000);
-    assert!(impaired.idr_requests < 130);
+    assert!(impaired.received >= 2_750);
+    // Pictures that waited for a keyframe on its way count too, and are later than the others.
+    assert!(impaired.latency_us.iter().filter(|us| **us < 25_000).count() >= 2_500);
+    assert!(p95 < 50_000);
+    assert!(impaired.idr_requests < 45);
     assert!(!impaired.fec_groups.contains(&3));
 }
