@@ -6,6 +6,7 @@ members = [
     "crates/core-proto",
     "crates/p2p",
     "crates/relay-server",
+    "crates/udp-relay",
     "crates/transport",
     "crates/input-map",
     "crates/clipboard",
@@ -21,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.24"
+version = "0.3.25"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/PineappleEater/FastDesk"

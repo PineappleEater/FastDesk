@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod device_groups;
 mod metered_transport;
+mod udp;
 mod usage;
 use metered_transport::MeteredRelay;
 
@@ -32,6 +33,9 @@ pub struct RelayServerSettings {
     pub rendezvous_bind: String,
     #[serde(default = "default_quic_bind")]
     pub quic_bind: String,
+    /// The relay over UDP. The default is the same port number as `relay_bind`, because devices look
+    /// for it at the one of the relay's address. An empty string turns it off.
+    pub udp_relay_bind: Option<String>,
     pub public_relay_url: Option<String>,
     pub region_label: String,
     pub require_invite: bool,
@@ -70,6 +74,7 @@ impl Default for RelayServerSettings {
             relay_bind: "0.0.0.0:3340".into(),
             rendezvous_bind: "0.0.0.0:3341".into(),
             quic_bind: default_quic_bind(),
+            udp_relay_bind: None,
             public_relay_url: None,
             region_label: "custom".into(),
             require_invite: false,
@@ -118,6 +123,8 @@ pub struct ServerState {
     usage: Option<Arc<usage::Usage>>,
     pub total_relay_connections: Arc<AtomicU64>,
     pub quic_port: Arc<AtomicU64>,
+    /// 0 without a relay over UDP.
+    pub udp_relay_port: Arc<AtomicU64>,
 }
 
 impl ServerState {
@@ -137,6 +144,7 @@ impl ServerState {
             usage: None,
             total_relay_connections: Arc::new(AtomicU64::new(0)),
             quic_port: Arc::new(AtomicU64::new(0)),
+            udp_relay_port: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -271,6 +279,7 @@ async fn health(State(st): State<ServerState>) -> impl IntoResponse {
         "rooms_active": st.rooms.len(),
         "relay_conns": st.total_relay_connections.load(Ordering::Relaxed),
         "quic_port": st.quic_port.load(Ordering::Relaxed),
+        "udp_relay_port": st.udp_relay_port.load(Ordering::Relaxed),
     }))
 }
 
@@ -443,9 +452,11 @@ pub struct RunningFastDeskServer {
     /// Stock relay and/or QUIC address discovery, when enabled.
     pub relay_server: Option<IrohRelayServer>,
     metered: Option<MeteredRelay>,
+    udp: Option<udp::Running>,
     checkpoints: Option<usage::Checkpoints>,
     pub relay_addr: SocketAddr,
     pub quic_addr: Option<SocketAddr>,
+    pub udp_relay_addr: Option<SocketAddr>,
     pub relay_url: RelayUrl,
     pub rendezvous_addr: SocketAddr,
     pub rendezvous_url: String,
@@ -491,6 +502,9 @@ impl RunningFastDeskServer {
     pub async fn try_shutdown(self) -> std::io::Result<()> {
         self._rv_task.0.abort();
         self._reaper_task.0.abort();
+        if let Some(udp) = self.udp {
+            udp.stop().await;
+        }
         if let Some(metered) = self.metered {
             metered.shutdown().await;
         }
@@ -688,6 +702,19 @@ pub async fn start_fastdesk_server(
         Ordering::Relaxed,
     );
 
+    // Without it devices use the relay over TCP, so a taken port is no reason to stop.
+    let udp = match settings.udp_relay_bind.as_deref().map(str::trim) {
+        Some("") => None,
+        Some(bind) => Some(bind.parse().map_err(|e| format!("invalid udp_relay_bind: {e}"))?),
+        None => Some(relay_addr),
+    }
+    .and_then(|addr| {
+        let started = udp::start(addr, state.clone());
+        started.map_err(|error| tracing::warn!(%addr, %error, "no relay over UDP")).ok()
+    });
+    let udp_relay_addr = udp.as_ref().map(|udp| udp.addr);
+    state.udp_relay_port.store(udp_relay_addr.map_or(0, |a| a.port().into()), Ordering::Relaxed);
+
     // Spawn rendezvous & reaper only after relay server is cleanly up (no leaked tasks on error)
     let rv_task = tokio::spawn(async move {
         let _ = axum::serve(rv_listener, rv_router).await;
@@ -706,9 +733,11 @@ pub async fn start_fastdesk_server(
     Ok(RunningFastDeskServer {
         relay_server,
         metered,
+        udp,
         checkpoints: writer.map(usage::Writer::start),
         relay_addr,
         quic_addr,
+        udp_relay_addr,
         relay_url,
         rendezvous_addr,
         rendezvous_url: format!("http://{rendezvous_addr}"),

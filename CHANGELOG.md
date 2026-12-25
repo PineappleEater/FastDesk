@@ -4,6 +4,23 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-25
+
+### Added
+
+- The relay works over UDP as well. Over TCP, one lost packet held up everything behind it, so between distant networks the picture came late and in heaps. Now the relay and each device repair losses with a few extra packets, and what is lost for good no longer holds anything up. It is used by itself where the relay, the computer and the other device all have it, and a session moves there or back without ending. Everything else uses the relay over TCP as before. Self-hosted relays need UDP port 3340 open.
+
+### Changed
+
+- A connection over a long distance reaches its full bitrate within about three seconds instead of up to ten, and no longer drops it again a few seconds later.
+
+### Fixed
+
+- After the picture stood still for a while, the first movement could take seconds to appear, and the picture stayed blurry after that. The computer took the few small packets of a still picture for all the network could carry. It now remembers the speed from before. This concerned every kind of connection.
+- A letter typed on a still screen, or the last picture of a movement, is sent again shortly after when no other picture follows. A lost packet delayed it by up to a second.
+- When a picture got lost on a direct connection, phones and tablets kept asking for parts of it that were of no use any more, which held up the new picture they needed. Pictures that follow a new full picture on its way are now kept instead of being dropped.
+- After an interruption, phones and tablets kept lowering the bitrate for many seconds, and the picture stayed blurry.
+
 ## [0.3.24] - 2026-12-25
 
 ### Added

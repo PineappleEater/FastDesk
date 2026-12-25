@@ -178,7 +178,8 @@ pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
             TransportAddr::Ip(sa) => Some(sa.ip()),
             _ => None,
         };
-        (p.is_relay(), ip, p.rtt())
+        let udp_relay = matches!(p.remote_addr(), TransportAddr::Custom(a) if fastdesk_udp_relay::iroh::relay_name(a).is_some());
+        (p.is_relay() || udp_relay, ip, p.rtt())
     });
     classify_selected(selected)
 }

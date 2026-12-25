@@ -264,7 +264,9 @@ impl AdaptiveBitrateController {
             self.burst_fec_ticks = 0;
             // Relay runs video over a reliable TCP-backed QUIC stream, so frame-loss ppm stays 0
             // while queueing delay shows up directly in RTT / Ping-Pong bloat.
-            let ema_u32 = ema as u32;
+            // The average takes many seconds to forget a stall. Once answers come quickly again the
+            // queue is gone, and a lower rate would only blur the picture.
+            let ema_u32 = if cur_rtt <= base_rtt.saturating_add(25) { cur_rtt } else { ema as u32 };
             let relay_emergency_bloat = cur_rtt >= base_rtt.saturating_add(180);
             let relay_severe_bloat = cur_rtt >= base_rtt.saturating_add(120)
                 || ema_u32 > base_rtt.saturating_add(base_rtt / 2).saturating_add(55);
@@ -714,6 +716,21 @@ mod tests {
                 .target_bitrate_kbps;
         }
         assert_eq!(cur, RELAY_MIN_KBPS);
+    }
+
+    #[test]
+    fn a_single_stall_on_a_relay_costs_the_rate_once() {
+        let mut abr = AdaptiveBitrateController::for_stream_start(0, false, true, Some(80));
+        let mut at = |rtt_ms| {
+            let sample = NetworkSample { rtt_ms, loss_ppm: 0, is_relay: true, client_queue_frames: None, observed_rx_kbps: Some(3_500) };
+            abr.on_sample(sample).target_bitrate_kbps
+        };
+        assert_eq!((at(82), at(83)), (4_000, 4_000));
+        let after = at(2_200);
+        assert!(after < 4_000);
+        let later: Vec<u32> = [84, 83, 85, 82, 84, 83, 82, 84, 83, 82].map(&mut at).into();
+        assert!(later.iter().all(|kbps| *kbps >= after), "{later:?}");
+        assert!(*later.last().unwrap() > after, "{later:?}");
     }
 
     #[test]

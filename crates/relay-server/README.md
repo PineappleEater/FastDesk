@@ -12,6 +12,15 @@ usage_ledger_path = "/var/lib/fastdesk/relay-usage.json"
 
 Use a TLS reverse proxy for this HTTP listener. Preserve WebSocket upgrades, authorization and relay protocol headers. Keep the ledger and its sibling lock file on a local filesystem, outside the web root. A second writer, invalid ledger, missing parent directory or future month prevents startup. Removing the optional setting restores the stock iroh listener and its legacy estimates. The stored file remains available for a subsequent metered restart.
 
+## Relay over UDP
+
+The iroh relay runs over TCP. When a long line loses packets, TCP keeps everything behind a lost packet waiting, and pictures arrive late and in heaps. The server therefore also relays over UDP (`crates/udp-relay`). Each leg, between a device and the server, repairs its own losses with a few extra packets. Their number follows the measured loss. A line without losses carries none.
+
+- Devices try UDP at the port number of the relay's public address and use the relay over TCP where that does not answer. Older clients and servers are not affected. `GET /health` shows the port as `udp_relay_port`.
+- Open UDP `3340` in the firewall. Behind a TLS proxy, set `udp_relay_bind` to the public port, `0.0.0.0:443` for example, if the proxy does not use it for HTTP/3.
+- A device signs a cookie with its iroh key and proves that it knows an invite code without sending it. Before that the server stores nothing and never answers with more bytes than it got.
+- Invite codes, the bandwidth cap and the usage ledger apply as below. A packet is charged once to its sender, and repair packets are free.
+
 ## Reading the counters
 
 - `GET /v1/quota` with `X-Invite-Code` returns `used_bytes` and `limit_bytes`. One GiB is 1,073,741,824 bytes. Zero disables the limit and keeps counting.

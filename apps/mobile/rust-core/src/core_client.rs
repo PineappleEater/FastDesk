@@ -1934,6 +1934,7 @@ async fn run_session(
         }
     }
     if goes_on {
+        stream_engine::core_moved(my_gen, link_mode.clone(), rtt_ms);
         // The host asks for these once per connection.
         let kbps = handle.abr.lock().unwrap_or_else(|e| e.into_inner()).current_bitrate_kbps();
         let _ = handle.session.send_control(ControlMessage::SetBitrate { bitrate_kbps: kbps }).await;
@@ -2191,7 +2192,9 @@ async fn run_session(
             let bytes = sess_ping.video_rx_bytes.swap(0, Ordering::Relaxed);
             let window = sampled.elapsed().as_millis().max(1) as u64;
             sampled = Instant::now();
-            if let Some(rtt_ms) = stream_engine::core_rtt(my_gen, ms) {
+            // Silence says that the link is gone, not that it needs a lower rate.
+            let heard = link.silence().is_zero();
+            if let Some(rtt_ms) = stream_engine::core_rtt(my_gen, ms).filter(|_| heard) {
                 let (loss_ppm, nacked) = {
                     let mut g = sess_ping.reassembler.lock().unwrap_or_else(|e| e.into_inner());
                     (g.take_loss_ppm(), g.smoothness_stats().0)

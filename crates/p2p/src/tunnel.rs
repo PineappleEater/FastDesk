@@ -9,6 +9,7 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::endpoint::transports::CustomTransport;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use fastdesk_udp_relay::{iroh::relay_name, UdpRelay};
 use iroh_base::{CustomAddr, RelayUrl, TransportAddr};
 use iroh_relay::tls::CaTlsConfig;
 use iroh_relay::{RelayConfig, RelayMap, RelayQuicConfig};
@@ -439,6 +440,39 @@ fn lookup_relay_invite<'a>(
         .or(fallback)
 }
 
+/// The same relay over UDP, at the same port number. It is an extra: many relays do not have it,
+/// and some networks block it.
+fn start_udp_relay(
+    url: &RelayUrl,
+    key: &SecretKey,
+    invite: Option<String>,
+    listed: bool,
+    physical: Option<&fastdesk_transport::net_bypass::PhysicalNic>,
+) -> Option<Arc<UdpRelay>> {
+    let nic = physical.cloned();
+    Some(Arc::new(UdpRelay::start(fastdesk_udp_relay::Config {
+        name: fastdesk_proto::normalize_relay_url(url.as_str()),
+        host: url.host_str()?.trim_matches(['[', ']']).into(),
+        port: url.port_or_known_default()?,
+        key: key.clone(),
+        invite,
+        listed,
+        bind: nic.map(|nic| -> fastdesk_udp_relay::client::Bind {
+            Arc::new(move |to: SocketAddr| match to {
+                SocketAddr::V4(_) => fastdesk_transport::net_bypass::bind_udp_with_physical_bypass(nic.ip, Some(&nic)),
+                SocketAddr::V6(_) => std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)),
+            })
+        }),
+    })))
+}
+
+/// The address of a device at a relay over UDP, if both are there.
+async fn at_udp_relay(relay: Option<&Arc<UdpRelay>>, device: &EndpointId) -> Option<TransportAddr> {
+    let relay = relay?;
+    let link = tokio::time::timeout(Duration::from_millis(500), relay.find(device)).await.ok()?.ok()??;
+    Some(TransportAddr::Custom(relay.address(link)))
+}
+
 async fn select_custom_or_default_relay(
     candidates: &[RelayUrl],
     invite_code: Option<&str>,
@@ -525,6 +559,7 @@ pub struct P2pNode {
     /// The physical address to use while a VPN is on, as it was when this node started.
     address_off_vpn: Option<Ipv4Addr>,
     pub phys_transport: Option<Arc<FastDeskPhysTransport>>,
+    udp_relay: Option<Arc<UdpRelay>>,
     memory_lookup: MemoryLookup,
     nat_state: Arc<Mutex<LocalNatSummary>>,
     diagnostics: Arc<Mutex<NatRouteDiagnostics>>,
@@ -582,7 +617,7 @@ impl P2pNode {
                 .receive_window((2 * 1024 * 1024u32).into())
                 .send_window(1024 * 1024)
                 .initial_rtt(Duration::from_millis(60))
-                .congestion_controller_factory(congestion())
+                .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
                 .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
                 .datagram_send_buffer_size(2 * 1024 * 1024)
                 .max_concurrent_uni_streams(512u32.into())
@@ -864,6 +899,11 @@ impl P2pNode {
             } else {
                 None
             };
+        let udp_relay = custom_relay_url.as_ref().and_then(|url| {
+            let invite = lookup_relay_invite(url, &normalized_invites, clean_invite.as_deref()).map(Into::into);
+            let physical = bypass.primary_nic.as_ref().filter(|_| use_physical_udp_bypass && !relay_is_loopback);
+            start_udp_relay(url, &secret_key, invite, true, physical)
+        });
         let memory_lookup = MemoryLookup::with_provenance("fastdesk-punch");
 
         let make_default_builder = || {
@@ -880,6 +920,9 @@ impl P2pNode {
                 .address_lookup(memory_lookup.clone());
             if let Some(ref pt) = phys_transport {
                 b = b.add_custom_transport(Arc::clone(pt) as Arc<dyn CustomTransport>);
+            }
+            if let Some(ref udp) = udp_relay {
+                b = b.add_custom_transport(udp.transport());
             }
             if use_insecure_relay_tls {
                 b = b.ca_tls_config(insecure_qad_tls_config());
@@ -1456,6 +1499,7 @@ impl P2pNode {
             bound_physical_ip,
             address_off_vpn: bypass.address_off_vpn(),
             phys_transport,
+            udp_relay,
             memory_lookup,
             nat_state,
             diagnostics,
@@ -1473,6 +1517,12 @@ impl P2pNode {
     pub fn network_changed(&self) -> bool {
         fastdesk_transport::net_bypass::inspect_network_bypass().address_off_vpn()
             != self.address_off_vpn
+    }
+
+    /// The adapter to use beside a VPN, if this node avoids the VPN.
+    fn physical_nic(&self) -> Option<fastdesk_transport::net_bypass::PhysicalNic> {
+        let ip = self.bound_physical_ip?;
+        fastdesk_transport::net_bypass::inspect_network_bypass().primary_nic.filter(|nic| nic.ip == ip)
     }
 
     pub fn route_diagnostics(&self) -> NatRouteDiagnostics {
@@ -1600,7 +1650,7 @@ impl P2pNode {
     pub async fn bind_relay_only_client(
         &self,
         relay_override: Option<&str>,
-    ) -> Result<(Endpoint, Option<RelayUrl>), String> {
+    ) -> Result<(Endpoint, Option<RelayUrl>, Option<Arc<UdpRelay>>), String> {
         if self.direct_only {
             return Err("工作区已开启「仅限纯直连」，关闭该开关后可使用加密中继".into());
         }
@@ -1612,7 +1662,7 @@ impl P2pNode {
             .receive_window((1024 * 1024u32).into())
             .send_window(512 * 1024)
             .initial_rtt(Duration::from_millis(60))
-            .congestion_controller_factory(congestion())
+            .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
@@ -1627,9 +1677,12 @@ impl P2pNode {
             target_relay = Some(parsed);
         }
 
+        let mut udp_relay = None;
         let relay_mode = if let Some(ref url) = target_relay {
             let mut rcfg = RelayConfig::new(url.clone(), None);
-            if let Some(code) = self.effective_invite_for_relay(url, None) {
+            let invite = self.effective_invite_for_relay(url, None);
+            udp_relay = start_udp_relay(url, &self.secret_key, invite.clone(), false, self.physical_nic().as_ref());
+            if let Some(code) = invite {
                 rcfg = rcfg.with_auth_token(code);
             }
             let rmap: RelayMap = rcfg.into();
@@ -1642,7 +1695,11 @@ impl P2pNode {
             .secret_key(self.secret_key.clone())
             .clear_ip_transports()
             .relay_mode(relay_mode)
+            .path_selector(Arc::new(crate::path_choice::PathChoice::default()))
             .transport_config(transport_cfg.build());
+        if let Some(udp) = &udp_relay {
+            ep_builder = ep_builder.add_custom_transport(udp.transport());
+        }
         if target_relay
             .as_ref()
             .map(|u| is_insecure_relay_url(u, false))
@@ -1665,7 +1722,7 @@ impl P2pNode {
             .await
             .map_err(|e| format!("bind relay-only iroh endpoint: {e:#}"))?;
         let _ = tokio::time::timeout(Duration::from_secs(3), ep.online()).await;
-        Ok((ep, target_relay))
+        Ok((ep, target_relay, udp_relay))
     }
 
     /// Spawn a host-side standby relay endpoint sharing this node's Ed25519 identity so clients
@@ -1683,7 +1740,9 @@ impl P2pNode {
             url.clone(),
             self.allow_relay_quic.then(RelayQuicConfig::default),
         );
-        if let Some(code) = self.effective_invite_for_relay(&url, invite_code) {
+        let invite = self.effective_invite_for_relay(&url, invite_code);
+        let udp_relay = start_udp_relay(&url, &self.secret_key, invite.clone(), true, self.physical_nic().as_ref());
+        if let Some(code) = invite {
             rcfg = rcfg.with_auth_token(code);
         }
         let rmap: RelayMap = rcfg.into();
@@ -1692,7 +1751,7 @@ impl P2pNode {
             .receive_window((1024 * 1024u32).into())
             .send_window(512 * 1024)
             .initial_rtt(Duration::from_millis(60))
-            .congestion_controller_factory(congestion())
+            .congestion_controller_factory(Arc::<crate::congestion::Steady>::default())
             .datagram_receive_buffer_size(Some(4 * 1024 * 1024))
             .datagram_send_buffer_size(2 * 1024 * 1024)
             .max_concurrent_uni_streams(512u32.into())
@@ -1708,7 +1767,11 @@ impl P2pNode {
             ])
             .clear_ip_transports()
             .relay_mode(RelayMode::Custom(rmap))
+            .path_selector(Arc::new(crate::path_choice::PathChoice::default()))
             .transport_config(transport_cfg);
+        if let Some(udp) = &udp_relay {
+            ep_builder = ep_builder.add_custom_transport(udp.transport());
+        }
         if is_insecure_relay_url(&url, false) {
             ep_builder = ep_builder.ca_tls_config(insecure_qad_tls_config());
         }
@@ -2344,6 +2407,8 @@ pub struct TunnelPathStatus {
     pub rtt_ms: Option<u32>,
     pub remote_addr: Option<String>,
     pub is_relay: bool,
+    /// The relay is reached over TCP. That loses nothing, but one lost packet holds up all others.
+    pub over_tcp: bool,
 }
 
 pub fn classify_ip_addr(addr: &SocketAddr) -> &'static str {
@@ -2436,11 +2501,14 @@ pub fn sample_connection_paths(conn: &iroh::endpoint::Connection) -> Vec<PathSam
         let (kind, remote) = if let TransportAddr::Ip(sa) = p.remote_addr() {
             (path_kind_for_ip(sa, rtt_ms), Some(sa.to_string()))
         } else if let TransportAddr::Custom(ca) = p.remote_addr() {
-            let Some(v4) = decode_phys_addr(ca) else {
+            if let Some(v4) = decode_phys_addr(ca) {
+                let sa = SocketAddr::V4(v4);
+                (path_kind_for_ip(&sa, rtt_ms), Some(sa.to_string()))
+            } else if let Some(name) = relay_name(ca) {
+                ("relay", Some(name.into()))
+            } else {
                 continue;
-            };
-            let sa = SocketAddr::V4(v4);
-            (path_kind_for_ip(&sa, rtt_ms), Some(sa.to_string()))
+            }
         } else if p.is_relay() {
             let url = match p.remote_addr() {
                 TransportAddr::Relay(u) => Some(fastdesk_proto::normalize_relay_url(u.as_str())),
@@ -2493,12 +2561,6 @@ pub fn relay_path(samples: &[PathSample]) -> Option<&PathSample> {
         .min_by_key(|s| (!s.selected, s.rtt_ms.is_none()))
 }
 
-/// The default controller halves its rate after a single lost packet, which leaves a long
-/// path with a little loss almost unused.
-fn congestion() -> Arc<noq_proto::congestion::Bbr3Config> {
-    Arc::default()
-}
-
 pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathStatus {
     let paths = conn.paths();
     let mut best_fallback = None;
@@ -2512,6 +2574,7 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
                 rtt_ms: rtt,
                 remote_addr: Some(sa.to_string()),
                 is_relay: false,
+                over_tcp: false,
             };
             if selected {
                 return st;
@@ -2526,6 +2589,19 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
                     rtt_ms: rtt,
                     remote_addr: Some(format!("{sa} (phys)")),
                     is_relay: false,
+                    over_tcp: false,
+                };
+                if selected {
+                    return st;
+                }
+                best_fallback = Some(st);
+            } else if let Some(name) = relay_name(ca).filter(|_| selected || best_fallback.is_none()) {
+                let st = TunnelPathStatus {
+                    link_mode: "relay".into(),
+                    rtt_ms: rtt,
+                    remote_addr: Some(name.into()),
+                    is_relay: true,
+                    over_tcp: false,
                 };
                 if selected {
                     return st;
@@ -2542,6 +2618,7 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
                 rtt_ms: rtt,
                 remote_addr: relay_addr,
                 is_relay: true,
+                over_tcp: true,
             };
             if selected {
                 return st;
@@ -2554,6 +2631,7 @@ pub fn inspect_connection_path(conn: &iroh::endpoint::Connection) -> TunnelPathS
         rtt_ms: None,
         remote_addr: None,
         is_relay: true,
+        over_tcp: true,
     })
 }
 
@@ -2627,12 +2705,13 @@ impl P2pNode {
 
         let (conn, mut ep_guard) = match dial_mode {
             TunnelDialMode::RelayOnly => {
-                let (relay_ep, resolved_relay) = self.bind_relay_only_client(relay_url).await?;
+                let (relay_ep, resolved_relay, udp_relay) = self.bind_relay_only_client(relay_url).await?;
                 let guard = EndpointDropGuard(Some(relay_ep));
                 let mut addrs: Vec<TransportAddr> = Vec::new();
                 if let Some(r_url) = resolved_relay {
                     addrs.push(TransportAddr::Relay(r_url));
                 }
+                addrs.extend(at_udp_relay(udp_relay.as_ref(), &host_ep).await);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(9),
@@ -2644,7 +2723,8 @@ impl P2pNode {
                 (conn, guard)
             }
             TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
-                let addrs = self.build_target_addrs(direct_addrs, relay_url);
+                let mut addrs = self.build_target_addrs(direct_addrs, relay_url);
+                addrs.extend(at_udp_relay(self.udp_relay.as_ref(), &host_ep).await);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
@@ -2985,12 +3065,13 @@ impl TunnelBridge {
 
         let (conn, mut ep_guard) = match dial_mode {
             TunnelDialMode::RelayOnly => {
-                let (relay_ep, resolved_relay) = node.bind_relay_only_client(relay_url).await?;
+                let (relay_ep, resolved_relay, udp_relay) = node.bind_relay_only_client(relay_url).await?;
                 let guard = EndpointDropGuard(Some(relay_ep));
                 let mut addrs: Vec<TransportAddr> = Vec::new();
                 if let Some(r_url) = resolved_relay {
                     addrs.push(TransportAddr::Relay(r_url));
                 }
+                addrs.extend(at_udp_relay(udp_relay.as_ref(), &host_ep).await);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(9),
@@ -3002,7 +3083,8 @@ impl TunnelBridge {
                 (conn, guard)
             }
             TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
-                let addrs = node.build_target_addrs(direct_addrs, relay_url);
+                let mut addrs = node.build_target_addrs(direct_addrs, relay_url);
+                addrs.extend(at_udp_relay(node.udp_relay.as_ref(), &host_ep).await);
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),

@@ -1280,3 +1280,59 @@ async fn multi_relay_auto_select_and_manual_relay_switching() {
     br_b.close().await;
     standby_b.close().await;
 }
+
+/// Both computers register with the relay over UDP, so their connection does not depend on TCP.
+#[tokio::test]
+async fn a_relayed_connection_uses_udp_where_it_can() {
+    for udp in [true, false] {
+        let server = start_fastdesk_server(RelayServerSettings {
+            relay_bind: "127.0.0.1:0".into(),
+            rendezvous_bind: "127.0.0.1:0".into(),
+            require_invite: true,
+            invite_codes: vec!["INV-UDP".into()],
+            udp_relay_bind: (!udp).then(String::new),
+            ..Default::default()
+        })
+        .await
+        .expect("start relay");
+        let url = normalize_relay_url(server.relay_url.as_str());
+        let options = || NodeOptions {
+            relay_url: Some(url.clone()),
+            invite_code: Some("INV-UDP".into()),
+            direct_only: false,
+            insecure_relay_tls: true,
+            key_path: None,
+            ephemeral_key: true,
+        };
+        let host = P2pNode::bind(options()).await.expect("bind host");
+        let client = P2pNode::bind(options()).await.expect("bind client");
+        let acceptor = host.endpoint.clone();
+        // The first packets may take either way.
+        let settled = move |conn: iroh::endpoint::Connection| async move {
+            for _ in 0..100 {
+                if inspect_connection_path(&conn).over_tcp == !udp {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            inspect_connection_path(&conn)
+        };
+        let accepted = tokio::spawn(async move {
+            let conn = acceptor.accept().await.expect("incoming").await.expect("accepted");
+            conn.send_datagram(vec![7; 1000].into()).expect("datagram");
+            (settled(conn.clone()).await, conn)
+        });
+        let dialed = client
+            .connect_core(&host.endpoint_id().to_string(), &[], Some(&url), TunnelDialMode::RelayOnly)
+            .await
+            .expect("connect");
+        assert_eq!(dialed.conn.read_datagram().await.expect("datagram").len(), 1000);
+        let (at_host, _open) = accepted.await.unwrap();
+        for path in [settled(dialed.conn.clone()).await, at_host] {
+            assert_eq!((path.is_relay, path.over_tcp, path.link_mode.as_str()), (true, !udp, "relay"));
+            assert_eq!(path.remote_addr.as_deref(), Some(url.as_str()));
+        }
+        drop(dialed);
+        server.shutdown().await;
+    }
+}

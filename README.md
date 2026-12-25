@@ -248,7 +248,7 @@ FastDesk tries direct connections first. By default, it finds your devices throu
 
 On the desktop, **Direct Only** under **Settings → Network** turns relaying off. Discovery and STUN requests may still reach public servers. If you disable only the built-in public relay, `iroh`'s default relays are still used when no other relay is available or every automatic probe fails.
 
-To run your own relay and discovery service on a Linux VPS, run this from your computer. It deploys over SSH and sets up systemd. Open TCP `3340` (relay) and `3341` (discovery) in the VPS firewall first.
+To run your own relay and discovery service on a Linux VPS, run this from your computer. It deploys over SSH and sets up systemd. Open TCP `3340` (relay) and `3341` (discovery) in the VPS firewall first, and UDP `3340` so that lost packets do not hold up the picture.
 
 ```bash
 bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10

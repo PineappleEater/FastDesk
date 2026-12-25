@@ -6,6 +6,9 @@ rendezvous_bind = "0.0.0.0:3341"
 # Public URL reachable by clients (replace with your VPS public IP or HTTPS domain)
 public_relay_url = "http://203.0.113.10:3340"
 region_label = "my-vps"
+# The relay also works over UDP, which does not stall when a long line loses packets.
+# Devices try the port number of public_relay_url, so open that one for UDP as well.
+# udp_relay_bind = "0.0.0.0:3340"   # default: like relay_bind. "" turns it off.
 
 # Set require_invite = true to require an access token for relay & discovery
 require_invite = true

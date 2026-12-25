@@ -1403,6 +1403,17 @@ pub(crate) fn update_core_metrics(my_gen: u64, metric: CoreMetric<'_>) {
     }
 }
 
+/// The session goes on over another connection. Probes over the old one stay unanswered and would
+/// count as delay.
+pub(crate) fn core_moved(my_gen: u64, mode: String, ms: u32) {
+    let eng = engine();
+    let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+    if eng.session_gen.load(Ordering::SeqCst) == my_gen {
+        st.network = NetworkStats::default();
+        st.network.observe(mode, ms, Instant::now());
+    }
+}
+
 /// The round trip a frame sees now, including the time a late answer has been missing.
 pub(crate) fn core_rtt(my_gen: u64, path_ms: u32) -> Option<u32> {
     let eng = engine();

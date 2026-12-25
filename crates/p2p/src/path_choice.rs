@@ -16,6 +16,8 @@ const TOO_LOSSY: u64 = 10;
 const CLEAN: u64 = 4;
 /// A relay makes a detour, so it has to be this much faster than a direct path.
 const RELAY_MARGIN: Duration = Duration::from_millis(50);
+/// A relay over TCP stalls when a packet is lost, which its round trip only shows afterwards.
+const TCP_HANDICAP: Duration = Duration::from_millis(30);
 /// Changing between two direct paths has to be worth it.
 const WORTH_IT: Duration = Duration::from_millis(5);
 const IPV6_ADVANTAGE: Duration = Duration::from_millis(3);
@@ -23,6 +25,7 @@ const IPV6_ADVANTAGE: Duration = Duration::from_millis(3);
 #[derive(Debug, Clone, Copy)]
 struct Seen {
     relay: bool,
+    over_tcp: bool,
     ipv6: bool,
     current: bool,
     rtt: Duration,
@@ -31,7 +34,14 @@ struct Seen {
 
 impl Seen {
     fn cost(&self) -> Duration {
-        if self.ipv6 { self.rtt.saturating_sub(IPV6_ADVANTAGE) } else { self.rtt }
+        let too_lossy = self.lost_percent.is_some_and(|lost| lost > TOO_LOSSY);
+        match self {
+            Self { over_tcp: true, .. } => self.rtt + TCP_HANDICAP,
+            // Some networks slow down UDP on purpose. The relay over TCP is still there.
+            Self { relay: true, .. } if too_lossy => self.rtt * 4,
+            Self { ipv6: true, .. } => self.rtt.saturating_sub(IPV6_ADVANTAGE),
+            _ => self.rtt,
+        }
     }
 }
 
@@ -77,8 +87,11 @@ impl PathSelector for PathChoice {
                 let stats = path.stats()?;
                 let way = path.network_path();
                 let remote = TransportAddr::from(way.remote().clone());
+                let at_relay =
+                    matches!(&remote, TransportAddr::Custom(a) if fastdesk_udp_relay::iroh::relay_name(a).is_some());
                 let seen = Seen {
-                    relay: remote.is_relay(),
+                    relay: remote.is_relay() || at_relay,
+                    over_tcp: remote.is_relay(),
                     ipv6: matches!(&remote, TransportAddr::Ip(a) if a.is_ipv6()),
                     current: Some(way) == current,
                     rtt: stats.rtt,
@@ -101,7 +114,7 @@ mod tests {
     use super::*;
 
     fn path(relay: bool, ms: u64, lost_percent: Option<u64>, current: bool) -> Seen {
-        Seen { relay, ipv6: false, current, rtt: Duration::from_millis(ms), lost_percent }
+        Seen { relay, over_tcp: relay, ipv6: false, current, rtt: Duration::from_millis(ms), lost_percent }
     }
 
     #[test]
@@ -129,6 +142,17 @@ mod tests {
         assert_eq!(choose(&[path(false, 20, None, true), path(false, 9, None, false)]), Some(1));
         let v6 = Seen { ipv6: true, ..path(false, 10, None, false) };
         assert_eq!(choose(&[path(false, 9, None, false), v6]), Some(1));
+    }
+
+    #[test]
+    fn a_relay_over_udp_comes_first_while_it_works() {
+        let udp = |ms, lost, current| Seen { over_tcp: false, ..path(true, ms, lost, current) };
+        assert_eq!(choose(&[path(true, 90, Some(0), true), udp(95, None, false)]), Some(1));
+        assert_eq!(choose(&[path(true, 90, Some(0), false), udp(95, Some(2), true)]), Some(1));
+        assert_eq!(choose(&[path(true, 90, Some(0), false), udp(95, Some(40), true)]), Some(0));
+        // A direct path is measured against either.
+        assert_eq!(choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(1), false)]), Some(2));
+        assert_eq!(choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(9), false)]), Some(1));
     }
 
     #[test]

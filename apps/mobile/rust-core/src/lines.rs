@@ -6,6 +6,7 @@
 //! carries the picture.
 
 use crate::tunnel::parse_relay_url;
+use fastdesk_udp_relay::{Config as UdpConfig, Status as UdpStatus, UdpRelay};
 use iroh::{
     endpoint::{presets, Connection, QuicTransportConfig},
     Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
@@ -124,6 +125,10 @@ impl Target {
         EndpointAddr::from_parts(self.id, direct.iter().copied().map(TransportAddr::Ip).chain(relay))
     }
 
+    fn relay_name(&self) -> String {
+        self.relay.as_ref().map(ToString::to_string).unwrap_or_default()
+    }
+
     fn tailscale(&self) -> Vec<SocketAddr> {
         self.direct.iter().copied().filter(|a| is_tailscale(a.ip())).collect()
     }
@@ -141,6 +146,8 @@ pub(crate) fn is_tailscale(ip: IpAddr) -> bool {
 pub(crate) struct Road {
     pub endpoint: Endpoint,
     pub direct: bool,
+    /// The relay over UDP, which does not hold everything up when a packet is lost.
+    pub udp: Option<Arc<UdpRelay>>,
     made: Instant,
 }
 
@@ -179,26 +186,40 @@ fn through_relay(target: &Target) -> Result<RelayMode, String> {
     Ok(RelayMode::Custom(RelayMap::from(config)))
 }
 
-type CurrentRelay = Option<(String, [u8; 32], Weak<Road>)>;
+/// The endpoint at a relay that is in use.
+#[derive(Default)]
+struct Shared(Option<(String, [u8; 32], Weak<Road>)>);
 
-fn current_relay() -> &'static tokio::sync::Mutex<CurrentRelay> {
-    static CURRENT: OnceLock<tokio::sync::Mutex<CurrentRelay>> = OnceLock::new();
+impl Shared {
+    /// `fresh` avoids an endpoint from before the app slept or changed networks.
+    fn get(&self, target: &Target, fresh: bool) -> Option<Arc<Road>> {
+        const YOUNG: Duration = Duration::from_secs(10);
+        let (url, identity, road) = self.0.as_ref()?;
+        let road = road.upgrade().filter(|r| !r.endpoint.is_closed() && (!fresh || r.made.elapsed() < YOUNG));
+        road.filter(|_| *url == target.relay_name() && *identity == target.identity)
+    }
+
+    fn set(&mut self, target: &Target, road: &Arc<Road>) {
+        self.0 = Some((target.relay_name(), target.identity, Arc::downgrade(road)));
+    }
+}
+
+fn current_relay() -> &'static tokio::sync::Mutex<Shared> {
+    static CURRENT: OnceLock<tokio::sync::Mutex<Shared>> = OnceLock::new();
+    CURRENT.get_or_init(Default::default)
+}
+
+fn current_udp() -> &'static tokio::sync::Mutex<Shared> {
+    static CURRENT: OnceLock<tokio::sync::Mutex<Shared>> = OnceLock::new();
     CURRENT.get_or_init(Default::default)
 }
 
 /// A relay only delivers to the newest connection of an identity. Everything this device does over
 /// a relay therefore shares one endpoint, or the picture would stop while a file list loads.
-///
-/// `fresh` avoids an endpoint from before the app slept or changed networks.
 async fn relay_road(target: &Target, fresh: bool) -> Result<Arc<Road>, String> {
-    const YOUNG: Duration = Duration::from_secs(10);
-    let url = target.relay.as_ref().map(ToString::to_string).unwrap_or_default();
     let mut current = current_relay().lock().await;
-    if let Some((known, identity, road)) = current.as_ref() {
-        let usable = road.upgrade().filter(|r| !r.endpoint.is_closed() && (!fresh || r.made.elapsed() < YOUNG));
-        if let Some(road) = usable.filter(|_| *known == url && *identity == target.identity) {
-            return Ok(road);
-        }
+    if let Some(road) = current.get(target, fresh) {
+        return Ok(road);
     }
     let endpoint = Endpoint::builder(presets::Minimal)
         .transport_config(transport())
@@ -208,8 +229,8 @@ async fn relay_road(target: &Target, fresh: bool) -> Result<Arc<Road>, String> {
         .bind()
         .await
         .map_err(|e| format!("iroh core endpoint bind failed: {e}"))?;
-    let road = Arc::new(Road { endpoint, direct: false, made: Instant::now() });
-    *current = Some((url, target.identity, Arc::downgrade(&road)));
+    let road = Arc::new(Road { endpoint, direct: false, udp: None, made: Instant::now() });
+    current.set(target, &road);
     drop(current);
     let _ = tokio::time::timeout(Duration::from_secs(3), road.endpoint.online()).await;
     Ok(road)
@@ -218,8 +239,39 @@ async fn relay_road(target: &Target, fresh: bool) -> Result<Arc<Road>, String> {
 /// Whether other traffic should move to a newer relay endpoint of this device.
 pub(crate) async fn replaced(road: &Arc<Road>) -> bool {
     let current = current_relay().lock().await;
-    let newest = current.as_ref().and_then(|(_, _, road)| road.upgrade());
-    !road.direct && newest.is_some_and(|newest| !Arc::ptr_eq(&newest, road))
+    let newest = current.0.as_ref().and_then(|(_, _, road)| road.upgrade());
+    !road.direct && road.udp.is_none() && newest.is_some_and(|newest| !Arc::ptr_eq(&newest, road))
+}
+
+/// The same relay over UDP, at the same port number. It may not be there.
+async fn udp_road(target: &Target, fresh: bool) -> Result<Arc<Road>, String> {
+    let mut current = current_udp().lock().await;
+    if let Some(road) = current.get(target, fresh) {
+        return Ok(road);
+    }
+    let url = target.relay.as_ref().ok_or("no relay is set")?;
+    let key = SecretKey::from_bytes(&target.identity);
+    let udp = Arc::new(UdpRelay::start(UdpConfig {
+        name: target.relay_name(),
+        host: url.host_str().unwrap_or_default().trim_matches(['[', ']']).into(),
+        port: url.port_or_known_default().ok_or("the relay has no port")?,
+        key: key.clone(),
+        invite: target.invite.clone(),
+        listed: false,
+        bind: None,
+    }));
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .transport_config(transport())
+        .secret_key(key)
+        .clear_ip_transports()
+        .relay_mode(RelayMode::Disabled)
+        .add_custom_transport(udp.transport())
+        .bind()
+        .await
+        .map_err(|e| format!("iroh core endpoint bind failed: {e}"))?;
+    let road = Arc::new(Road { endpoint, direct: false, udp: Some(udp), made: Instant::now() });
+    current.set(target, &road);
+    Ok(road)
 }
 
 /// Without a relay, so it never competes with the relay endpoint for the identity.
@@ -232,7 +284,7 @@ async fn direct_road(target: &Target, ports: (u16, u16)) -> Result<Arc<Road>, St
         ports,
     )
     .await?;
-    Ok(Arc::new(Road { endpoint, direct: true, made: Instant::now() }))
+    Ok(Arc::new(Road { endpoint, direct: true, udp: None, made: Instant::now() }))
 }
 
 async fn bind_ip(builder: iroh::endpoint::Builder, (v4, v6): (u16, u16)) -> Result<Endpoint, String> {
@@ -255,7 +307,54 @@ async fn dial(endpoint: &Endpoint, addr: EndpointAddr, alpn: &[u8], patience: Du
     }
 }
 
+/// Over UDP where the relay and the computer have it, as that does not stall on a long line.
 pub(crate) async fn via_relay(target: &Target, alpn: &[u8], fresh: bool) -> Result<Route, String> {
+    let Ok(road) = udp_road(target, fresh).await else {
+        return via_tcp(target, alpn, fresh).await;
+    };
+    let udp = over_udp(&road, target, alpn);
+    let tcp = via_tcp(target, alpn, fresh);
+    tokio::pin!(udp, tcp);
+    tokio::select! {
+        found = &mut udp => match found {
+            Err(_) => tcp.await,
+            found => found,
+        },
+        found = &mut tcp => {
+            // An older relay does not answer over UDP at all. Do not wait for that one.
+            let answers = road.udp.as_ref().is_some_and(|udp| udp.status() == UdpStatus::Ready);
+            let patience = match &found {
+                Err(_) => Duration::from_secs(5),
+                Ok(_) if answers => Duration::from_millis(600),
+                Ok(_) => Duration::ZERO,
+            };
+            match tokio::time::timeout(patience, udp).await {
+                Ok(Ok(better)) => Ok(better),
+                _ => found,
+            }
+        }
+    }
+}
+
+/// Only over UDP, from a connection over TCP that already works.
+pub(crate) async fn via_udp(target: &Target, alpn: &[u8]) -> Result<Route, String> {
+    let road = udp_road(target, false).await?;
+    let found = tokio::time::timeout(Duration::from_secs(4), over_udp(&road, target, alpn)).await;
+    found.map_err(|_| "connect timed out")?
+}
+
+async fn over_udp(road: &Arc<Road>, target: &Target, alpn: &[u8]) -> Result<Route, String> {
+    let udp = road.udp.as_ref().ok_or("not a relay over UDP")?;
+    if !udp.ready().await {
+        return Err("the relay does not answer over UDP".into());
+    }
+    let link = udp.find(&target.id).await?.ok_or("the computer is not at the relay over UDP")?;
+    let addr = EndpointAddr::from_parts(target.id, [TransportAddr::Custom(udp.address(link))]);
+    let conn = dial(&road.endpoint, addr, alpn, Duration::from_secs(5)).await?;
+    Ok(Route { road: Arc::clone(road), conn })
+}
+
+pub(crate) async fn via_tcp(target: &Target, alpn: &[u8], fresh: bool) -> Result<Route, String> {
     let road = relay_road(target, fresh).await?;
     let conn = dial(&road.endpoint, target.at(&[], true), alpn, Duration::from_secs(10)).await?;
     Ok(Route { road, conn })
@@ -263,6 +362,9 @@ pub(crate) async fn via_relay(target: &Target, alpn: &[u8], fresh: bool) -> Resu
 
 /// One more connection over the same road.
 pub(crate) async fn again(road: &Arc<Road>, target: &Target, alpn: &[u8]) -> Result<Route, String> {
+    if road.udp.is_some() {
+        return over_udp(road, target, alpn).await;
+    }
     let known: Vec<SocketAddr> = if road.direct { target.direct.clone() } else { Vec::new() };
     let conn = dial(&road.endpoint, target.at(&known, !road.direct), alpn, Duration::from_secs(4)).await?;
     Ok(Route { road: Arc::clone(road), conn })
@@ -459,16 +561,18 @@ pub(crate) async fn scout(target: &Target, alpn: &[u8], relay_ms: Option<u32>) -
     Err(format!("direct path loses {} %, {} ms", trial.lost_percent, trial.rtt_ms))
 }
 
-/// How long to leave direct paths to a computer alone after one was no good.
+/// How long to leave a kind of path to a computer alone after it was no good.
 #[derive(Default)]
 pub(crate) struct Rests(HashMap<String, (Instant, Duration)>);
 
 impl Rests {
-    const FIRST: Duration = Duration::from_secs(60);
     const LONGEST: Duration = Duration::from_secs(30 * 60);
+    /// Nothing went wrong for so long that the next time counts as the first.
+    const FORGOTTEN: Duration = Duration::from_secs(10 * 60);
 
-    pub fn add(&mut self, place: &str, now: Instant) {
-        let next = self.0.get(place).map_or(Self::FIRST, |(_, last)| (*last * 3).min(Self::LONGEST));
+    pub fn add(&mut self, place: &str, first: Duration, now: Instant) {
+        let recent = self.0.get(place).filter(|(until, _)| now < *until + Self::FORGOTTEN);
+        let next = recent.map_or(first, |(_, last)| (*last * 3).min(Self::LONGEST));
         self.0.insert(place.into(), (now + next, next));
     }
 
@@ -524,13 +628,17 @@ mod tests {
         assert!(rests.is_over("a", now));
         let mut waits = Vec::new();
         for _ in 0..6 {
-            rests.add("a", now);
+            rests.add("a", Duration::from_secs(60), now);
             waits.push(rests.0["a"].1.as_secs());
         }
         assert_eq!(waits, [60, 180, 540, 1620, 1800, 1800]);
         assert!(!rests.is_over("a", now + Duration::from_secs(1799)));
         assert!(rests.is_over("a", now + Duration::from_secs(1800)));
         assert!(rests.is_over("b", now));
+        rests.add("a", Duration::from_secs(60), now + Duration::from_secs(1800 + 599));
+        assert_eq!(rests.0["a"].1.as_secs(), 1800);
+        rests.add("a", Duration::from_secs(60), now + Duration::from_secs(1800 + 599 + 1800 + 600));
+        assert_eq!(rests.0["a"].1.as_secs(), 60);
         rests.forget("a");
         assert!(rests.is_over("a", now));
     }
@@ -544,6 +652,80 @@ mod tests {
         report(Some((Trial { rtt_ms: 68, lost_percent: 41 }, false)));
         drop(trying);
         assert_eq!((status().direct.as_str(), status().direct_ms, status().direct_lost_percent), ("poor", Some(68), Some(41)));
+    }
+
+    /// A computer that is at the relay over TCP, and over UDP if `udp`.
+    async fn computer(relay: &str, udp: bool) -> Endpoint {
+        let key = SecretKey::from_bytes(&rand::random());
+        let mut there = Target::new(&key.public().to_string(), &[], Some(relay), None, Some(key.to_bytes())).unwrap();
+        there.identity = key.to_bytes();
+        let mut builder = Endpoint::builder(presets::Minimal)
+            .secret_key(key.clone())
+            .alpns(vec![b"test".to_vec()])
+            .clear_ip_transports()
+            .relay_mode(through_relay(&there).unwrap());
+        if udp {
+            let url = there.relay.clone().unwrap();
+            let udp = Arc::new(UdpRelay::start(UdpConfig {
+                name: relay.into(),
+                host: url.host_str().unwrap().into(),
+                port: url.port().unwrap(),
+                key,
+                invite: None,
+                listed: true,
+                bind: None,
+            }));
+            let _ = udp.ready().await;
+            builder = builder.add_custom_transport(udp.transport());
+        }
+        let endpoint = builder.bind().await.unwrap();
+        endpoint.online().await;
+        let accept = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accept.accept().await {
+                tokio::spawn(async move {
+                    let conn = incoming.await.unwrap();
+                    conn.send_datagram(b"picture".to_vec().into()).unwrap();
+                    conn.closed().await;
+                });
+            }
+        });
+        endpoint
+    }
+
+    async fn relay(udp: Option<String>) -> fastdesk_relay_server::RunningFastDeskServer {
+        fastdesk_relay_server::start_fastdesk_server(fastdesk_relay_server::RelayServerSettings {
+            relay_bind: "127.0.0.1:0".into(),
+            rendezvous_bind: "127.0.0.1:0".into(),
+            udp_relay_bind: udp,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_relay_is_used_over_udp_where_both_ends_have_it() {
+        for (relay_has_it, computer_has_it) in [(true, true), (true, false), (false, true)] {
+            let server = relay((!relay_has_it).then(String::new)).await;
+            let url = server.relay_url.to_string();
+            let computer = computer(&url, computer_has_it).await;
+            let target = Target::new(&computer.id().to_string(), &[], Some(&url), None, Some(rand::random())).unwrap();
+            let asked = Instant::now();
+            let route = via_relay(&target, b"test", true).await.unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+            assert_eq!(route.road.udp.is_some(), relay_has_it && computer_has_it);
+            assert!(!route.road.direct);
+            assert_eq!(crate::tunnel::classify_connection_path(&route.conn).0, "relay");
+            assert_eq!(&route.conn.read_datagram().await.unwrap()[..], b"picture");
+
+            // More traffic uses the same road.
+            let more = again(&route.road, &target, b"test").await.unwrap();
+            assert_eq!(&more.conn.read_datagram().await.unwrap()[..], b"picture");
+            assert_eq!(via_udp(&target, b"test").await.is_ok(), relay_has_it && computer_has_it);
+            assert!(via_tcp(&target, b"test", false).await.unwrap().road.udp.is_none());
+            server.shutdown().await;
+        }
     }
 
     #[test]

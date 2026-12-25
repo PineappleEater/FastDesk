@@ -15,6 +15,7 @@ blake3 = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 dashmap = "6"
+fastdesk-udp-relay = { path = "../udp-relay" }
 fastdesk-workspace-sync = { path = "../workspace-sync" }
 iroh-base = { version = "1.6.0", default-features = false, features = ["key", "relay"] }
 iroh-relay = { version = "1.6.0", features = ["server"] }
