@@ -4,6 +4,10 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Right-edge scrolling in full-trackpad mode and the separate scroll strip on phones and tablets now show only a finger-following dynamic light glow while scrolling, with no scrollbar indicator pill.
+
 ## [0.3.26] - 2026-12-26
 
 ### Added
