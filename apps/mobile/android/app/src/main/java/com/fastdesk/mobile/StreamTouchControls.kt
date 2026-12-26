@@ -78,18 +78,32 @@ internal fun TrackpadControls(
                         val edge = 12.dp.toPx()
                         val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
                             .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
-                        val radius = 56.dp.toPx()
+                        val outerRadius = 56.dp.toPx()
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    glowColor.copy(alpha = 0.32f * glowAlpha),
-                                    glowColor.copy(alpha = 0.10f * glowAlpha),
+                                    glowColor.copy(alpha = 0.14f * glowAlpha),
+                                    glowColor.copy(alpha = 0.04f * glowAlpha),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width / 2f, localY),
-                                radius = radius
+                                radius = outerRadius
                             ),
-                            radius = radius,
+                            radius = outerRadius,
+                            center = Offset(size.width / 2f, localY)
+                        )
+                        val innerRadius = 44.dp.toPx()
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.42f * glowAlpha),
+                                    Color.White.copy(alpha = 0.12f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width / 2f, localY),
+                                radius = innerRadius
+                            ),
+                            radius = innerRadius,
                             center = Offset(size.width / 2f, localY)
                         )
                     }
@@ -100,31 +114,30 @@ internal fun TrackpadControls(
     }
 }
 
-/** Shows a finger-following edge glow while scrolling on the full-screen trackpad. */
+/** Shows a finger-following neutral glass edge glow while scrolling on the full-screen trackpad. */
 @Composable
 internal fun ScrollHint(inUse: Boolean, stripY: Float, modifier: Modifier) {
     val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(180), label = "hint glow")
-    val accent = MaterialTheme.colorScheme.primary
     val density = LocalDensity.current
     BoxWithConstraints(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
         val maxH = with(density) { maxHeight.toPx() }
-        val halfH = with(density) { 68.dp.toPx() }
+        val halfH = with(density) { 60.dp.toPx() }
         val clampEdge = with(density) { 36.dp.toPx() }
         val centerY = (if (stripY >= 0f) stripY else maxH / 2f)
             .coerceIn(clampEdge, (maxH - clampEdge).coerceAtLeast(clampEdge))
         val topOffsetPx = (centerY - halfH).roundToInt()
         Box(Modifier.align(AbsoluteAlignment.TopRight).offset { IntOffset(0, topOffsetPx) }
-            .size(48.dp, 136.dp)
+            .size(48.dp, 120.dp)
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
                     val pivot = Offset(size.width, size.height / 2f)
-                    val outerRadius = 68.dp.toPx()
-                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                    val outerRadius = 60.dp.toPx()
+                    withTransform({ scale(scaleX = 0.48f, scaleY = 1f, pivot = pivot) }) {
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    accent.copy(alpha = 0.30f * glowAlpha),
-                                    accent.copy(alpha = 0.10f * glowAlpha),
+                                    Color.Black.copy(alpha = 0.12f * glowAlpha),
+                                    Color.Black.copy(alpha = 0.04f * glowAlpha),
                                     Color.Transparent
                                 ),
                                 center = pivot,
@@ -134,13 +147,13 @@ internal fun ScrollHint(inUse: Boolean, stripY: Float, modifier: Modifier) {
                             center = pivot
                         )
                     }
-                    val innerRadius = 44.dp.toPx()
-                    withTransform({ scale(scaleX = 0.5f, scaleY = 1f, pivot = pivot) }) {
+                    val innerRadius = 48.dp.toPx()
+                    withTransform({ scale(scaleX = 0.45f, scaleY = 1f, pivot = pivot) }) {
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.60f * glowAlpha),
-                                    accent.copy(alpha = 0.18f * glowAlpha),
+                                    Color.White.copy(alpha = 0.52f * glowAlpha),
+                                    Color.White.copy(alpha = 0.16f * glowAlpha),
                                     Color.Transparent
                                 ),
                                 center = pivot,

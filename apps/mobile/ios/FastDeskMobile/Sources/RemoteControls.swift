@@ -103,23 +103,23 @@ struct TrackpadControls: View {
             let clampedY = min(max(36, targetY), max(36, height - 36))
             ZStack {
                 RadialGradient(
-                    colors: [Color.accentColor.opacity(0.30), Color.accentColor.opacity(0.10), .clear],
+                    colors: [Color.black.opacity(0.12), Color.black.opacity(0.04), .clear],
                     center: .center,
-                    startRadius: 2,
-                    endRadius: 68
+                    startRadius: 4,
+                    endRadius: 60
                 )
-                .frame(width: 136, height: 136)
-                .scaleEffect(x: 0.55, y: 1.0)
+                .frame(width: 120, height: 120)
+                .scaleEffect(x: 0.48, y: 1.0)
                 .position(x: proxy.size.width, y: clampedY)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.60), Color.accentColor.opacity(0.18), .clear],
+                    colors: [Color.white.opacity(0.52), Color.white.opacity(0.16), .clear],
                     center: .center,
                     startRadius: 1,
-                    endRadius: 44
+                    endRadius: 48
                 )
-                .frame(width: 88, height: 88)
-                .scaleEffect(x: 0.5, y: 1.0)
+                .frame(width: 96, height: 96)
+                .scaleEffect(x: 0.45, y: 1.0)
                 .position(x: proxy.size.width, y: clampedY)
             }
             .opacity(stripInUse ? 1 : 0)
@@ -181,12 +181,20 @@ struct TrackpadControls: View {
                         let frame = geo.frame(in: .named("streamCanvas"))
                         let rawY = (stripY ?? frame.midY) - frame.minY
                         let clampedY = min(max(12, rawY), max(12, geo.size.height - 12))
-                        RadialGradient(
-                            colors: [.primary.opacity(0.32), .primary.opacity(0.10), .clear],
-                            center: .center,
-                            startRadius: 2,
-                            endRadius: 56
-                        )
+                        ZStack {
+                            RadialGradient(
+                                colors: [.primary.opacity(0.14), .primary.opacity(0.04), .clear],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: 56
+                            )
+                            RadialGradient(
+                                colors: [Color.white.opacity(0.42), Color.white.opacity(0.12), .clear],
+                                center: .center,
+                                startRadius: 1,
+                                endRadius: 44
+                            )
+                        }
                         .frame(width: 112, height: 112)
                         .position(x: geo.size.width / 2, y: clampedY)
                         .opacity(stripInUse ? 1 : 0)
