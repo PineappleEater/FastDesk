@@ -471,6 +471,10 @@ char *fastdesk_mobile_core_get_displays(void);
 bool fastdesk_mobile_core_set_line(const char *line);
 /* While enabled, the host reports where the pointer and the caret are. False when it cannot. */
 bool fastdesk_mobile_core_watch_pointer(bool enabled);
+/* Ask the host to take over or release its virtual microphone. Returns JSON {ok, active, device_name, message}. */
+char *fastdesk_mobile_core_set_microphone(bool enabled);
+/* Send one chunk of mono 16-bit PCM microphone audio to the connected host. */
+bool fastdesk_mobile_core_send_mic_pcm(const int16_t *pcm, size_t sample_count, uint32_t sample_rate);
 /* Four floats: mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
 bool fastdesk_mobile_core_pointer(float *out);
 

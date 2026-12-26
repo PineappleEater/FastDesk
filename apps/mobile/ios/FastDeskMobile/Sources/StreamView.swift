@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 import VideoToolbox
@@ -1208,6 +1209,10 @@ struct StreamView: View {
 
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
+    @State private var micActive = false
+    @State private var micBusy = false
+    @State private var micDevice = ""
+    @State private var micLevel: Float = 0
     @State private var askingPassword = false
     /// Asked once per visit. After that the button on the lock screen does it.
     @State private var askedPassword = false
@@ -1443,6 +1448,13 @@ struct StreamView: View {
                     .allowsHitTesting(panel == nil)
             }
             if let fold = dock.fold { foldButton.modifier(Placed(fold)) }
+            if micActive && panel == nil {
+                liveMicPill
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(.top, 12)
+                    .padding(.trailing, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            }
             if let panel {
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
@@ -1493,6 +1505,8 @@ struct StreamView: View {
                 line: streamStatus?.isCoreEngine == true && streamHasVideo && activeLinkMode != "guest" ? streamStatus?.line : nil,
                 pick: pickLine, locked: streamStatus?.desktop_state == "lock_screen",
                 options: $options, core: streamStatus?.isCoreEngine == true,
+                micActive: micActive, micBusy: micBusy, micDevice: micDevice, micLevel: micLevel,
+                toggleMic: { toggleMicrophone() },
                 baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken,
                 open: { closePanel(); tool = $0 },
                 unlock: { closePanel(); unlock(askAgain: $0) },
@@ -1660,6 +1674,9 @@ struct StreamView: View {
                 focusTriggerToken &+= 1
             } else {
                 releaseInputState()
+                if phase == .background && micActive {
+                    turnOffMicrophone(notifyHost: true)
+                }
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
@@ -2084,6 +2101,9 @@ struct StreamView: View {
     }
 
     private func stopLiveStream(keepPicture: Bool = false) {
+        if micActive {
+            turnOffMicrophone(notifyHost: false)
+        }
         syncStreamAudio(active: false)
         releaseInputState()
         inputSession.suspend()
@@ -2116,6 +2136,92 @@ struct StreamView: View {
         audioGeneration = next == 0 ? nil : next
         if next != 0 {
             StreamAudioPlayer.shared.start(generation: next, muted: streamAudioMuted)
+        }
+    }
+
+    private var liveMicPill: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            toggleMicrophone()
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 8, height: 8)
+                    .scaleEffect(1.0 + CGFloat(micLevel) * 0.45)
+                    .animation(.easeOut(duration: 0.1), value: micLevel)
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.red)
+                Text(mobileActionLabel("麦克风", "Mic"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .remoteSurface(Capsule(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .disabled(micBusy)
+        .accessibilityLabel(mobileActionLabel("关闭远程麦克风", "Stop remote microphone"))
+        .accessibilityIdentifier("stream.mic.pill")
+    }
+
+    private func toggleMicrophone() {
+        guard !micBusy else { return }
+        if micActive {
+            turnOffMicrophone(notifyHost: true)
+            return
+        }
+        micBusy = true
+        Task { @MainActor in
+            let granted = await withCheckedContinuation { cont in
+                AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                    cont.resume(returning: ok)
+                }
+            }
+            guard granted else {
+                micBusy = false
+                flash(mobileActionLabel("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"))
+                return
+            }
+            do {
+                let res = try await RustCoreBridge.coreSetMicrophone(enabled: true)
+                micBusy = false
+                if res.active {
+                    micActive = true
+                    micDevice = res.deviceName
+                    let gen = audioGeneration ?? RustCoreBridge.coreAudioGeneration()
+                    StreamAudioPlayer.shared.setMicEnabled(true, generation: gen) { level in
+                        Task { @MainActor in micLevel = level }
+                    }
+                    let label = res.deviceName.isEmpty
+                        ? mobileActionLabel("已接管电脑麦克风", "Computer microphone active")
+                        : mobileActionLabel("已接管电脑麦克风（\(res.deviceName)）", "Using \(res.deviceName)")
+                    flash(label)
+                } else {
+                    flash(res.message.isEmpty
+                          ? mobileActionLabel("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
+                          : res.message)
+                }
+            } catch {
+                micBusy = false
+                flash(error.localizedDescription)
+            }
+        }
+    }
+
+    private func turnOffMicrophone(notifyHost: Bool) {
+        let gen = audioGeneration ?? 0
+        StreamAudioPlayer.shared.setMicEnabled(false, generation: gen)
+        micActive = false
+        micDevice = ""
+        micLevel = 0
+        guard notifyHost else { return }
+        micBusy = true
+        Task { @MainActor in
+            _ = try? await RustCoreBridge.coreSetMicrophone(enabled: false)
+            micBusy = false
         }
     }
 

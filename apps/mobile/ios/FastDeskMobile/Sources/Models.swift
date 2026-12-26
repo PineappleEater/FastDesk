@@ -462,6 +462,7 @@ struct CoreConnectResult: Codable, Equatable {
     var displays: [RemoteDisplayInfo]?
     var supports_virtual_display: Bool?
     var supports_privacy_screen: Bool?
+    var supports_microphone: Bool?
     var pre_unlock_attempted: Bool?
     var pre_unlock_ok: Bool?
     var deferred_display_pending: Bool?
@@ -486,9 +487,21 @@ struct CoreDisplaysSnapshotModel: Codable, Equatable {
     var privacy_screen: Bool?
     var supports_virtual_display: Bool?
     var supports_privacy_screen: Bool?
+    var supports_microphone: Bool?
+    var mic_active: Bool?
+    var mic_device: String?
+    var mic_message: String?
     var desktop_state: String?
     var last_unlock_ok: Bool?
     var last_unlock_message: String?
+    var error: String?
+}
+
+struct CoreMicResp: Codable {
+    var ok: Bool
+    var active: Bool?
+    var device_name: String?
+    var message: String?
     var error: String?
 }
 

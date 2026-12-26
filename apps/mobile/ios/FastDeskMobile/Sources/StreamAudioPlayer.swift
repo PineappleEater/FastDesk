@@ -16,8 +16,11 @@ final class StreamAudioPlayer: @unchecked Sendable {
     // All mutable state, including playback buffers, belongs to the serial queue.
     private var generation: UInt64 = 0
     private var muted = false
+    private var micEnabled = false
     private var timer: DispatchSourceTimer?
     private var playback: Playback?
+    private var micCapture: MicCapture?
+    private var onMicLevel: ((Float) -> Void)?
     private var retryPlaybackAfter = DispatchTime.now()
     private var packet = [UInt8](repeating: 0, count: StreamAudioPlayer.maximumPacketBytes)
     private var packetLength = 0
@@ -50,6 +53,47 @@ final class StreamAudioPlayer: @unchecked Sendable {
         }
     }
 
+    func setMicEnabled(_ enabled: Bool, generation: UInt64, onLevel: ((Float) -> Void)? = nil) {
+        queue.async {
+            guard generation == 0 || self.generation == generation || self.generation == 0 else { return }
+            if enabled && self.generation == 0 {
+                self.generation = generation
+            }
+            self.onMicLevel = enabled ? onLevel : nil
+            if self.micEnabled == enabled && (enabled == (self.micCapture != nil)) {
+                return
+            }
+            self.micEnabled = enabled
+            // Restart playback cleanly whenever audio session category switches (.playback <-> .playAndRecord).
+            if let existing = self.playback {
+                existing.stop(deactivateSession: false)
+                self.playback = nil
+                self.packetLength = 0
+                self.retryPlaybackAfter = .now()
+            }
+            if enabled {
+                self.micCapture?.stop(deactivateSession: false)
+                self.micCapture = nil
+                do {
+                    self.micCapture = try MicCapture(log: self.log) { level in
+                        onLevel?(level)
+                    }
+                } catch {
+                    self.log.error("Mic capture unavailable: \(String(describing: error), privacy: .public)")
+                    self.micEnabled = false
+                    onLevel?(0)
+                }
+            } else {
+                self.micCapture?.stop(deactivateSession: self.playback == nil && self.muted)
+                self.micCapture = nil
+                onLevel?(0)
+                if !self.muted {
+                    try? Self.configureSession(voiceMode: false)
+                }
+            }
+        }
+    }
+
     func stop(generation: UInt64) {
         queue.async {
             guard self.generation == generation else { return }
@@ -69,14 +113,36 @@ final class StreamAudioPlayer: @unchecked Sendable {
     private func stopPolling() {
         timer?.cancel()
         timer = nil
-        playback?.stop()
+        playback?.stop(deactivateSession: micCapture == nil)
         playback = nil
         packetLength = 0
     }
 
     private func stopOnQueue() {
         generation = 0
+        micEnabled = false
+        micCapture?.stop(deactivateSession: false)
+        micCapture = nil
+        let cb = onMicLevel
+        onMicLevel = nil
+        cb?(0)
         stopPolling()
+    }
+
+    fileprivate static func configureSession(voiceMode: Bool) throws {
+        let session = AVAudioSession.sharedInstance()
+        if voiceMode {
+            try session.setCategory(
+                .playAndRecord,
+                mode: .voiceChat,
+                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
+            )
+            try? session.setPreferredSampleRate(48_000)
+            try? session.setPreferredIOBufferDuration(0.020)
+        } else {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
+        try session.setActive(true)
     }
 
     /// Parses the RFC 6716 §3.1/§3.2 Opus TOC byte (and code-3 frame count byte) into
@@ -130,7 +196,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
 
         autoreleasepool {
             if let playback, !playback.isRunning {
-                playback.stop()
+                playback.stop(deactivateSession: micCapture == nil)
                 self.playback = nil
                 packetLength = 0
             }
@@ -153,7 +219,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
                         continue
                     }
                     do {
-                        playback = try Playback(initialFramesPerPacket: framesPerPacket, log: log)
+                        playback = try Playback(initialFramesPerPacket: framesPerPacket, voiceMode: micEnabled, log: log)
                     } catch {
                         log.error("Stream audio playback unavailable: \(String(describing: error), privacy: .public)")
                         retryPlaybackAfter = .now() + .seconds(2)
@@ -222,7 +288,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
             return nil
         }
 
-        init(initialFramesPerPacket: AVAudioFrameCount, log: Logger) throws {
+        init(initialFramesPerPacket: AVAudioFrameCount, voiceMode: Bool, log: Logger) throws {
             guard let pcm = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2),
                   let setup = Self.makeConverter(framesPerPacket: initialFramesPerPacket, pcmFormat: pcm) else {
                 throw SetupError.opusConverterUnavailable
@@ -240,15 +306,13 @@ final class StreamAudioPlayer: @unchecked Sendable {
             self.log = log
             availableIndices = Array(buffers.indices)
 
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try session.setActive(true)
+            try StreamAudioPlayer.configureSession(voiceMode: voiceMode)
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: pcm)
             do {
                 try engine.start()
             } catch {
-                try? session.setActive(false)
+                if !voiceMode { try? AVAudioSession.sharedInstance().setActive(false) }
                 throw error
             }
         }
@@ -269,10 +333,12 @@ final class StreamAudioPlayer: @unchecked Sendable {
             return true
         }
 
-        func stop() {
+        func stop(deactivateSession: Bool = true) {
             player.stop()
             engine.stop()
-            try? AVAudioSession.sharedInstance().setActive(false)
+            if deactivateSession {
+                try? AVAudioSession.sharedInstance().setActive(false)
+            }
         }
 
         func enqueue(
@@ -340,6 +406,108 @@ final class StreamAudioPlayer: @unchecked Sendable {
                 player.play()
             }
             return supplied
+        }
+    }
+
+    // Captures phone microphone with hardware voice-processing AEC, resamples to 24 kHz mono
+    // Int16 PCM, and streams 20 ms (480-sample) packets over QUIC to the host virtual microphone.
+    private final class MicCapture: @unchecked Sendable {
+        private static let targetSampleRate: Double = 24_000
+        private static let chunkSamples = 480 // 20 ms at 24 kHz
+
+        private let engine = AVAudioEngine()
+        private let targetFormat: AVAudioFormat
+        private let converter: AVAudioConverter
+        private let log: Logger
+        private let onLevel: (Float) -> Void
+        private var pending: [Int16] = []
+        private var lastLevelAt = DispatchTime.now()
+        private var stopped = false
+
+        init(log: Logger, onLevel: @escaping (Float) -> Void) throws {
+            self.log = log
+            self.onLevel = onLevel
+            try StreamAudioPlayer.configureSession(voiceMode: true)
+            let input = engine.inputNode
+            try? input.setVoiceProcessingEnabled(true)
+            let hwFormat = input.outputFormat(forBus: 0)
+            guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0,
+                  let target = AVAudioFormat(
+                    commonFormat: .pcmFormatInt16,
+                    sampleRate: Self.targetSampleRate,
+                    channels: 1,
+                    interleaved: true
+                  ),
+                  let conv = AVAudioConverter(from: hwFormat, to: target) else {
+                throw NSError(domain: "FastDeskMic", code: -1, userInfo: [NSLocalizedDescriptionKey: "Unsupported microphone format"])
+            }
+            self.targetFormat = target
+            self.converter = conv
+            pending.reserveCapacity(Self.chunkSamples * 2)
+
+            input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
+                self?.handle(buffer)
+            }
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                input.removeTap(onBus: 0)
+                throw error
+            }
+        }
+
+        private func handle(_ buffer: AVAudioPCMBuffer) {
+            guard !stopped, buffer.frameLength > 0 else { return }
+            let ratio = Self.targetSampleRate / max(1.0, buffer.format.sampleRate)
+            let cap = max(64, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
+            guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: cap) else { return }
+            var supplied = false
+            var convErr: NSError?
+            let status = converter.convert(to: outBuf, error: &convErr) { _, outStatus in
+                if supplied {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                supplied = true
+                outStatus.pointee = .haveData
+                return buffer
+            }
+            guard status != .error, outBuf.frameLength > 0, let data = outBuf.int16ChannelData?[0] else { return }
+            let count = Int(outBuf.frameLength)
+            var sumSq: Double = 0
+            for i in 0..<count {
+                let s = data[i]
+                pending.append(s)
+                let f = Double(s) / 32768.0
+                sumSq += f * f
+            }
+            while pending.count >= Self.chunkSamples {
+                pending.withUnsafeBufferPointer { ptr in
+                    if let base = ptr.baseAddress {
+                        RustCoreBridge.coreSendMicPcm(base, count: Self.chunkSamples, sampleRate: UInt32(Self.targetSampleRate))
+                    }
+                }
+                pending.removeFirst(Self.chunkSamples)
+            }
+            let now = DispatchTime.now()
+            if now >= lastLevelAt + .milliseconds(80) {
+                lastLevelAt = now
+                let rms = sqrt(sumSq / Double(max(1, count)))
+                let normalized = Float(min(1.0, max(0.0, rms * 5.0)))
+                onLevel(normalized)
+            }
+        }
+
+        func stop(deactivateSession: Bool) {
+            guard !stopped else { return }
+            stopped = true
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            pending.removeAll(keepingCapacity: false)
+            if deactivateSession {
+                try? AVAudioSession.sharedInstance().setActive(false)
+            }
         }
     }
 }

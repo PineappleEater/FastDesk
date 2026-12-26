@@ -153,6 +153,19 @@ extern "C" {
     fn fd_host_win_key(vk: u16, down: bool, ml_mods: u8);
     fn fd_host_win_reset_input();
     fn fd_host_win_lock_workstation();
+    fn fd_host_win_mic_start(
+        out_name: *mut c_char,
+        out_name_cap: usize,
+        out_err: *mut c_char,
+        out_err_cap: usize,
+    ) -> i32;
+    fn fd_host_win_mic_push(
+        sample_rate: u32,
+        channels: u8,
+        pcm: *const i16,
+        sample_count: usize,
+    );
+    fn fd_host_win_mic_stop();
     fn fd_host_win_unlock_desktop(utf16_pass: *const u16, len: usize) -> bool;
     fn fd_host_win_is_session_locked() -> i32;
     fn fd_host_win_wake_display();
@@ -940,6 +953,7 @@ struct WinCoreEncoderSession {
     secondary_display: bool,
     /// The display is released once: a late `Drop` must not touch a newer session's display.
     display_released: AtomicBool,
+    mic_owned: AtomicBool,
 }
 
 /// Restore the physical displays if an ended session's virtual display is still being kept.
@@ -962,6 +976,9 @@ impl WinCoreEncoderSession {
         };
         if !ptr.is_null() {
             unsafe { fd_host_win_capture_stop(ptr) };
+        }
+        if self.mic_owned.swap(false, Ordering::AcqRel) {
+            unsafe { fd_host_win_mic_stop() };
         }
         // Only the primary session owns virtual display & privacy curtain lifecycle; closing an
         // auxiliary monitor window MUST NEVER disturb VDD or primary display topology!
@@ -1451,6 +1468,45 @@ impl CoreEncoderSession for WinCoreEncoderSession {
         self.stop_session(0);
     }
 
+    fn set_microphone(&self, enabled: bool) -> Result<String, String> {
+        if enabled {
+            let mut name = [0 as c_char; 256];
+            let mut err = [0 as c_char; 512];
+            let ok = unsafe {
+                fd_host_win_mic_start(name.as_mut_ptr(), name.len(), err.as_mut_ptr(), err.len())
+            };
+            if ok != 0 {
+                self.mic_owned.store(true, Ordering::Release);
+                let s = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned();
+                Ok(s)
+            } else {
+                let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned();
+                Err(if msg.is_empty() {
+                    "无法启动虚拟麦克风".into()
+                } else {
+                    msg
+                })
+            }
+        } else {
+            if self.mic_owned.swap(false, Ordering::AcqRel) {
+                unsafe { fd_host_win_mic_stop() };
+            }
+            Ok(String::new())
+        }
+    }
+
+    fn push_mic_audio(&self, sample_rate: u32, channels: u8, pcm16: &[i16]) {
+        if self.mic_owned.load(Ordering::Acquire) && !pcm16.is_empty() {
+            unsafe {
+                fd_host_win_mic_push(sample_rate, channels, pcm16.as_ptr(), pcm16.len());
+            }
+        }
+    }
+
     fn stop_keeping_display(&self) {
         self.stop_session(KEEP_DISPLAY_MS);
     }
@@ -1527,6 +1583,7 @@ impl CoreMediaBackend for WinCoreBackend {
             supports_input_seq: true,
             supports_clipboard: true,
             supports_pointer: true,
+            supports_microphone: true,
         }
     }
 
@@ -1683,6 +1740,7 @@ impl CoreMediaBackend for WinCoreBackend {
                         deferred_display: Mutex::new(None),
                         secondary_display: true,
                         display_released: AtomicBool::new(false),
+                        mic_owned: AtomicBool::new(false),
                     }),
                 ));
             }
@@ -1826,6 +1884,7 @@ impl CoreMediaBackend for WinCoreBackend {
                     deferred_display: Mutex::new(deferred_display),
                     secondary_display: false,
                     display_released: AtomicBool::new(false),
+                    mic_owned: AtomicBool::new(false),
                 }),
             ))
         }

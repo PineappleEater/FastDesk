@@ -1283,6 +1283,7 @@ mod tests {
                 supports_vfr: true,
                 supports_clipboard: false,
                 supports_pointer: false,
+                supports_microphone: false,
             },
             negotiated: StreamSpec::default(),
             displays: vec![RemoteDisplayInfo {
@@ -1512,6 +1513,7 @@ mod tests {
                                 supports_vfr: true,
                                 supports_clipboard: hello.client_name != "Test legacy Core",
                                 supports_pointer: false,
+                                supports_microphone: false,
                             },
                             negotiated: hello.requested.clone(),
                             displays: vec![

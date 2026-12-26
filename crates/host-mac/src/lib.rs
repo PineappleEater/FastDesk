@@ -143,6 +143,19 @@ extern "C" {
     fn fd_host_mac_probe_hevc444() -> bool;
     fn fd_host_mac_has_screen_permission() -> bool;
     fn fd_host_mac_has_accessibility_permission() -> bool;
+    fn fd_host_mac_mic_start(
+        out_name: *mut c_char,
+        out_name_cap: usize,
+        out_err: *mut c_char,
+        out_err_cap: usize,
+    ) -> i32;
+    fn fd_host_mac_mic_push(
+        sample_rate: u32,
+        channels: u8,
+        pcm: *const i16,
+        sample_count: usize,
+    );
+    fn fd_host_mac_mic_stop();
 
     fn fd_host_mac_vdisplay_supported() -> bool;
     fn fd_host_mac_vdisplay_id() -> u32;
@@ -657,6 +670,7 @@ struct MacCoreEncoderSession {
     cur_dims: Mutex<(u32, u32, u32)>,
     capture_audio: bool,
     input_tx: std::sync::mpsc::Sender<MacInputCmd>,
+    mic_owned: AtomicBool,
 }
 
 #[cfg(target_os = "macos")]
@@ -923,9 +937,51 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         Ok(())
     }
 
+    fn set_microphone(&self, enabled: bool) -> Result<String, String> {
+        if enabled {
+            let mut name = [0 as c_char; 256];
+            let mut err = [0 as c_char; 512];
+            let ok = unsafe {
+                fd_host_mac_mic_start(name.as_mut_ptr(), name.len(), err.as_mut_ptr(), err.len())
+            };
+            if ok != 0 {
+                self.mic_owned.store(true, Ordering::Release);
+                let s = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned();
+                Ok(s)
+            } else {
+                let msg = unsafe { std::ffi::CStr::from_ptr(err.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned();
+                Err(if msg.is_empty() {
+                    "无法启动虚拟麦克风".into()
+                } else {
+                    msg
+                })
+            }
+        } else {
+            if self.mic_owned.swap(false, Ordering::AcqRel) {
+                unsafe { fd_host_mac_mic_stop() };
+            }
+            Ok(String::new())
+        }
+    }
+
+    fn push_mic_audio(&self, sample_rate: u32, channels: u8, pcm16: &[i16]) {
+        if self.mic_owned.load(Ordering::Acquire) && !pcm16.is_empty() {
+            unsafe {
+                fd_host_mac_mic_push(sample_rate, channels, pcm16.as_ptr(), pcm16.len());
+            }
+        }
+    }
+
     fn stop(&self) {
         let _reconfig = self.reconfig_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.stopped.store(true, Ordering::Release);
+        if self.mic_owned.swap(false, Ordering::AcqRel) {
+            unsafe { fd_host_mac_mic_stop() };
+        }
         // Take old capture pointer and DROP `self.raw` guard BEFORE calling `fd_host_mac_capture_stop`
         // to break the AB-BA deadlock with in-flight VT callbacks invoking `force_idr()`.
         let old_ptr = {
@@ -943,6 +999,9 @@ impl CoreEncoderSession for MacCoreEncoderSession {
     fn stop_keeping_display(&self) {
         let _reconfig = self.reconfig_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.stopped.store(true, Ordering::Release);
+        if self.mic_owned.swap(false, Ordering::AcqRel) {
+            unsafe { fd_host_mac_mic_stop() };
+        }
         let old_ptr = {
             let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
             let ptr = *g;
@@ -1016,6 +1075,7 @@ impl CoreMediaBackend for MacCoreBackend {
             supports_input_seq: true,
             supports_clipboard: true,
             supports_pointer: true,
+            supports_microphone: true,
         }
     }
 
@@ -1196,6 +1256,7 @@ impl CoreMediaBackend for MacCoreBackend {
                     cur_dims: Mutex::new((enc_w, enc_h, enc_fps)),
                     capture_audio,
                     input_tx: self.input_tx.clone(),
+                    mic_owned: AtomicBool::new(false),
                 }),
             ))
         }
@@ -1286,6 +1347,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_backend_advertises_virtual_display_capability() {
-        assert!(MacCoreBackend::new("test".into()).capabilities().supports_virtual_display);
+        let caps = MacCoreBackend::new("test".into()).capabilities();
+        assert!(caps.supports_virtual_display);
+        assert!(caps.supports_microphone);
     }
 }

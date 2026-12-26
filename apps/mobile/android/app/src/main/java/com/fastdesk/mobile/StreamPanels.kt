@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -131,12 +132,14 @@ internal enum class StreamTool { TERMINAL, FILES, CLIPBOARD, GESTURES }
 @Composable
 internal fun ControlPanel(
     peer: PeerDevice, route: String, line: LineStatus?, pickLine: (StreamLine) -> Unit, options: StreamSessionOptions, locked: Boolean,
+    core: Boolean, micActive: Boolean, micBusy: Boolean, micDevice: String, micLevel: Float, toggleMic: () -> Unit,
     togglePrivacy: () -> Unit, togglePhoneSound: () -> Unit, toggleComputerSound: () -> Unit,
     lock: () -> Unit, unlock: (askAgain: Boolean) -> Unit, tasks: () -> Unit,
     open: (StreamTool) -> Unit, power: (PowerAction) -> Unit, disconnect: () -> Unit
 ) {
     val mac = peer.isMacOs()
     val phone = deviceWord()
+    val view = LocalView.current
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(peer.hostname, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(listOfNotNull(route.ifEmpty { null }, line?.note).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
@@ -146,6 +149,76 @@ internal fun ControlPanel(
     if (line != null) {
         val lines = StreamLine.choices(peer.direct_addrs)
         Segments(lines.map { it.title }, lines.indexOf(line.line), Modifier.semantics { contentDescription = words("线路", "Route") }) { pickLine(lines[it]) }
+    }
+    if (core) {
+        val red = Color(0xFFDB3630)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Corner.medium)
+                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable(enabled = !micBusy, role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    toggleMic()
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        val s = if (micActive) 1f + micLevel * 0.14f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(if (micActive) red else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (micActive) Icons.Outlined.Mic else Icons.Outlined.MicNone,
+                    contentDescription = null,
+                    tint = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                    else words("接管电脑麦克风", "Use phone as computer mic"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                    else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (micBusy) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (micActive) red else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (micActive) words("关闭", "Stop") else words("开启", "Start"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
     }
     val tiles = listOf<@Composable (Modifier) -> Unit>(
         { PanelTile(Icons.Outlined.VisibilityOff, words("防窥", "Privacy"), it, options.privacyScreen, onClick = togglePrivacy) },

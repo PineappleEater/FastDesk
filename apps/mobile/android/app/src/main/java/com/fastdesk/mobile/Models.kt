@@ -393,9 +393,22 @@ data class CoreDisplaysSnapshotResp(
     val privacy_screen: Boolean = false,
     val supports_virtual_display: Boolean = false,
     val supports_privacy_screen: Boolean = false,
+    val supports_microphone: Boolean = false,
+    val mic_active: Boolean = false,
+    val mic_device: String = "",
+    val mic_message: String = "",
     val desktop_state: String = "normal",
     val last_unlock_ok: Boolean? = null,
     val last_unlock_message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class CoreMicResp(
+    val ok: Boolean = false,
+    val active: Boolean = false,
+    val device_name: String = "",
+    val message: String = "",
     val error: String? = null
 )
 

@@ -189,6 +189,11 @@ struct ControlPanel: View {
     let locked: Bool
     @Binding var options: StreamSessionOptions
     let core: Bool
+    let micActive: Bool
+    let micBusy: Bool
+    let micDevice: String
+    let micLevel: Float
+    let toggleMic: () -> Void
     let baseURL: String
     let trustToken: String
     let open: (StreamTool) -> Void
@@ -213,6 +218,9 @@ struct ControlPanel: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("stream.line")
             }
+            if core {
+                micRow
+            }
             // One grid of four columns, so the row at the bottom lines up with the tiles.
             let large = typeSize.isAccessibilitySize
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -234,6 +242,65 @@ struct ControlPanel: View {
 
     private var privacy: some View {
         PanelTile(icon: "eye.slash", title: mobileActionLabel("防窥", "Privacy"), on: options.privacyScreen, action: togglePrivacy)
+    }
+
+    private var micRow: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            toggleMic()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(micActive ? Color.red : Color.primary.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                        .scaleEffect(micActive ? 1.0 + CGFloat(micLevel) * 0.14 : 1.0)
+                        .animation(.easeOut(duration: 0.1), value: micLevel)
+                    Image(systemName: micActive ? "mic.fill" : "mic")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(micActive ? Color.white : Color.primary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(micActive
+                         ? mobileActionLabel("正在接管电脑麦克风", "Using phone as computer mic")
+                         : mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(micActive
+                         ? (micDevice.isEmpty
+                            ? mobileActionLabel("点击关闭并恢复原麦克风", "Tap to stop and restore")
+                            : micDevice)
+                         : mobileActionLabel("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if micBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(micActive ? mobileActionLabel("关闭", "Stop") : mobileActionLabel("开启", "Start"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(micActive ? Color.white : Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(micActive ? Color.red : Color.primary.opacity(0.10), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                (micActive ? Color.red.opacity(0.14) : Color.primary.opacity(0.08)),
+                in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(micBusy)
+        .accessibilityLabel(mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
+        .accessibilityValue(micActive ? mobileActionLabel("已开启", "On") : mobileActionLabel("未开启", "Off"))
+        .accessibilityIdentifier("stream.mic")
     }
 
     private var phoneSound: some View {
