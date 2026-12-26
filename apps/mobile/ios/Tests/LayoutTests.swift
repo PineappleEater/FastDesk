@@ -14,6 +14,23 @@ enum LayoutTests {
             == DesktopSize(width: 1920, height: 1240))
         precondition(DesktopSize.matching(canvas: CGSize(width: 0, height: 0), landscape: false, separate: true, limit: 1920) == nil)
         let video = CGSize(width: 1920, height: 1080)
+        // The keys divide the pad beside its strip. Everything else is the pad or the picture.
+        let upright = TrackpadLayout(in: phone, video: video, zoom: 1, landscape: false)
+        precondition(upright.keys > 44)
+        for (x, y, place) in [(20, 859, PadPlace.leftKey), (190, 859, .leftKey), (210, 859, .rightKey), (370, 859, .rightKey),
+                              (390, 859, .strip), (390, 640, .strip), (20, 780, nil), (20, 100, nil), (430, 100, nil)] {
+            precondition(upright.place(at: CGPoint(x: x, y: y), in: phone) == place, "\(x) \(y)")
+        }
+        let wide = TrackpadLayout(in: landscape, video: video, zoom: 1, landscape: true)
+        for (x, y) in [(800, 40), (800, 200), (800, 400)] {
+            precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "\(x) \(y)")
+        }
+        for (x, y) in [(740, 419), (100, 419)] {
+            precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == nil)
+        }
+        precondition(TrackpadLayout(in: phone, video: video, zoom: 1, landscape: false, typing: true).keys == 0)
+        precondition(TrackpadLayout(in: phone, video: video, zoom: 1, enabled: false, landscape: false)
+            .place(at: CGPoint(x: 20, y: 859), in: phone) == nil)
         let before = TypingViewport(zoom: 1, pan: CGPoint(x: 0, y: 0), picture: CGSize(width: 592, height: 333))
         let input = CGSize(width: 592, height: 174)
         for end in [0.0, 0.1, 0.5, 0.8, 1.0] {

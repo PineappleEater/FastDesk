@@ -16,28 +16,12 @@ struct WheelProjection {
         remaining = CGPoint(x: velocity.x * factor, y: velocity.y * factor)
     }
 
-    init(distance: CGPoint, rate: CGFloat) {
-        self.rate = rate
-        remaining = distance
-    }
-
     mutating func advance(seconds: TimeInterval) -> CGPoint {
         let before = remaining
         let fraction = CGFloat(pow(Double(rate), max(0, seconds) * 1000))
         remaining.x *= fraction
         remaining.y *= fraction
         return CGPoint(x: before.x - remaining.x, y: before.y - remaining.y)
-    }
-}
-
-/// Whole wheel steps for a drag. Slow movement adds up instead of rounding away.
-struct StripTravel {
-    private var sent = 0
-
-    mutating func step(to total: CGFloat) -> Int16 {
-        let step = Int16(clamping: Int(total.rounded(.towardZero)) - sent)
-        sent += Int(step)
-        return step
     }
 }
 

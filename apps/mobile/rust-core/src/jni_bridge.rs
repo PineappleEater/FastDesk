@@ -669,6 +669,45 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetPointerSpeed(
     }
 }
 
+/// Call before a finger begins on the left key (1), the right key (2) or the scroll strip (3).
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchLand(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    id: jint,
+    place: jint,
+) {
+    if let (Some(t), Some(place)) = (
+        unsafe { (handle as *mut TouchInputTranslator).as_mut() },
+        crate::touch::Place::from_code(place as u8),
+    ) {
+        t.land(id as u32, place);
+    }
+}
+
+/// See `TouchInputTranslator::state_code`.
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchState(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+) -> jint {
+    unsafe { (handle as *const TouchInputTranslator).as_ref() }.map_or(0, |t| t.state_code() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetRemoteMac(
+    _env: JNIEnv,
+    _cls: JClass,
+    handle: jlong,
+    mac: jboolean,
+) {
+    if let Some(t) = unsafe { (handle as *mut TouchInputTranslator).as_mut() } {
+        t.remote_mac = mac == JNI_TRUE;
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchProcessJson(
     mut env: JNIEnv,
@@ -700,23 +739,6 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchTickLongPressJso
         return ret_str(&mut env, "[]".into());
     };
     let events = t.tick_long_press(now_ms.max(0) as u64);
-    ret_str(
-        &mut env,
-        serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),
-    )
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_touchSetDragLockJson(
-    mut env: JNIEnv,
-    _cls: JClass,
-    handle: jlong,
-    enabled: jboolean,
-) -> jstring {
-    let Some(t) = (unsafe { (handle as *mut TouchInputTranslator).as_mut() }) else {
-        return ret_str(&mut env, "[]".into());
-    };
-    let events = t.set_drag_lock(enabled == JNI_TRUE);
     ret_str(
         &mut env,
         serde_json::to_string(&events).unwrap_or_else(|_| "[]".into()),

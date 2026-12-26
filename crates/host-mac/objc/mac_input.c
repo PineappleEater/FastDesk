@@ -11,6 +11,7 @@ static os_unfair_lock g_input_lock = OS_UNFAIR_LOCK_INIT;
 static double g_mouse_x = 0.0;
 static double g_mouse_y = 0.0;
 static bool g_mouse_init = false;
+static uint64_t g_last_rel_ms = 0;
 static uint32_t g_btn_mask = 0; // bit 0=left, bit 1=right, bit 2=middle
 static uint64_t g_last_click_ms = 0;
 static double g_last_click_x = 0.0;
@@ -91,10 +92,25 @@ static void ensure_mouse_pos_locked(void) {
     }
 }
 
+static void sync_mouse_pos_for_rel_locked(uint64_t t) {
+    if (!g_mouse_init || (t - g_last_rel_ms) > 120) {
+        CGEventRef ev = CGEventCreate(NULL);
+        if (ev) {
+            CGPoint pt = CGEventGetLocation(ev);
+            g_mouse_x = pt.x;
+            g_mouse_y = pt.y;
+            CFRelease(ev);
+        }
+        g_mouse_init = true;
+    }
+    g_last_rel_ms = t;
+}
+
 static void post_mouse_motion_locked(double x, double y) {
     g_mouse_x = x;
     g_mouse_y = y;
     g_mouse_init = true;
+    g_last_rel_ms = now_ms();
     CGPoint pt = CGPointMake(x, y);
 
     CGEventType ty = kCGEventMouseMoved;
@@ -160,13 +176,67 @@ void fd_host_mac_mouse_move_abs(int16_t x, int16_t y, int16_t ref_w, int16_t ref
     fd_host_mac_mouse_move_abs_for_display(0, x, y, ref_w, ref_h);
 }
 
-void fd_host_mac_mouse_move_rel(int16_t dx, int16_t dy) {
+void fd_host_mac_mouse_move_rel_for_display(
+    uint32_t display_id,
+    int16_t dx,
+    int16_t dy,
+    int32_t ref_w,
+    int32_t ref_h
+) {
     double min_x, min_y, max_x, max_y;
     get_all_displays_union_bounds(&min_x, &min_y, &max_x, &max_y);
+
     os_unfair_lock_lock(&g_input_lock);
-    ensure_mouse_pos_locked();
-    double tx = clamp_d(g_mouse_x + (double)dx, min_x, max_x);
-    double ty = clamp_d(g_mouse_y + (double)dy, min_y, max_y);
+    sync_mouse_pos_for_rel_locked(now_ms());
+    CGPoint cur = CGPointMake(g_mouse_x, g_mouse_y);
+    CGDirectDisplayID target = display_id != 0 ? (CGDirectDisplayID)display_id : kCGNullDirectDisplay;
+    if (target == kCGNullDirectDisplay) {
+        CGDirectDisplayID hit = kCGNullDirectDisplay;
+        uint32_t cnt = 0;
+        if (CGGetDisplaysWithPoint(cur, 1, &hit, &cnt) == kCGErrorSuccess && cnt > 0) {
+            target = hit;
+        } else {
+            target = CGMainDisplayID();
+        }
+    }
+    CGRect b = CGDisplayBounds(target);
+    double step_x = (double)dx;
+    double step_y = (double)dy;
+    if (ref_w > 0 && ref_h > 0 && b.size.width > 1.0 && b.size.height > 1.0) {
+        double rw = (double)ref_w;
+        double rh = (double)ref_h;
+        double src_aspect = b.size.width / b.size.height;
+        double dst_aspect = rw / rh;
+        double content_w = rw, content_h = rh;
+        if (dst_aspect > src_aspect + 0.001) {
+            content_w = rh * src_aspect;
+        } else if (dst_aspect + 0.001 < src_aspect) {
+            content_h = rw / src_aspect;
+        }
+        step_x = (double)dx * (b.size.width / (content_w > 1.0 ? content_w : 1.0));
+        step_y = (double)dy * (b.size.height / (content_h > 1.0 ? content_h : 1.0));
+    } else if (b.size.width > 1.0) {
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target);
+        double px_scale = 1.0;
+        if (mode) {
+            size_t pw = CGDisplayModeGetPixelWidth(mode);
+            if ((double)pw > b.size.width * 1.2) {
+                px_scale = (double)pw / b.size.width;
+            }
+            CFRelease(mode);
+        }
+        step_x = (double)dx / px_scale;
+        step_y = (double)dy / px_scale;
+    }
+
+    double tx, ty;
+    if (display_id != 0 && b.size.width > 1.0 && b.size.height > 1.0 && CGRectContainsPoint(b, cur)) {
+        tx = clamp_d(g_mouse_x + step_x, b.origin.x, b.origin.x + b.size.width - 1.0);
+        ty = clamp_d(g_mouse_y + step_y, b.origin.y, b.origin.y + b.size.height - 1.0);
+    } else {
+        tx = clamp_d(g_mouse_x + step_x, min_x, max_x);
+        ty = clamp_d(g_mouse_y + step_y, min_y, max_y);
+    }
     g_mouse_x = tx;
     g_mouse_y = ty;
     g_mouse_init = true;
@@ -180,12 +250,16 @@ void fd_host_mac_mouse_move_rel(int16_t dx, int16_t dy) {
 
     CGEventRef ev = CGEventCreateMouseEvent(get_private_event_source(), ty_ev, CGPointMake(tx, ty), btn);
     if (ev) {
-        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, (int64_t)dx);
-        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, (int64_t)dy);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, (int64_t)llround(step_x));
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, (int64_t)llround(step_y));
         CGEventSetFlags(ev, mods);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
+}
+
+void fd_host_mac_mouse_move_rel(int16_t dx, int16_t dy) {
+    fd_host_mac_mouse_move_rel_for_display(0, dx, dy, 0, 0);
 }
 
 void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
@@ -394,6 +468,15 @@ static int vk_to_mac_keycode(uint16_t vk) {
     }
 }
 
+// A keyboard marks the arrows and the function keys. Without the mark the system does not take
+// Ctrl+Up for Mission Control, Ctrl+Left for the next space or F11 for the desktop.
+static CGEventFlags key_marks(uint16_t vk) {
+    if (vk >= 0x25 && vk <= 0x28) return kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad;
+    const bool page = (vk >= 0x21 && vk <= 0x24) || vk == 0x2E;
+    const bool function = vk >= 0x70 && vk <= 0x7B;
+    return page || function ? kCGEventFlagMaskSecondaryFn : 0;
+}
+
 void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
     uint16_t k = vk & 0x00FF;
     int kc = vk_to_mac_keycode(k);
@@ -427,6 +510,7 @@ void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
         flags = g_mod_flags;
     }
     os_unfair_lock_unlock(&g_input_lock);
+    flags |= key_marks(k);
 
     CGEventRef ev = CGEventCreateKeyboardEvent(get_private_event_source(), (CGKeyCode)kc, down);
     if (ev) {

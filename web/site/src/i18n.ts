@@ -225,7 +225,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.25",
+      left: "FastDesk 0.3.26",
       tagline: "高画质开源远程桌面",
       credits: ["风景照片：", ["Raul-David Serban", PHOTO], "，", ["CC BY 3.0", CC_BY], "，有裁切。游戏画面：", ["Veloren 社区", "https://veloren.net"], "，GPL-3.0。"],
       columns: [
@@ -367,7 +367,7 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.25",
+      left: "FastDesk 0.3.26",
       tagline: "High-quality remote desktop, open source",
       credits: ["Landscape photo: ", ["Raul-David Serban", PHOTO], ", ", ["CC BY 3.0", CC_BY], ", cropped. Game picture: ", ["the Veloren community", "https://veloren.net"], ", GPL-3.0."],
       columns: [

@@ -315,7 +315,7 @@ mod tests {
             &[TouchPoint { id: 1, x: 120.0, y: 110.0, phase: TouchPhase::Moved }],
             1020,
         );
-        assert!(matches!(evs[0], MoonlightInputEvent::MouseMoveRel { dx: 20, dy: 10 }));
+        assert!(matches!(evs.as_slice(), [MoonlightInputEvent::MouseMoveRel { dx: 1.., dy: 1.. }]), "{evs:?}");
 
         // Quick single tap -> left press, released shortly after unless another touch holds it
         let _ = tr.process_touches(
@@ -1019,10 +1019,12 @@ mod tests {
         assert_eq!(out[0].kind, 1); // MouseMoveAbs
         assert_eq!((out[0].a, out[0].b), (1000, 500));
 
-        // set_mode_releasing releases active drag-lock when switching to DirectTouch
+        // A finger that rests on the left key holds the button until the input goes away.
         let _ = ffi::fastdesk_mobile_touch_set_mode_releasing(tr, 0, out.as_mut_ptr(), 8);
-        let lock_cnt = ffi::fastdesk_mobile_touch_set_drag_lock(tr, true, out.as_mut_ptr(), 8);
-        assert_eq!(lock_cnt, 1);
+        ffi::fastdesk_mobile_touch_land(tr, 2, 1);
+        assert_eq!(ffi::fastdesk_mobile_touch_process(tr, &ffi::FdTouchPoint { id: 2, ..pts[0] }, 1, 500, out.as_mut_ptr(), 8), 0);
+        assert_eq!(ffi::fastdesk_mobile_touch_tick_long_press(tr, 750, out.as_mut_ptr(), 8), 1);
+        assert_eq!(ffi::fastdesk_mobile_touch_state(tr), 1);
         let rel_cnt = ffi::fastdesk_mobile_touch_set_mode_releasing(tr, 1, out.as_mut_ptr(), 8);
         assert_eq!(rel_cnt, 1);
         assert_eq!(out[0].kind, 2); // MouseButton

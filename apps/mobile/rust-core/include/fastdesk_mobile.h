@@ -270,6 +270,14 @@ size_t fastdesk_mobile_touch_process(
     size_t out_capacity
 );
 
+/* Call before a finger begins on the left key (1), the right key (2) or the scroll strip (3). */
+void fastdesk_mobile_touch_land(FdTouchTranslator *ptr, uint32_t id, uint8_t place);
+/* Bits 0 and 1: the left and right key are down. Bit 2: a finger scrolls on the strip.
+ * From bit 8: how many fingers move the pointer, the page or the picture. */
+uint32_t fastdesk_mobile_touch_state(const FdTouchTranslator *ptr);
+/* Swipes with three fingers do what the trackpad of that computer does. */
+void fastdesk_mobile_touch_set_remote_mac(FdTouchTranslator *ptr, bool mac);
+
 /* Continues a one-finger slide on the picture after the finger lifts. */
 size_t fastdesk_mobile_touch_slide_picture(
     FdTouchTranslator *ptr,
@@ -303,13 +311,6 @@ bool fastdesk_mobile_tap_attract(const uint8_t *luma, size_t width, size_t heigh
 size_t fastdesk_mobile_touch_tick_long_press(
     FdTouchTranslator *ptr,
     uint64_t now_ms,
-    FdInputEvent *out_events_ptr,
-    size_t out_capacity
-);
-
-size_t fastdesk_mobile_touch_set_drag_lock(
-    FdTouchTranslator *ptr,
-    bool enabled,
     FdInputEvent *out_events_ptr,
     size_t out_capacity
 );

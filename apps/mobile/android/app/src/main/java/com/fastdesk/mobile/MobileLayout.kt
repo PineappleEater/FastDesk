@@ -26,6 +26,7 @@ internal class TrackpadLayout(
     width: Float, height: Float, videoWidth: Int, videoHeight: Int, zoom: Float,
     enabled: Boolean, landscape: Boolean, typing: Boolean = false
 ) {
+    private val keysShown = !landscape && !typing
     val right: Float
     val bottom: Float
     val maxVideoWidth: Float
@@ -64,17 +65,32 @@ internal class TrackpadLayout(
     /** Height of the portrait pad with its two mouse keys. */
     val surface = (bottom - DockLayout.GAP).coerceAtLeast(0f)
 
-    /** Zero while the window is too short for keys, for example above the keyboard. */
-    val keys = if (surface < 150f) 0f else (surface * 0.22f).coerceIn(44f, 56f)
+    /** Zero while typing and while the window is too short for keys. */
+    val keys = if (!keysShown || surface < 150f) 0f else (surface * 0.22f).coerceIn(44f, 56f)
 
-    /** The two keys at the bottom of the portrait pad, from the top left of a view of this size. */
-    fun mouseKeys(width: Float, height: Float): Pair<Rect, Rect>? {
-        if (keys == 0f) return null
-        val end = width - 68f
-        val middle = (12f + end) / 2
-        return Rect(12f, height - keys, middle, height) to Rect(middle, height - keys, end, height)
+    /** Beside the pad and its strip. */
+    val margin = if (right > 0f) DockLayout.GAP else 12f
+
+    /** What lies at this point of a view of this size, apart from the picture and the open pad. */
+    fun place(x: Float, y: Float, width: Float, height: Float): PadPlace? {
+        if (!visible || (x < width - right && y < height - bottom)) return null
+        val end = width - margin - STRIP
+        if (x >= end - DockLayout.GAP / 2) {
+            return PadPlace.STRIP
+        }
+        if (keys == 0f || y < height - keys) return null
+        return if (x < (margin + end - DockLayout.GAP) / 2) PadPlace.LEFT_KEY else PadPlace.RIGHT_KEY
+    }
+
+    companion object {
+        const val STRIP = 48f
+        /** The strip in landscape ends this far from the pad's upper and lower end. */
+        fun stripInset(height: Float) = minOf(68f, (height - 64f).coerceAtLeast(0f) / 2)
     }
 }
+
+/** What a finger landed on, when that is not simply the picture or the pad. */
+internal enum class PadPlace(val code: Int) { LEFT_KEY(1), RIGHT_KEY(2), STRIP(3), SIDE_LEFT_KEY(4) }
 
 internal data class DesktopSize(val width: Int, val height: Int) {
     companion object {

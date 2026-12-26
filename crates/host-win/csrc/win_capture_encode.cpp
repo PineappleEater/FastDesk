@@ -2101,10 +2101,12 @@ struct NvencEncoder {
         if (max_bps < 2000000ULL) max_bps = 2000000ULL;
         if (max_bps > 250000000ULL) max_bps = 250000000ULL;
         uint64_t avg_bps = max_bps;
-        // Tight single-frame VBV buffer prevents burst spikes & micro-stalls on P2P/relay UDP
+        // Allow 1.5x per-frame VBV up to 6 Mbit (750 KB, within the 1 MiB QUIC stream window)
+        // so 200 Mbps @ 60 fps (5 Mbit VBV) renders full-screen window switches sharp on frame 1
+        // while narrow links keep tight single-frame VBV budgets.
         uint64_t vbv_bits = ((max_bps / (uint64_t)(fps > 0 ? fps : 60)) * 3ULL) / 2ULL;
         if (vbv_bits < 400000ULL) vbv_bits = 400000ULL;
-        if (vbv_bits > 2400000ULL) vbv_bits = 2400000ULL;
+        if (vbv_bits > 6000000ULL) vbv_bits = 6000000ULL;
 
         enc_cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         enc_cfg.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
@@ -2280,7 +2282,7 @@ struct NvencEncoder {
         int eff_fps = (cur_fps >= 15 && cur_fps <= 240) ? cur_fps : 60;
         uint64_t vbv_bits = ((max_bps / (uint64_t)eff_fps) * 3ULL) / 2ULL;
         if (vbv_bits < 400000ULL) vbv_bits = 400000ULL;
-        if (vbv_bits > 2400000ULL) vbv_bits = 2400000ULL;
+        if (vbv_bits > 6000000ULL) vbv_bits = 6000000ULL;
 
         saved_enc_cfg.rcParams.maxBitRate = (uint32_t)max_bps;
         saved_enc_cfg.rcParams.averageBitRate = (uint32_t)avg_bps;

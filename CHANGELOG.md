@@ -4,6 +4,28 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-26
+
+### Added
+
+- Swipe with three fingers anywhere on the screen of the phone or tablet, and the computer does what its own trackpad would. Up shows all windows and down goes back. On Windows, down shows the desktop and sideways switches windows, and four fingers sideways switch desktops. On a Mac, down shows the windows of the app and sideways goes to the next space or full-screen app.
+- Macs now create a virtual display shaped to match your phone or tablet (`Fit phone` / `Fit iPad`) and restore the Mac's displays when you disconnect.
+
+### Changed
+
+- The left and right keys on the portrait trackpad remain part of the pad so a finger can slide across them to move the pointer. A quick tap clicks on lift with visual and haptic feedback, resting about 0.19 s presses and holds for dragging, and the standalone left button in landscape clicks immediately on press.
+- The landscape control bar now shows icons without labels so text never overflows the capsule, the scroll strip shows a finger-following glow, and the entire right edge activates scrolling in landscape.
+- Phones, tablets and computers now allow up to 200 Mbps by default on Wi-Fi and wired networks (Smooth on mobile stays at 8 Mbps) and start at the full rate right away on a local network. A still screen still sends next to nothing, so the higher limit only makes new windows sharp faster. On Windows, larger single frames are allowed at high bitrates so a full-screen switch is sharp on the first frame.
+- On mobile data, phones and tablets keep the limits they had, 20 Mbps for Balanced, 60 Mbps for Sharp and 45 Mbps for 120 fps. The limit changes with the network, also in the middle of a session.
+- Both mobile trackpads now share a unified Mac-style velocity acceleration curve with sub-pixel low-speed precision, full 120/240 Hz coalesced touch velocity sampling on iOS and Android, and 1:1 relative cursor precision on Windows (bypassing USB mouse double-acceleration) and Retina macOS displays.
+
+### Fixed
+
+- A Mac now takes Ctrl with the arrow keys, F11 and the other function keys from a distance. Mission Control, the windows of the app, switching spaces and showing the desktop did not react to them. The swipes need this version on the Mac.
+- On a local network, a phone or tablet could leave for the relay a few seconds after it connected, and the picture stayed blurry for about a minute. Opening windows quickly lost a few pictures, and that was taken for a bad connection. It now stays on the local network and only lowers the bitrate, in one step where most of it gets lost.
+- When something big appeared after a still picture, the computer took the quiet time before it for a slow network and cut the bitrate to a fraction. It now measures only while something is waiting to be sent.
+- Large window switches now travel over the same datagram channel with error correction as smaller frames (up to 1 MB) instead of taking a separate stream that later frames could overtake, a lost single-packet picture is asked for again right away instead of waiting for a full refresh, and occasional packet loss on Wi-Fi no longer drags the bitrate below what the path has just carried.
+
 ## [0.3.25] - 2026-12-25
 
 ### Added

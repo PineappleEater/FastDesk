@@ -93,9 +93,48 @@
 .m-over { position: absolute; inset: 0; opacity: 0; transition: opacity .18s; }
 .m-over.on { opacity: 1; }
 .phone .d-cursor { transition-duration: .85s; }
-.m-key { position: absolute; left: 12px; top: 814px; width: 179px; height: 54px; border-radius: 0 0 0 24px; background: rgba(237, 37, 78, .16); opacity: 0; transition: opacity .12s; }
+.m-key { position: absolute; left: 12px; top: 814px; width: 179px; height: 54px; border-radius: 0 0 0 24px; background: rgba(0, 0, 0, .18); opacity: 0; transition: opacity .12s; }
 .m-key.right { left: 193px; border-radius: 0 0 24px; }
 .m-key.on { opacity: 1; }
+
+/* Three fingers: all windows, the switcher, the desktop. Windows first, then the Mac */
+.d-win.d-mac { border-radius: 14px; }
+.d-mac .d-title { position: relative; justify-content: center; padding: 0; height: 40px; font-size: 13.5px; }
+.d-mac .d-title .lights { left: 14px; top: 14px; margin: 0; }
+.v-screen { position: relative; width: 460px; }
+.v-screen:not(.v-mac)::before, .v-top { content: ""; position: absolute; left: 0; top: -65px; width: 100%; height: 66px; background: #fef4ec; transition: opacity .4s; }
+[data-theme="dark"] .v-screen::before { background: #10081f; }
+.v-dim, .v-desks, .v-switch, .v-spaces, .v-menubar { transition: opacity .3s, transform .45s cubic-bezier(.3, .8, .3, 1); }
+.v-dim { position: absolute; inset: -65px 0 0; background: rgba(255, 246, 238, .62); }
+.v-icons { transition: opacity .3s; position: absolute; left: 14px; top: 16px; display: grid; gap: 18px; width: 74px; text-align: center; font-size: 12px; line-height: 1.4; }
+.v-icons svg { display: block; width: 42px; margin: 0 auto 4px; }
+.v-win { position: absolute; left: 0; top: 0; width: 460px; transform-origin: 0 0; transition: transform .45s cubic-bezier(.3, .8, .3, 1), opacity .3s; }
+.v-win .d-win.d-max, .v-switch .d-win.d-max { inset: 0; box-shadow: 0 10px 40px rgba(70, 20, 10, .16); }
+.v-win > b, .v-switch b { display: flex; align-items: center; gap: 6px; font-weight: 500; white-space: nowrap; }
+.v-win > b { position: absolute; left: 0; bottom: 100%; margin-bottom: 14px; transform-origin: 0 100%; font-size: 13px; line-height: 20px; transition: opacity .12s; }
+.v-win > b svg, .v-switch b svg { flex: none; width: 16px; }
+.v-desks { position: absolute; left: 0; right: 0; bottom: 56px; display: flex; justify-content: center; gap: 10px; }
+.v-desks span { width: 104px; height: 34px; border-radius: 7px; background: rgba(255, 255, 255, .72); font-size: 12.5px; line-height: 34px; text-align: center; }
+.v-desks .on { box-shadow: inset 0 0 0 2px #c42b1c; }
+.v-switch { position: absolute; left: 14px; right: 14px; top: 270px; display: flex; gap: 6px; padding: 12px; border-radius: 12px; background: rgba(250, 244, 240, .94); box-shadow: 0 0 0 1px rgba(30, 10, 0, .1), 0 24px 60px rgba(60, 14, 10, .34); }
+.v-switch > span { flex: 1; min-width: 0; padding: 7px; border-radius: 9px; }
+.v-switch > .on { box-shadow: 0 0 0 3px #c42b1c; }
+.v-switch b { overflow: hidden; font-size: 11.5px; line-height: 22px; }
+.v-switch > span > i { position: relative; display: block; height: 214px; margin-top: 4px; overflow: hidden; border-radius: 5px; }
+.v-switch u { position: absolute; left: 0; top: 0; width: 460px; transform: scale(.268); transform-origin: 0 0; text-decoration: none; }
+.p-mac { left: 72px; top: 0; width: 1138px; height: 834px; }
+.p-picture.p-mac > div { top: 60px; width: 1512px; height: 982px; overflow: hidden; transform: scale(.75265); background-color: #fbe3cf; }
+[data-theme="dark"] .p-picture.p-mac > div, [data-theme="dark"] .v-phone .p-picture > div { background-image: url(/shots/wall-dark.webp); }
+.v-mac { width: 1512px; height: 982px; }
+.v-mac .v-dim { inset: 0; background: rgba(30, 16, 24, .38); }
+.v-room { position: absolute; inset: 0; transition: transform .6s cubic-bezier(.3, .8, .3, 1); }
+.v-mac .v-win { width: auto; }
+.v-menubar { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 22px; height: 32px; padding: 0 20px; background: rgba(255, 250, 246, .72); font-size: 13.5px; }
+.v-menubar b { font-weight: 600; } .v-menubar time { margin-left: auto; }
+.v-spaces { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: center; gap: 56px; height: 60px; background: rgba(255, 250, 246, .66); font-size: 15px; line-height: 60px; }
+.v-spaces span { padding: 0 16px; } .v-spaces .on { font-weight: 600; }
+.v-dock { position: absolute; left: 50%; bottom: 8px; display: flex; gap: 14px; padding: 9px 14px; border-radius: 22px; background: rgba(255, 250, 246, .6); box-shadow: 0 0 0 1px rgba(255, 255, 255, .5), 0 8px 30px rgba(70, 20, 10, .2); translate: -50% 0; }
+.v-dock svg { width: 46px; height: 46px; }
 
 @media (prefers-reduced-motion: reduce) {
   .home *, .home *::before, .home *::after { animation: none !important; transition: none !important; }

@@ -21,7 +21,7 @@ use crate::stream_engine::{
 use crate::touch::{
     MoonlightInputEvent, BUTTON_ACTION_PRESS,
 };
-use crate::abr::{AdaptiveBitrateController, NetworkSample};
+use crate::abr::{AdaptiveBitrateController, NetworkSample, RxMeter};
 use crate::lines::{self, Line, LineStatus, Road, Route, Target};
 use crate::tunnel::{classify_connection_path, parse_relay_url};
 pub use crate::wire::*;
@@ -31,7 +31,7 @@ use iroh::{EndpointId, TransportAddr};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -93,7 +93,7 @@ fn default_fps() -> u32 {
 }
 
 fn default_bitrate() -> u32 {
-    30_000
+    200_000
 }
 
 fn default_codec_str() -> String {
@@ -882,7 +882,7 @@ pub struct CoreClientSession {
     reader_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     reassembler: Arc<Mutex<VideoReassembler>>,
     last_idr_req: Arc<Mutex<Option<Instant>>>,
-    video_rx_bytes: Arc<AtomicU64>,
+    video_rx_rate: Arc<RxMeter>,
 }
 
 impl CoreClientSession {
@@ -963,7 +963,7 @@ impl CoreClientSession {
         let reassembler = Arc::new(Mutex::new(VideoReassembler::default()));
         let ctrl_send_arc = Arc::new(AsyncMutex::new(ctrl_send));
         let last_idr_req = Arc::new(Mutex::new(None));
-        let video_rx_bytes = Arc::new(AtomicU64::new(0));
+        let video_rx_rate = Arc::new(RxMeter::default());
 
         let mut tasks = Vec::new();
 
@@ -993,7 +993,7 @@ impl CoreClientSession {
         let reasm_dg = Arc::clone(&reassembler);
         let ctrl_dg = Arc::clone(&ctrl_send_arc);
         let idr_dg = Arc::clone(&last_idr_req);
-        let bytes_dg = Arc::clone(&video_rx_bytes);
+        let bytes_dg = Arc::clone(&video_rx_rate);
         tasks.push(tokio::spawn(async move {
             let mut nack_tick = tokio::time::interval(Duration::from_millis(4));
             nack_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1005,7 +1005,7 @@ impl CoreClientSession {
                         let Ok(raw) = raw else { break };
                         match parse_media_datagram(raw) {
                             Some(ParsedMediaDatagram::VideoShard { header, payload }) => {
-                                bytes_dg.fetch_add(payload.len() as u64, Ordering::Relaxed);
+                                bytes_dg.add(payload.len());
                                 let mut g = reasm_dg.lock().unwrap_or_else(|e| e.into_inner());
                                 let ev = g.push_shard(header, payload);
                                 let mut reason = ev.request_idr.then_some("unrecoverable_loss");
@@ -1053,7 +1053,7 @@ impl CoreClientSession {
         let reasm_uni = Arc::clone(&reassembler);
         let ctrl_uni = Arc::clone(&ctrl_send_arc);
         let idr_uni = Arc::clone(&last_idr_req);
-        let bytes_uni = Arc::clone(&video_rx_bytes);
+        let bytes_uni = Arc::clone(&video_rx_rate);
         tasks.push(tokio::spawn(async move {
             while let Ok(mut recv) = conn_uni.accept_uni().await {
                 let v_tx_c = v_tx_uni.clone();
@@ -1067,7 +1067,7 @@ impl CoreClientSession {
                         return;
                     }
                     let push_frame = |frame: VideoFrame| -> Option<&'static str> {
-                        bytes_c.fetch_add(frame.payload.len() as u64, Ordering::Relaxed);
+                        bytes_c.add(frame.payload.len());
                         let mut g = reasm_c.lock().unwrap_or_else(|e| e.into_inner());
                         let ev = g.push_external_frame(frame);
                         let mut reason = if ev.request_idr {
@@ -1138,7 +1138,7 @@ impl CoreClientSession {
                 reader_tasks: Mutex::new(tasks),
                 reassembler,
                 last_idr_req,
-                video_rx_bytes,
+                video_rx_rate,
             },
             CoreClientStreams {
                 video_rx,
@@ -1575,6 +1575,12 @@ struct ActiveCoreHandle {
     clock: Arc<Mutex<CaptureClock>>,
 }
 
+/// Whether the path itself is bad. A direct path that loses pictures while it carries more than
+/// a relay would only needs a lower bitrate.
+fn loses_too_much(mode: &str, loss_ppm: u32, peak_kbps: u32) -> bool {
+    loss_ppm >= 80_000 && (mode == "relay" || peak_kbps <= 8_000)
+}
+
 /// How the connection has been doing, once per second or more.
 #[derive(Debug, Clone, Copy, Default)]
 struct Health {
@@ -1582,6 +1588,8 @@ struct Health {
     silent: bool,
     /// Seconds in a row in which a lot was lost or very late.
     bad: u32,
+    /// Both devices are in the same local network.
+    lan: bool,
     rtt_ms: u32,
 }
 
@@ -1607,6 +1615,7 @@ impl CaptureClock {
 struct Resume {
     session_id: u64,
     kbps: u32,
+    relayed: bool,
     clock: Arc<Mutex<CaptureClock>>,
     /// Why, for the log of the host.
     reason: Option<String>,
@@ -1666,6 +1675,8 @@ struct CoreManager {
     lines: Mutex<Option<(u64, mpsc::UnboundedSender<Line>)>>,
     /// How the last connection ended, until the next one tells the host.
     last_drop: Mutex<Option<String>>,
+    /// The most this session may use. The user can change the quality while it runs.
+    ceiling_kbps: AtomicU32,
     /// Where the host last saw the pointer and the caret.
     pointer: Mutex<Option<PointerAt>>,
 }
@@ -1685,6 +1696,7 @@ impl CoreManager {
             display_state: Mutex::new(CoreDisplaysSnapshot::default()),
             lines: Mutex::new(None),
             last_drop: Mutex::new(None),
+            ceiling_kbps: AtomicU32::new(0),
             pointer: Mutex::new(None),
             display_switch: tokio::sync::Mutex::new(()),
             display_update: tokio::sync::Notify::new(),
@@ -1770,14 +1782,18 @@ async fn run_session(
 
     let mut spec = req.to_stream_spec();
     let (route, rtt) = classify_connection_path(&conn);
-    let ceiling = spec.bitrate_kbps;
     let relayed = route == "relay";
-    let mut abr = AdaptiveBitrateController::for_stream_start(0, spec.chroma444, relayed, Some(rtt));
-    abr.set_ceiling(ceiling, false);
+    let mut abr = AdaptiveBitrateController::for_stream_start(0, relayed, route == "lan", Some(rtt));
+    abr.set_ceiling(manager().ceiling_kbps.load(Ordering::Relaxed));
     if let Some(old) = &resume {
-        // The rate that worked on a direct path may be too much for the relay. The other way
-        // round it is a safe start.
-        abr.start_at(if relayed { old.kbps.min(abr.current_bitrate_kbps()) } else { old.kbps.max(6_000) });
+        let start = abr.current_bitrate_kbps();
+        // The rate that worked on a direct path may be too much for the relay, and what the
+        // relay carried says nothing about a direct path.
+        abr.start_at(match (relayed, old.relayed || route == "lan") {
+            (true, _) => old.kbps.min(start),
+            (false, true) => old.kbps.max(start),
+            (false, false) => old.kbps.max(6_000),
+        });
     }
     spec.bitrate_kbps = abr.current_bitrate_kbps();
     let client_os = req
@@ -2169,7 +2185,6 @@ async fn run_session(
         let seq = AtomicU64::new(1);
         let mut link = crate::liveness::Liveness::new(crate::liveness::received(sess_ping.connection()));
         let mut last_nacked = 0u64;
-        let mut sampled = Instant::now();
         let mut best_ms = u32::MAX;
         loop {
             tokio::time::sleep(link.wait()).await;
@@ -2189,9 +2204,7 @@ async fn run_session(
             let s = seq.fetch_add(1, Ordering::Relaxed);
             let (mode, ms) = classify_connection_path(sess_ping.connection());
             // Without these samples a phone keeps asking a slow link for more than it can carry.
-            let bytes = sess_ping.video_rx_bytes.swap(0, Ordering::Relaxed);
-            let window = sampled.elapsed().as_millis().max(1) as u64;
-            sampled = Instant::now();
+            let rx = sess_ping.video_rx_rate.take();
             // Silence says that the link is gone, not that it needs a lower rate.
             let heard = link.silence().is_zero();
             if let Some(rtt_ms) = stream_engine::core_rtt(my_gen, ms).filter(|_| heard) {
@@ -2205,15 +2218,18 @@ async fn run_session(
                 {
                     let mut health = h_ping.health.lock().unwrap_or_else(|e| e.into_inner());
                     let late = rtt_ms >= best_ms.saturating_mul(4).max(400);
-                    health.bad = if loss_ppm >= 80_000 || late { health.bad + 1 } else { 0 };
+                    health.bad = if loses_too_much(&mode, loss_ppm, rx.peak_kbps) || late { health.bad + 1 } else { 0 };
+                    health.lan = mode == "lan";
                     health.rtt_ms = ms;
                 }
                 let sample = NetworkSample {
                     rtt_ms,
                     loss_ppm,
                     is_relay: mode == "relay",
+                    is_lan: mode == "lan",
                     client_queue_frames: None,
-                    observed_rx_kbps: Some((bytes * 8 / window).min(u32::MAX as u64) as u32),
+                    observed_rx_kbps: Some(rx.average_kbps),
+                    peak_rx_kbps: Some(rx.peak_kbps),
                 };
                 let (before, next) = {
                     let mut abr = h_ping.abr.lock().unwrap_or_else(|e| e.into_inner());
@@ -2285,6 +2301,7 @@ async fn run_session(
 /// seamlessly falls back to Apollo/Moonlight under the same `session_gen`.
 pub fn start_core_stream(req: CoreStreamStartRequest) -> u64 {
     let spec = req.to_stream_spec();
+    manager().ceiling_kbps.store(spec.bitrate_kbps, Ordering::Relaxed);
     let codec_label = spec.codec_label();
     let is_hevc = spec.codec == VideoCodec::Hevc;
     let my_gen = stream_engine::begin_core_session(
@@ -2321,6 +2338,7 @@ pub fn start_core_stream(req: CoreStreamStartRequest) -> u64 {
 /// On failure, returns `CoreConnectError` indicating whether Apollo/Moonlight fallback is recommended.
 pub async fn connect_core(req: CoreStreamStartRequest) -> Result<CoreConnectResult, CoreConnectError> {
     let spec = req.to_stream_spec();
+    manager().ceiling_kbps.store(spec.bitrate_kbps, Ordering::Relaxed);
     let codec_label = spec.codec_label();
     let is_hevc = spec.codec == VideoCodec::Hevc;
     let my_gen = stream_engine::begin_core_session(
@@ -2615,11 +2633,12 @@ pub async fn core_set_privacy(enabled: bool) -> Result<(), String> {
 }
 
 pub async fn core_set_bitrate(bitrate_kbps: u32) -> Result<(), String> {
+    let ceiling = bitrate_kbps.clamp(1_000, 200_000);
+    manager().ceiling_kbps.store(ceiling, Ordering::Relaxed);
     let h = active_handle()?;
-    let relay = classify_connection_path(h.session.connection()).0 == "relay";
     let kbps = {
         let mut abr = h.abr.lock().unwrap_or_else(|e| e.into_inner());
-        abr.set_ceiling(bitrate_kbps.clamp(1_000, 200_000), !relay);
+        abr.set_ceiling(ceiling);
         abr.current_bitrate_kbps()
     };
     h.session
@@ -2748,6 +2767,15 @@ mod interactive_tests {
         expected.push(up);
         assert_eq!(drain_ready_input(vec![down], &mut rx), expected);
         assert_eq!(drain_ready_input(vec![up], &mut rx), [up]);
+    }
+
+    #[test]
+    fn losing_pictures_at_a_high_bitrate_does_not_make_a_direct_path_bad() {
+        assert!(!loses_too_much("lan", 120_000, 90_000));
+        assert!(!loses_too_much("direct", 120_000, 30_000));
+        assert!(loses_too_much("direct", 120_000, 2_000));
+        assert!(loses_too_much("relay", 120_000, 12_000));
+        assert!(!loses_too_much("direct", 30_000, 2_000));
     }
 }
 

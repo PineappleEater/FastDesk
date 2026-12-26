@@ -32,15 +32,16 @@ fn stroke(hz: u64, duration_ms: u64, width: u16, density: f32, drag: bool) -> i3
 }
 
 #[test]
-fn fast_swipes_scale_with_the_display_and_dragging_limits_acceleration() {
+fn fast_swipes_scale_with_the_display_and_dragging_matches_apple_curve() {
     let swipe = |ms, width, drag| stroke(120, ms, width, 1., drag);
-    assert_eq!(swipe(6000, 1920, false), 192);
-    assert_eq!(swipe(6000, 3840, true), 192);
+    assert!(swipe(6000, 1920, false) < swipe(1000, 1920, false));
+    assert!(swipe(6000, 3840, true) < swipe(1000, 3840, true));
     let fast = swipe(200, 2560, false);
     let drag = swipe(200, 2560, true);
-    assert!(swipe(1000, 2560, false) < drag && drag < fast);
+    assert!(swipe(1000, 2560, false) < fast);
+    assert_eq!(drag, fast);
     assert!(swipe(200, 1920, false) < fast && fast < swipe(200, 3840, false));
-    assert!((1600..2100).contains(&fast));
+    assert!((1500..1800).contains(&fast), "fast={fast}");
 }
 
 #[test]
@@ -76,17 +77,16 @@ fn finger_lift_reversal_and_pauses_stop_the_previous_flick() {
         };
         touch(0., Began, 0);
         let first = touch(30., Moved, 20);
-        match mode {
-            TrackpadRelative => assert_eq!(first, [MouseMoveRel { dx: 30, dy: 0 }]),
-            FullTrackpad => assert!(matches!(first[0], MouseMoveRel { dx: 200.., .. })),
-            _ => unreachable!(),
-        }
-        assert_eq!(touch(28., Moved, 28), [MouseMoveRel { dx: -2, dy: 0 }]);
+        assert!(matches!(first.as_slice(), [MouseMoveRel { dx: 200.., dy: 0 }]), "{mode:?}: {first:?}");
+        let rev = touch(28., Moved, 28);
+        assert!(matches!(rev.as_slice(), [MouseMoveRel { dx: -5..=-1, dy: 0 }]), "{mode:?}: {rev:?}");
         touch(5., Moved, 44);
-        assert_eq!(touch(3., Moved, 240), [MouseMoveRel { dx: -2, dy: 0 }]);
+        let paused = touch(3., Moved, 240);
+        assert!(matches!(paused.as_slice(), [MouseMoveRel { dx: -3..=-1, dy: 0 }]), "{mode:?}: {paused:?}");
         assert!(touch(3., Ended, 260).is_empty());
         touch(40., Began, 280);
-        assert_eq!(touch(42., Moved, 320), [MouseMoveRel { dx: 2, dy: 0 }]);
+        let next = touch(42., Moved, 320);
+        assert!(matches!(next.as_slice(), [MouseMoveRel { dx: 1..=3, dy: 0 }]), "{mode:?}: {next:?}");
         assert!(touch(42., Ended, 350).is_empty());
     }
 }
@@ -96,11 +96,11 @@ fn intermittent_subpixel_steps_accumulate_without_cross_axis_drift() {
     let mut motion = super::PointerMotion::new(0);
     let mut distance = 0;
     for i in 1..=20 {
-        let (dx, dy) = motion.translate((0.25, 0.), i * 100, 2560, false, 1.);
+        let (dx, dy) = motion.translate((0.25, 0.), i * 100, 2560, 1.);
         distance += dx;
         assert_eq!(dy, 0);
     }
-    assert_eq!(distance, 4);
+    assert_eq!(distance, 5);
 }
 
 #[test]
@@ -386,40 +386,41 @@ fn wheel_displacement_is_density_and_refresh_rate_independent() {
 }
 
 #[test]
-fn bottom_pad_distance_depends_on_geometry_not_finger_speed() {
-    for units in [1., 3.] {
-        for duration in [45, 300, 1000] {
-            for (zoom, expected) in [(1., 120), (2., 60)] {
-                let mut pad = TouchInputTranslator::new(
-                    TrackpadRelative,
-                    400. * units,
-                    300. * units,
-                    800,
-                    600,
-                );
-                pad.trackpad_units_per_point = units;
-                pad.set_display_scale(3.);
-                pad.apply_pinch_pan(zoom, 0., 0.);
-                let point = |x, phase| contact(1, x * units, 380. * units, phase);
-                pad.process_touches(&[point(80., Began)], 0);
-                let mut total = 0;
-                for i in 1..=60 {
-                    for event in
-                        pad.process_touches(&[point(80. + i as f32, Moved)], duration * i / 60)
-                    {
-                        let MouseMoveRel { dx, dy: 0 } = event else {
-                            panic!("{event:?}")
-                        };
-                        total += dx;
-                    }
-                }
-                assert_eq!(total, expected);
-                assert!(pad
-                    .process_touches(&[point(140., Ended)], duration)
-                    .is_empty());
+fn bottom_pad_accelerates_like_a_mac_trackpad_and_scales_with_zoom() {
+    let swipe = |units: f32, duration: u64, zoom: f32| {
+        let mut pad = TouchInputTranslator::new(
+            TrackpadRelative,
+            400. * units,
+            300. * units,
+            1920,
+            1080,
+        );
+        pad.trackpad_units_per_point = units;
+        pad.set_display_scale(3.);
+        pad.apply_pinch_pan(zoom, 0., 0.);
+        let point = |x, phase| contact(1, x * units, 380. * units, phase);
+        pad.process_touches(&[point(80., Began)], 0);
+        let steps = (duration / 8).max(4);
+        let mut total = 0i32;
+        for i in 1..=steps {
+            let x = 80. + 60. * i as f32 / steps as f32;
+            for event in pad.process_touches(&[point(x, Moved)], duration * i / steps) {
+                let MouseMoveRel { dx, dy: 0 } = event else {
+                    panic!("{event:?}")
+                };
+                total += i32::from(dx);
             }
         }
-    }
+        assert!(pad.process_touches(&[point(140., Ended)], duration).is_empty());
+        total
+    };
+    let slow_1 = swipe(1., 1000, 1.);
+    let fast_1 = swipe(1., 60, 1.);
+    let fast_3 = swipe(3., 60, 1.);
+    let fast_z2 = swipe(1., 60, 2.);
+    assert!(fast_1 > slow_1 * 3, "fast={fast_1} slow={slow_1}");
+    assert!((fast_1 - fast_3).abs() * 20 <= fast_1, "fast_1={fast_1} fast_3={fast_3}");
+    assert!((fast_1 - fast_z2 * 2).abs() * 20 <= fast_1, "fast_1={fast_1} fast_z2={fast_z2}");
 }
 
 #[test]

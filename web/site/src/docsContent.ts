@@ -77,12 +77,15 @@ const zh: Doc = {
           head: ["想做的事", "在画面上", "在触控板上"],
           rows: [
             ["移动鼠标", "不需要，点哪里就是哪里", "单指滑动"],
-            ["点击", "轻点", "轻点，或按左键"],
-            ["右键", "长按后松开", "双指轻点，或按右键"],
+            ["点击", "轻点", "轻点；竖屏左键轻点抬手或停住按住，横屏左键按下即点击"],
+            ["右键", "长按后松开", "双指轻点，或轻点/停住右键"],
             ["双击", "快速点两下", "快速点两下"],
             ["翻页", "单指滑动", "双指滑动，或用滚动条"],
-            ["选文字、拖动窗口", "长按后滑动，或点一下再按住滑动", "点一下再按住滑动，或按住左键用另一根手指滑动"],
+            ["选文字、拖动窗口", "长按后滑动，或点一下再按住滑动", "点一下再按住滑动，或停在左键上，震动后滑动"],
             ["放大画面", "双指张开", "在画面上双指张开"],
+            ["显示所有窗口", "三指上滑，下滑返回", "三指上滑，下滑返回"],
+            ["切换窗口", "Windows：三指左右滑", "Windows：三指左右滑"],
+            ["切换桌面", "Mac：三指左右滑。Windows：四指左右滑", "Mac：三指左右滑。Windows：四指左右滑"],
           ],
         },
         {
@@ -90,6 +93,7 @@ const zh: Doc = {
           items: [
             "在“操作”里选择直接触控、下方触控板或全屏触控板，也可以调整滚动速度。",
             "使用全屏触控板时，单指沿屏幕右侧滑动即可滚动，双指用来放大和移动画面。",
+            "三指和四指手势在屏幕任意位置都有效。iPad 默认由系统使用四指手势，可在“设置 → 多任务与手势”中关闭。",
             "键盘上方有两行电脑按键。点一下 Ctrl 只对下一个键有效，点两下锁定。",
             "“粘贴”会先把手机上复制的文字送到电脑，再粘贴。",
           ],
@@ -103,7 +107,7 @@ const zh: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "虚拟显示器", text: "连接 Windows 时默认使用。FastDesk 按您设备的尺寸新建一块屏幕，并关掉那台电脑的物理屏幕。没接显示器或合着盖子也能用。断开后会恢复原样。" },
+            { term: "虚拟显示器", text: "连接 Windows 或 Mac 时支持按当前设备的尺寸创建虚拟显示器。Windows 上会同时关掉物理屏幕，没接显示器或合着盖子也能用；Mac 上会镜像到虚拟显示器。断开后都会自动恢复原样。" },
             { term: "物理屏幕", text: "看那台电脑正在用的屏幕，随时可以切换。" },
             { term: "防窥", text: "让那台电脑的屏幕全黑，您这边照常显示。断开后自动恢复。" },
             { term: "多台显示器", text: "在工具栏里切换，也可以在第二个窗口里打开另一块屏幕。" },
@@ -228,12 +232,15 @@ const en: Doc = {
           head: ["To", "On the picture", "On the trackpad"],
           rows: [
             ["Move the pointer", "Not needed, tap where you want to click", "Slide one finger"],
-            ["Click", "Tap", "Tap, or press the left key"],
-            ["Right-click", "Hold, then lift", "Tap with two fingers, or press the right key"],
+            ["Click", "Tap", "Tap; quick tap or rest on portrait Left, press directly on landscape Left"],
+            ["Right-click", "Hold, then lift", "Tap with two fingers, or tap or rest on Right"],
             ["Double-click", "Tap twice", "Tap twice"],
             ["Scroll", "Slide one finger", "Slide two fingers, or use the scroll strip"],
-            ["Select text or move a window", "Hold, then slide. Or tap, then hold and slide", "Tap, then hold and slide. Or hold the left key and slide another finger"],
+            ["Select text or move a window", "Hold, then slide. Or tap, then hold and slide", "Tap, then hold and slide. Or rest on the left key until it vibrates, then slide"],
             ["Zoom in", "Spread two fingers", "Spread two fingers on the picture"],
+            ["See all windows", "Swipe up with three fingers, down to go back", "Swipe up with three fingers, down to go back"],
+            ["Switch windows", "Windows: swipe sideways with three fingers", "Windows: swipe sideways with three fingers"],
+            ["Switch desktops", "Mac: swipe sideways with three fingers. Windows: with four", "Mac: swipe sideways with three fingers. Windows: with four"],
           ],
         },
         {
@@ -241,6 +248,7 @@ const en: Doc = {
           items: [
             "Under Input, choose direct touch, a trackpad below the picture or a full-screen trackpad, and set the scroll speed.",
             "On the full-screen trackpad, slide one finger along the right side to scroll. Two fingers zoom and move the picture.",
+            "Swipes with three or four fingers work anywhere on the screen. An iPad keeps four fingers for itself unless you turn that off under Settings → Multitasking & Gestures.",
             "Two rows of PC keys sit above the keyboard. Tap Ctrl once for the next key only, twice to lock it.",
             "Paste first sends the text you copied on the phone to the computer, then pastes it there.",
           ],
@@ -254,7 +262,7 @@ const en: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "Virtual display", text: "The default for Windows. FastDesk adds a display in the size of your device and turns the physical one off. It works without a monitor and with the lid closed. Everything returns to normal when you disconnect." },
+            { term: "Virtual display", text: "Creates a display shaped to your device on Windows and Mac. On Windows it turns the physical screen off and works with no monitor or with the lid closed; on Mac it mirrors onto the virtual display. Everything returns to normal when you disconnect." },
             { term: "Physical display", text: "Shows the screen the computer is using. You can switch at any time." },
             { term: "Privacy", text: "Turns that computer's screen black while yours stays on. It comes back when you disconnect." },
             { term: "Several displays", text: "Switch between them in the toolbar, or open another one in a second window." },

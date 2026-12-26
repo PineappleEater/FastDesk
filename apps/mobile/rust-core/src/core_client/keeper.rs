@@ -236,7 +236,8 @@ impl Keeper {
             self.search.take_if(|search| search.why != Why::Asked);
             self.search(Why::Silent, detour(Arc::clone(&h.road), self.target.clone(), auto));
         } else if self.search.is_some() {
-        } else if auto && h.road.direct && health.bad >= PATIENCE && self.target.relay.is_some() {
+        } else if auto && h.road.direct && !health.lan && health.bad >= PATIENCE && self.target.relay.is_some() {
+            // Inside a local network the relay has to take the same Wi-Fi, and then a detour.
             self.rest();
             lines::update_status(|s| s.direct = "poor".into());
             let target = self.target.clone();
@@ -266,6 +267,7 @@ impl Keeper {
         let resume = Resume {
             session_id: h.session.server_hello.session_id,
             kbps: h.abr.lock().unwrap_or_else(|e| e.into_inner()).current_bitrate_kbps(),
+            relayed: mode == "relay",
             clock: Arc::clone(&h.clock),
             reason: Some(format!("{network} {mode} {ms} ms, moves on: {why:?}").trim().into()),
         };

@@ -31,7 +31,7 @@ const zh = {
     ] as Row[],
   },
   weak: {
-    title: "弱网环境下保持流畅",
+    title: "弱网保持流畅，断线自动连接",
     lead: "FastDesk 持续监测网络状况，结合前向纠错、丢包重传与自适应码率，在带宽不足时优先保证操作响应。",
     demo: "1.5 Mbps 带宽下的画面表现，根据实测数据还原",
     panes: [
@@ -52,7 +52,7 @@ const zh = {
     label: "触控模式",
     items: [
       { id: "direct" as ModeId, name: "直接触控", when: "像使用手机应用一样浏览网页、点击按钮。", gestures: [["单指滑动", "滚动页面"], ["点按后按住", "拖动或选择文字"], ["轻点", "点击对应位置"]] },
-      { id: "pad" as ModeId, name: "下方触控板", when: "配备左右按键与滚动条，适合长时间使用。", gestures: [["在触控板上滑动", "移动指针"], ["左键与右键", "单击或按住"], ["滚动条", "滚动长页面"]] },
+      { id: "pad" as ModeId, name: "下方触控板", when: "配备独立左右键与滚动条，还原笔记本触控板手感。", gestures: [["滑动触控板", "移动指针"], ["左键与右键", "点击或拖动"], ["右侧滚动条", "滚动长页面"]] },
       { id: "full" as ModeId, name: "全屏触控板", when: "手指不会遮挡目标，适合精细操作。", gestures: [["在任意位置滑动", "移动指针"], ["轻点", "左键单击"], ["双指轻点", "右键单击"]] },
     ],
     rows: [
@@ -63,14 +63,24 @@ const zh = {
       ["操作时放大", "移动指针或输入文字时，自动放大指针附近的画面。适用于 iPhone 和 iPad。"],
       ["滚动速度", "每种触控模式均可单独调整滚动速度。"],
     ] as Row[],
+    swipes: {
+      title: "完美兼容 Mac 与 Windows 触控板手势",
+      lead: "在屏幕任意位置三指滑动，即可调用任务视图、调度中心或切换桌面，三种触控模式通用。",
+      items: [
+        ["三指上滑", "任务视图", "调度中心"],
+        ["三指左右滑动", "切换窗口", "切换桌面与全屏应用"],
+        ["三指下滑", "显示桌面", "当前应用窗口"],
+      ],
+      fine: "Windows 同时支持四指左右滑动切换虚拟桌面。",
+    },
   },
   ipad: {
-    title: "iPad 专属布局",
+    title: "专为 iPad 优化的双手布局",
     lead: "画面居中显示，按键与触控板分列两侧，双手握持即可操作。同时支持外接键盘与鼠标。",
     alt: "FastDesk 在 iPad 上显示 Windows 桌面，左侧为控制栏与左键，右侧为触控板与滚动条",
   },
   look: {
-    title: "液态玻璃与个性化外观",
+    title: "原生液态玻璃与个性化外观",
     lead: "在 macOS 26、iOS 26 及更高版本中，FastDesk 采用系统原生的液态玻璃材质。强调色、窗口背景、透明度与圆角均可自由调整。",
     live: "在上方界面中选择颜色或调整透明度，即可预览效果。",
     still: "FastDesk 桌面端的外观设置，切换下方颜色即可预览。",
@@ -84,7 +94,7 @@ const zh = {
       ["深色模式", "自动跟随系统，也可以手动切换。"],
     ] as Row[],
     glass: {
-      title: "悬浮于画面之上的控制面板",
+      title: "液态玻璃悬浮面板",
       body: "控制中心、显示设置与操作设置采用液态玻璃材质，打开面板时仍可看到远程画面。",
       label: "面板",
       tabs: [["controls", "控制中心"], ["display", "显示"], ["input", "操作"]] as Row[],
@@ -101,7 +111,7 @@ const zh = {
     },
   },
   more: {
-    title: "完整的远程办公功能",
+    title: "完备的远程控制功能",
     rows: [
       ["多显示器", "随时切换显示器，或使用两个窗口同时查看。"],
       ["文件传输", "在设备之间直接收发文件。"],
@@ -186,7 +196,7 @@ const en: typeof zh = {
     ],
   },
   weak: {
-    title: "Smooth on weak networks",
+    title: "Smooth on weak networks, automatic reconnection",
     lead: "FastDesk monitors the network continuously. Forward error correction, retransmission and adaptive bitrate keep control responsive when bandwidth is limited.",
     demo: "Picture on a 1.5 Mbps connection, reproduced from measured results",
     panes: [
@@ -207,7 +217,7 @@ const en: typeof zh = {
     label: "Touch mode",
     items: [
       { id: "direct", name: "Direct touch", when: "Browse pages and tap buttons just as in a phone app.", gestures: [["Slide one finger", "Scroll the page"], ["Tap, then hold", "Drag or select text"], ["Tap", "Click that point"]] },
-      { id: "pad", name: "Trackpad", when: "Left and right buttons and a scroll strip, for longer sessions.", gestures: [["Slide on the pad", "Move the pointer"], ["Left and right button", "Click or hold"], ["Scroll strip", "Scroll long pages"]] },
+      { id: "pad", name: "Trackpad", when: "Dedicated left and right buttons with a scroll strip, like a laptop trackpad.", gestures: [["Slide on the pad", "Move the pointer"], ["Left and right buttons", "Click or drag"], ["Scroll strip", "Scroll long pages"]] },
       { id: "full", name: "Full trackpad", when: "Your finger never covers the target. For precise work.", gestures: [["Slide anywhere", "Move the pointer"], ["Tap", "Left click"], ["Tap with two fingers", "Right click"]] },
     ],
     rows: [
@@ -218,14 +228,24 @@ const en: typeof zh = {
       ["Zoom while working", "Enlarges the area around the pointer as you move or type. For iPhone and iPad."],
       ["Scroll speed", "Adjust the scroll speed separately for each touch mode."],
     ],
+    swipes: {
+      title: "Compatible with Mac and Windows trackpad gestures",
+      lead: "Swipe with three fingers anywhere on the screen for Task View, Mission Control and switching desktops, across all three touch modes.",
+      items: [
+        ["Swipe up", "Task View", "Mission Control"],
+        ["Swipe left or right", "Switch windows", "Switch desktops and full-screen apps"],
+        ["Swipe down", "Show the desktop", "Application windows"],
+      ],
+      fine: "Windows also supports four-finger swipes to switch virtual desktops.",
+    },
   },
   ipad: {
-    title: "A layout made for iPad",
+    title: "Two-handed layout optimized for iPad",
     lead: "The picture sits in the center with buttons and trackpad on either side, within reach of both hands. External keyboards and mice are supported.",
     alt: "FastDesk on an iPad showing a Windows desktop, with controls and the left button on the left and the trackpad and scroll strip on the right",
   },
   look: {
-    title: "Liquid Glass and a personal look",
+    title: "Native Liquid Glass and customizable look",
     lead: "On macOS 26, iOS 26 and later, FastDesk uses the system's native Liquid Glass. Adjust the accent color, window background, transparency and corners to your taste.",
     live: "Try it above: choose a color or adjust the transparency.",
     still: "Appearance settings in the FastDesk desktop app. Choose a color below to preview it.",
@@ -239,7 +259,7 @@ const en: typeof zh = {
       ["Dark mode", "Follows the system, or switch it yourself."],
     ],
     glass: {
-      title: "Panels that float above the picture",
+      title: "Floating Liquid Glass panels",
       body: "The control center, display and input panels are made of Liquid Glass, so the remote picture stays visible while they are open.",
       label: "Panel",
       tabs: [["controls", "Control center"], ["display", "Display"], ["input", "Input"]],
@@ -256,7 +276,7 @@ const en: typeof zh = {
     },
   },
   more: {
-    title: "Everything you need for remote work",
+    title: "Complete tools for remote control",
     rows: [
       ["Multiple displays", "Switch displays at any time, or view two in separate windows."],
       ["File transfer", "Send files directly between devices."],

@@ -124,15 +124,43 @@ On iOS a tap on an empty spot goes to a small shape within 8 points of it. Lines
 panels and photos do not attract taps. Double taps, drags and the pads are never
 corrected. The rules are in `rust-core/src/touch/magnet.rs`.
 
-The separate trackpad uses a fixed ratio, adjusted for zoom and display density.
-The full-screen trackpad accelerates longer strokes. Each layout keeps its own scroll speed, and
+Both trackpads share Apple's macOS trackpad `IOHIDParametricAcceleration` velocity curve
+(`touch/motion.rs`, scaled to display resolution and zoom) so slow aiming stays precise and
+faster strokes travel smoothly across the screen. Each layout keeps its own scroll speed, and
 the full-screen trackpad starts at half, because a finger travels much further there. Lifting a finger stops
 pointer motion immediately. Both trackpads allow a finger change during a drag.
 Put the second finger down before lifting the first or briefly lift at an edge.
 
-The mouse keys stay down for as long as the finger does, while another finger
-moves the pointer or scrolls. On Android they are sibling views of the pad,
-because Compose hands every finger of a gesture to an embedded view.
+The mouse keys are part of the pad, as on a laptop. A finger that slides more than 6 points on
+one moves the pointer, and together with another finger it scrolls. One that rests for 0.25 s
+presses the button. Only then the key lights up and the phone vibrates. The button stays down
+until the finger lifts, and either the same finger or another one drags. A short touch does
+nothing, so a thumb that lies there, a swipe up from the edge or a grip around the phone cannot
+click. The scroll strip is part of the pad as well and only differs in what one finger does there.
+The rules are in `rust-core/src/touch/keys.rs`. The apps only tell it where a finger lands.
+
+## Swipes with three fingers
+
+They work anywhere on the screen, on the picture and on every kind of pad, and send the key
+combinations that do what the trackpad of that computer does.
+
+| Swipe | Windows | Mac |
+| --- | --- | --- |
+| Up | Task View (Win+Tab) | Mission Control (Ctrl+Up) |
+| Down | Desktop (Win+D) | Windows of the app (Ctrl+Down) |
+| Sideways | Switch windows (Alt+Tab) | Next space or full-screen app (Ctrl+Left, Ctrl+Right) |
+| Sideways, four fingers | Next desktop (Ctrl+Win+Left, Ctrl+Win+Right) | As with three |
+
+- The opposite swipe closes what the last one opened, until something is clicked.
+- Alt stays down while the fingers do. A quick swipe goes to the previous window, and fingers
+  that stay down choose another one, 36 points apart.
+- A swipe counts after 32 points and gives one light vibration. A tap still opens the keyboard.
+- While the left button is held, two more fingers move the picture as before.
+- iPadOS keeps four fingers for itself unless its own gestures are turned off.
+
+The rules are in `rust-core/src/touch/swipe.rs`.
+
+## The picture
 
 Pinch on the video to zoom. Two fingers on a magnified image pan the
 viewport. Any edge can reach the centre, so that a finger can touch what lies there. The

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.RouteInfo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,10 @@ internal object NetworkChangeNotifications {
     /** The network in use, without its name. */
     @Volatile
     var kind = ""
+        internal set
+
+    /** Also true for a VPN over mobile data. */
+    var mobileData by mutableStateOf(false)
         internal set
 
     /** Counts reasons for the reconnect loop to try again now. */
@@ -81,6 +86,12 @@ private class DefaultRouteCallback : ConnectivityManager.NetworkCallback() {
             }
             NetworkChangeNotifications.signal()
         }
+    }
+
+    override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+        if (defaultNetwork != network) return
+        NetworkChangeNotifications.mobileData = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     override fun onLost(network: Network) {

@@ -398,6 +398,7 @@ private final class HardwareKeyCatcherView: UIView {
     private var activeModifierMask: UInt8 = 0
 
     override var canBecomeFirstResponder: Bool { true }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override func resignFirstResponder() -> Bool {
         releaseAllHeldKeys()
@@ -536,6 +537,9 @@ private final class RemoteNativeTextField: UITextField, UITextFieldDelegate {
     private var interceptedKeys: [UIKeyboardHIDUsage: HardwareKeyMapper.MappedKey] = [:]
     private var interceptedModifierMask: UInt8 = 0
     private var syntheticModifiersForKey: [UIKeyboardHIDUsage: UInt8] = [:]
+
+    // Three fingers belong to the computer, not to undo and paste of this phone.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1182,7 +1186,8 @@ struct StreamView: View {
     @State private var desktopCanvas = CGSize.zero
     @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
-    @State private var scrollStripInUse = false
+    @State private var padLight: PadLight = []
+    @State private var stripY: CGFloat? = nil
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1304,6 +1309,7 @@ struct StreamView: View {
                 typingWindow: typingWindow,
                 touchMode: options.touchMode,
                 streamSize: videoSize,
+                remoteMac: peer.isMacOS,
                 focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
                     handleCanvasInputEvents(events)
@@ -1314,7 +1320,8 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
-                onScrollStrip: { scrollStripInUse = $0 },
+                onPadLight: { padLight = $0 },
+                onStripY: { stripY = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
                     return closePanel()
@@ -1369,15 +1376,11 @@ struct StreamView: View {
 
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, typing: typing, mouseKey: { button, down in
-                        inputSession.canvas?.mouseKey(button, down: down)
-                    }, stopScroll: {
-                        inputSession.canvas?.stopScrolling()
-                    }, coast: { distance in
-                        inputSession.canvas?.coastStrip(distance)
+                    landscape: landscape, typing: typing, light: padLight, stripY: stripY, click: { button in
+                        inputSession.canvas?.click(button)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
-                    }, stripInUse: scrollStripInUse)
+                    })
                 .modifier(Placed(dock.canvas))
                 .allowsHitTesting(panel == nil)
                 .accessibilityHidden(panel != nil)
@@ -1435,7 +1438,7 @@ struct StreamView: View {
                     .transition(.opacity)
             }
             if streamHasVideo, let key = dock.leftKey {
-                LeftMouseKey { inputSession.canvas?.mouseKey(1, down: $0) }
+                LeftMouseKey(down: padLight.contains(.leftKey)) { inputSession.canvas }
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
@@ -1660,6 +1663,10 @@ struct StreamView: View {
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
+        .onChange(of: options.preset.bitrateKbps(on: link.kind)) { kbps in
+            // Also while it connects: the core keeps the limit for the session that starts.
+            Task { try? await RustCoreBridge.coreSetBitrate(bitrateKbps: kbps) }
+        }
         .onChange(of: systemKeyboardActive) { active in
             if !active { releaseInputState() }
         }
@@ -2196,7 +2203,8 @@ struct StreamView: View {
     }
 
     private var adaptiveSize: DesktopSize? {
-        guard fitWindow, options.displayMode.usesVirtualDisplay else { return nil }
+        guard fitWindow, options.displayMode.usesVirtualDisplay,
+              displayChoices?.supports_virtual_display != false else { return nil }
         return DesktopSize.matching(canvas: desktopCanvas, landscape: desktopWindow.width > desktopWindow.height,
                                     separate: options.touchMode == .trackpadRelative,
                                     limit: max(options.resolutionWidth, options.resolutionHeight))
@@ -2255,7 +2263,7 @@ struct StreamView: View {
             width: UInt32(options.resolutionWidth),
             height: UInt32(options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.bitrateKbps,
+            bitrate_kbps: min(options.preset.bitrateKbps(on: link.kind), 60_000),
             chroma444: options.chroma444,
             virtual_display: options.displayMode.usesVirtualDisplay,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC)
@@ -2286,7 +2294,7 @@ struct StreamView: View {
             width: UInt32(fitting?.width ?? options.resolutionWidth),
             height: UInt32(fitting?.height ?? options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.bitrateKbps,
+            bitrate_kbps: options.preset.bitrateKbps(on: link.kind),
             codec: supportsHEVC ? "hevc" : "h264",
             chroma444: options.chroma444,
             ten_bit: options.chroma444,

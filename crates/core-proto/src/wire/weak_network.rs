@@ -349,7 +349,9 @@ fn run(scenario: Scenario, fixed_group: Option<u8>) -> [Phase; 3] {
         phases: Default::default(),
     };
     let start = Instant::now();
-    let mut abr = AdaptiveBitrateController::new(0, false, scenario.relay);
+    let mut abr = AdaptiveBitrateController::new(0, scenario.relay);
+    // The simulated links carry 200 Mbps at most, parity included.
+    abr.set_ceiling(50_000);
     let mut captures = 0;
     let mut next_poll_us = 0;
     let mut next_sample_us = SECOND;
@@ -397,8 +399,10 @@ fn run(scenario: Scenario, fixed_group: Option<u8>) -> [Phase; 3] {
                     rtt_ms,
                     loss_ppm: sim.reassembler.take_loss_ppm(),
                     is_relay: scenario.relay,
+                    is_lan: false,
                     client_queue_frames: None,
                     observed_rx_kbps: None,
+                    peak_rx_kbps: None,
                 },
                 interval_nack_recovered,
             );

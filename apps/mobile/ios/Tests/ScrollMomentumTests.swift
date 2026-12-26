@@ -27,14 +27,6 @@ struct ScrollMomentumTests {
         }
         var rest = WheelProjection(velocity: .zero, rate: 0.998)
         precondition(rest.advance(seconds: 1) == .zero)
-        // A slow drag reaches the same place as a fast one, and turns back without a jump.
-        for points in [1, 7, 120] {
-            var travel = StripTravel()
-            var sent = 0
-            for i in 1...(840 / points) { sent += Int(travel.step(to: CGFloat(i * points) * 0.35)) }
-            precondition(sent == 294)
-            precondition(travel.step(to: 0) == -294)
-        }
         print("Scroll projection, direction and frame-rate checks passed")
     }
 }

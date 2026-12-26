@@ -512,11 +512,13 @@ data class StreamSessionOptions(
             dpiPercent = if (w > 1920 && phone) 200 else 150)
     }
 
-    fun bitrateKbps(): Int = when (preset) {
-        StreamPreset.BALANCED -> 20000
-        StreamPreset.TRUE_COLOR_OFFICE -> 60000
-        StreamPreset.LOW_LATENCY_GAMING -> 45000
-        StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
+    /** The connection sets the limit by itself. Mobile data also costs money. */
+    fun bitrateKbps(mobileData: Boolean): Int = when {
+        preset == StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
+        !mobileData -> 200000
+        preset == StreamPreset.TRUE_COLOR_OFFICE -> 60000
+        preset == StreamPreset.LOW_LATENCY_GAMING -> 45000
+        else -> 20000
     }
 }
 
@@ -552,7 +554,7 @@ data class CoreStreamStartRequestDto(
     val width: Int = 1920,
     val height: Int = 1080,
     val fps: Int = 60,
-    val bitrate_kbps: Int = 20000,
+    val bitrate_kbps: Int = 200000,
     val codec: String = "h264",
     val chroma444: Boolean = false,
     val ten_bit: Boolean = false,

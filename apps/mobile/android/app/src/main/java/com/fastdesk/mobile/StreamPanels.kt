@@ -67,10 +67,11 @@ internal fun StreamDock(
     val item: @Composable (Modifier, ImageVector, String, Boolean, () -> Unit) -> Unit = { slot, icon, title, active, action ->
         val color = if (active) scheme.primary else scheme.onSurface
         Column(slot.alpha(if (ready) 1f else .38f).clip(Corner.medium)
-            .clickable(ready, role = Role.Button) { press(action) }.semantics { selected = active }.padding(horizontal = 2.dp),
+            .clickable(ready, role = Role.Button) { press(action) }
+            .semantics { contentDescription = title; selected = active }.padding(horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, null, Modifier.size(22.dp), tint = color)
-            FitText(title, MaterialTheme.typography.labelMedium, color = color)
+            Icon(icon, null, Modifier.size(if (landscape) 23.dp else 22.dp), tint = color)
+            if (!landscape) FitText(title, MaterialTheme.typography.labelMedium, color = color)
         }
     }
     val center: @Composable (Modifier) -> Unit = { slot ->
@@ -250,14 +251,17 @@ internal fun GestureText(modifier: Modifier = Modifier) {
             words("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
                 "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."),
         words("触控板：像电脑", "Pad: like a laptop") to
-            words("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
-                "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."),
+            words("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
+                "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
         words("全屏触控板", "Full trackpad") to
             words("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
                 "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."),
         words("画面和触控板都可以", "On both") to
             words("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
-                "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard.")
+                "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."),
+        words("三指滑动：屏幕任意位置", "Three fingers: anywhere on the screen") to
+            words("上滑显示所有窗口，下滑返回。\nWindows：下滑显示桌面，左右滑切换窗口，手指不抬起可以继续选。四指左右滑切换虚拟桌面。\nMac：下滑显示当前 App 的窗口，左右滑切换桌面和全屏 App。",
+                "Swipe up to see all windows and down to go back.\nWindows: swipe down for the desktop and sideways to switch windows. Keep the fingers down to choose another one. Four fingers sideways switch desktops.\nMac: swipe down for the windows of the app and sideways to switch desktops and full-screen apps.")
     )
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         sections.forEach { (title, text) ->
@@ -285,7 +289,9 @@ internal fun DisplayPanel(
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var scales by remember { mutableStateOf(listOf(100, 125, 150, 175, 200)) }
-    val canFit = core && options.displayMode.isVirtualMode()
+    val supportsVirtual = core && snapshot?.supports_virtual_display != false
+    val supportsPrivacy = core && (snapshot?.supports_privacy_screen ?: peer.isWindows())
+    val canFit = supportsVirtual && options.displayMode.isVirtualMode()
 
     suspend fun refresh() {
         if (!core) return
@@ -337,7 +343,7 @@ internal fun DisplayPanel(
 
     snapshot?.takeIf { it.displays.isNotEmpty() }?.let { shown ->
         DisplayCards(shown, guest, core, switching, showAll, select,
-            virtual = if (core && !guest && !options.displayMode.isVirtualMode()) ({ use(DisplayModeOption.SUPER_SCREEN) }) else null,
+            virtual = if (supportsVirtual && !guest && !options.displayMode.isVirtualMode()) ({ use(DisplayModeOption.SUPER_SCREEN) }) else null,
             useOwn = { display ->
                 // In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
                 use(DisplayModeOption.PHYSICAL, display.id) {
@@ -360,7 +366,7 @@ internal fun DisplayPanel(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The picture can only take the shape of this device on the virtual display, and that one is
         // then the only display: the computer's own are dark until the session ends.
-        if (core) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (canFit && fitWindow) 0 else 1) {
+        if (supportsVirtual) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (canFit && fitWindow) 0 else 1) {
             onFitWindow(it == 0)
             if (it == 0 && options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
         }
@@ -379,9 +385,13 @@ internal fun DisplayPanel(
     HorizontalDivider()
     Column(Modifier.fillMaxWidth()) {
         if (core) {
-            val modes = DisplayModeOption.entries
-            PanelMenu(words("使用的显示器", "Display to use"), modes.map { it.title }, modes.indexOf(options.displayMode)) { index ->
-                use(modes[index])
+            val modes = DisplayModeOption.entries.filter {
+                (!it.isVirtualMode() || supportsVirtual) && (it != DisplayModeOption.PHYSICAL_PRIVACY || supportsPrivacy)
+            }
+            if (modes.size > 1) {
+                PanelMenu(words("使用的显示器", "Display to use"), modes.map { it.title }, modes.indexOf(options.displayMode)) { index ->
+                    use(modes[index])
+                }
             }
         }
         if (!(canFit && fitWindow)) {

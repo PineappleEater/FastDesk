@@ -144,6 +144,14 @@ extern "C" {
     fn fd_host_mac_has_screen_permission() -> bool;
     fn fd_host_mac_has_accessibility_permission() -> bool;
 
+    fn fd_host_mac_vdisplay_supported() -> bool;
+    fn fd_host_mac_vdisplay_id() -> u32;
+    fn fd_host_mac_vdisplay_is_mirroring() -> bool;
+    fn fd_host_mac_vdisplay_saved_physical(out_arr: *mut FdMacDisplayInfo, max_count: i32) -> i32;
+    fn fd_host_mac_vdisplay_ensure(width: i32, height: i32, fps: i32, mirror_physical: bool) -> u32;
+    fn fd_host_mac_vdisplay_teardown();
+    fn fd_host_mac_vdisplay_schedule_teardown(delay_ms: u32);
+
     fn fd_host_mac_mouse_move_abs_for_display(
         display_id: u32,
         x: i16,
@@ -152,6 +160,13 @@ extern "C" {
         ref_h: i16,
     );
     fn fd_host_mac_mouse_move_abs(x: i16, y: i16, ref_w: i16, ref_h: i16);
+    fn fd_host_mac_mouse_move_rel_for_display(
+        display_id: u32,
+        dx: i16,
+        dy: i16,
+        ref_w: i32,
+        ref_h: i32,
+    );
     fn fd_host_mac_mouse_move_rel(dx: i16, dy: i16);
     fn fd_host_mac_mouse_button(ml_button: u8, down: bool);
     fn fd_host_mac_scroll(vertical: i16, horizontal: i16);
@@ -445,24 +460,25 @@ extern "C" fn on_core_audio_frame(ctx: *mut c_void, data: *const u8, len: usize)
 fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
     let mut arr = [FdMacDisplayInfo::default(); 16];
     let n = unsafe { fd_host_mac_list_displays(arr.as_mut_ptr(), arr.len() as i32) };
-    if n <= 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(n as usize);
-    for item in arr.iter().take(n as usize) {
+    let vdisp_id = unsafe { fd_host_mac_vdisplay_id() };
+    let mut out = Vec::with_capacity(n.max(0) as usize);
+    for item in arr.iter().take(n.max(0) as usize) {
         let bytes: Vec<u8> = item
             .name
             .iter()
             .take_while(|&&c| c != 0)
             .map(|&c| c as u8)
             .collect();
-        let name = String::from_utf8_lossy(&bytes).trim().to_string();
+        let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
+        let is_virtual = vdisp_id != 0 && item.display_id == vdisp_id;
         out.push(RemoteDisplayInfo {
             id: format!("cg:{}", item.display_id),
-            name: if name.is_empty() {
+            name: if is_virtual {
+                "虚拟显示器".into()
+            } else if raw_name.is_empty() {
                 format!("显示器 {}", out.len() + 1)
             } else {
-                name
+                raw_name
             },
             width: item.width.max(320) as u32,
             height: item.height.max(240) as u32,
@@ -470,9 +486,42 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
             left: item.left,
             top: item.top,
             is_primary: item.is_primary != 0,
-            is_virtual: false,
+            is_virtual,
             enabled: true,
         });
+    }
+    if unsafe { fd_host_mac_vdisplay_is_mirroring() } {
+        let mut saved = [FdMacDisplayInfo::default(); 16];
+        let sn = unsafe { fd_host_mac_vdisplay_saved_physical(saved.as_mut_ptr(), saved.len() as i32) };
+        for item in saved.iter().take(sn.max(0) as usize) {
+            let sid = format!("cg:{}", item.display_id);
+            if out.iter().any(|d| d.id == sid) {
+                continue;
+            }
+            let bytes: Vec<u8> = item
+                .name
+                .iter()
+                .take_while(|&&c| c != 0)
+                .map(|&c| c as u8)
+                .collect();
+            let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
+            out.push(RemoteDisplayInfo {
+                id: sid,
+                name: if raw_name.is_empty() {
+                    format!("显示器 {}", out.len() + 1)
+                } else {
+                    raw_name
+                },
+                width: item.width.max(320) as u32,
+                height: item.height.max(240) as u32,
+                fps: item.fps.clamp(30, 240) as u32,
+                left: item.left,
+                top: item.top,
+                is_primary: item.is_primary != 0,
+                is_virtual: false,
+                enabled: false,
+            });
+        }
     }
     out
 }
@@ -491,6 +540,7 @@ fn parse_cg_display_id(id: Option<&str>) -> u32 {
 #[cfg(target_os = "macos")]
 struct MacInputCmd {
     display_id: Option<u32>,
+    ref_size: Option<(u32, u32)>,
     event: CoreInputEvent,
 }
 
@@ -505,7 +555,14 @@ unsafe fn inject_mac_input_cmd(cmd: &MacInputCmd) {
             }
         }
         CoreInputEvent::MouseMoveRel { dx, dy } => {
-            fd_host_mac_mouse_move_rel(dx, dy);
+            let (rw, rh) = cmd.ref_size.unwrap_or((0, 0));
+            fd_host_mac_mouse_move_rel_for_display(
+                cmd.display_id.unwrap_or(0),
+                dx,
+                dy,
+                rw as i32,
+                rh as i32,
+            );
         }
         CoreInputEvent::MouseButton { button, down } => {
             fd_host_mac_mouse_button(button, down);
@@ -585,6 +642,9 @@ fn spawn_mac_input_worker() -> std::sync::mpsc::Sender<MacInputCmd> {
 }
 
 #[cfg(target_os = "macos")]
+const KEEP_DISPLAY_MS: u32 = 10_000;
+
+#[cfg(target_os = "macos")]
 struct MacCoreEncoderSession {
     reconfig_lock: Mutex<()>,
     stopped: AtomicBool,
@@ -593,6 +653,7 @@ struct MacCoreEncoderSession {
     codec_mode: i32,
     bitrate_kbps: Mutex<u32>,
     active_cg_id: Mutex<u32>,
+    cur_mode: Mutex<DisplayMode>,
     cur_dims: Mutex<(u32, u32, u32)>,
     capture_audio: bool,
     input_tx: std::sync::mpsc::Sender<MacInputCmd>,
@@ -656,15 +717,28 @@ impl CoreEncoderSession for MacCoreEncoderSession {
     }
 
     fn handle_input(&self, ev: CoreInputEvent) -> bool {
-        if let CoreInputEvent::MouseMoveAbs { .. } = ev {
-            let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-            let _ = self.input_tx.send(MacInputCmd {
-                display_id: Some(did),
-                event: ev,
-            });
-            return true;
+        match ev {
+            CoreInputEvent::MouseMoveAbs { .. } => {
+                let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
+                let _ = self.input_tx.send(MacInputCmd {
+                    display_id: Some(did),
+                    ref_size: None,
+                    event: ev,
+                });
+                true
+            }
+            CoreInputEvent::MouseMoveRel { .. } => {
+                let did = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
+                let (w, h, _) = self.cur_dims.lock().map(|g| *g).unwrap_or((0, 0, 0));
+                let _ = self.input_tx.send(MacInputCmd {
+                    display_id: Some(did),
+                    ref_size: (w > 0 && h > 0).then_some((w, h)),
+                    event: ev,
+                });
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     fn set_display(
@@ -672,7 +746,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         width: u32,
         height: u32,
         fps: u32,
-        _display_mode: DisplayMode,
+        display_mode: DisplayMode,
         dpi_percent: Option<u32>,
         target_display_id: Option<String>,
     ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
@@ -681,10 +755,36 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             return Err("capture session stopped".into());
         }
 
-        let displays = list_mac_displays();
+        let prev_mode = self.cur_mode.lock().map(|g| *g).unwrap_or(DisplayMode::Physical);
         let wanted_cg = parse_cg_display_id(target_display_id.as_deref());
         let cur_cg = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-        let eff_cg = if wanted_cg != 0 { wanted_cg } else { cur_cg };
+        let enc_fps = fps.clamp(30, 120);
+
+        let (eff_mode, vid) = if display_mode.uses_virtual_display() && unsafe { fd_host_mac_vdisplay_supported() } {
+            let mirror = display_mode == DisplayMode::SuperScreen;
+            let v = unsafe { fd_host_mac_vdisplay_ensure(width as i32, height as i32, enc_fps as i32, mirror) };
+            if v != 0 {
+                (display_mode, v)
+            } else {
+                (DisplayMode::Physical, 0)
+            }
+        } else {
+            unsafe { fd_host_mac_vdisplay_teardown() };
+            (DisplayMode::Physical, 0)
+        };
+
+        let displays = list_mac_displays();
+        let eff_cg = if eff_mode == DisplayMode::SuperScreen && vid != 0 {
+            vid
+        } else if eff_mode == DisplayMode::VirtualExtended && vid != 0 && wanted_cg == 0 {
+            vid
+        } else if wanted_cg != 0 {
+            wanted_cg
+        } else if cur_cg != 0 {
+            cur_cg
+        } else {
+            vid
+        };
 
         if eff_cg != 0
             && !displays.is_empty()
@@ -693,6 +793,9 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                 .any(|d| parse_cg_display_id(Some(&d.id)) == eff_cg)
         {
             if wanted_cg != 0 {
+                if eff_mode != prev_mode && !prev_mode.uses_virtual_display() {
+                    unsafe { fd_host_mac_vdisplay_teardown() };
+                }
                 return Err(format!("目标 macOS 显示器 cg:{wanted_cg} 不存在或已断开"));
             }
         }
@@ -718,7 +821,6 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             (2560u32, 1600u32)
         };
         let (enc_w, enc_h) = fit_aspect_even(width, height, disp_w, disp_h, max_w, max_h);
-        let enc_fps = fps.clamp(30, 120);
         let br = self.bitrate_kbps.lock().map(|g| *g).unwrap_or(40_000);
         let (prev_w, prev_h, prev_fps) = self
             .cur_dims
@@ -790,6 +892,9 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         if let Ok(mut cg) = self.active_cg_id.lock() {
             *cg = resolved_cg;
         }
+        if let Ok(mut m) = self.cur_mode.lock() {
+            *m = eff_mode;
+        }
         if let Ok(mut dims) = self.cur_dims.lock() {
             *dims = (enc_w, enc_h, enc_fps);
         }
@@ -807,7 +912,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             enc_w,
             enc_h,
             enc_fps,
-            DisplayMode::Physical,
+            eff_mode,
             dpi_percent,
             resolved_id,
             displays,
@@ -831,6 +936,27 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         };
         if !old_ptr.is_null() {
             unsafe { fd_host_mac_capture_stop(old_ptr) };
+        }
+        unsafe { fd_host_mac_vdisplay_teardown() };
+    }
+
+    fn stop_keeping_display(&self) {
+        let _reconfig = self.reconfig_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.stopped.store(true, Ordering::Release);
+        let old_ptr = {
+            let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+            let ptr = *g;
+            *g = std::ptr::null_mut();
+            ptr
+        };
+        if !old_ptr.is_null() {
+            unsafe { fd_host_mac_capture_stop(old_ptr) };
+        }
+        let uses_virtual = self.cur_mode.lock().map(|g| g.uses_virtual_display()).unwrap_or(false);
+        if uses_virtual {
+            unsafe { fd_host_mac_vdisplay_schedule_teardown(KEEP_DISPLAY_MS) };
+        } else {
+            unsafe { fd_host_mac_vdisplay_teardown() };
         }
     }
 }
@@ -875,11 +1001,15 @@ impl CoreMediaBackend for MacCoreBackend {
     }
 
     fn capabilities(&self) -> HostCapabilities {
+        #[cfg(target_os = "macos")]
+        let supports_virtual_display = unsafe { fd_host_mac_vdisplay_supported() };
+        #[cfg(not(target_os = "macos"))]
+        let supports_virtual_display = false;
         HostCapabilities {
             codecs: vec![VideoCodec::Hevc, VideoCodec::H264],
             supports_444: self.supports_444,
             supports_10bit: true,
-            supports_virtual_display: false,
+            supports_virtual_display,
             supports_privacy_screen: false,
             supports_dynamic_bitrate: true,
             supports_vfr: true,
@@ -943,8 +1073,40 @@ impl CoreMediaBackend for MacCoreBackend {
                 codec,
                 base_flags,
             });
+            let enc_fps = spec.fps.clamp(30, 120);
+            let want_virtual = !spec.secondary_display
+                && spec.display_mode.uses_virtual_display()
+                && unsafe { fd_host_mac_vdisplay_supported() };
+            let (eff_mode, vid) = if want_virtual {
+                let mirror = spec.display_mode == DisplayMode::SuperScreen;
+                let v = unsafe {
+                    fd_host_mac_vdisplay_ensure(
+                        spec.width as i32,
+                        spec.height as i32,
+                        enc_fps as i32,
+                        mirror,
+                    )
+                };
+                if v != 0 {
+                    (spec.display_mode, v)
+                } else {
+                    (DisplayMode::Physical, 0)
+                }
+            } else {
+                if !spec.secondary_display {
+                    unsafe { fd_host_mac_vdisplay_teardown() };
+                }
+                (DisplayMode::Physical, 0)
+            };
+
             let displays = list_mac_displays();
-            let target_cg = parse_cg_display_id(spec.target_display_id.as_deref());
+            let target_cg = if eff_mode == DisplayMode::SuperScreen && vid != 0 {
+                vid
+            } else if eff_mode == DisplayMode::VirtualExtended && vid != 0 && parse_cg_display_id(spec.target_display_id.as_deref()) == 0 {
+                vid
+            } else {
+                parse_cg_display_id(spec.target_display_id.as_deref())
+            };
             let target_disp = if target_cg != 0 {
                 displays
                     .iter()
@@ -969,7 +1131,6 @@ impl CoreMediaBackend for MacCoreBackend {
             };
             let (enc_w, enc_h) =
                 fit_aspect_even(spec.width, spec.height, disp_w, disp_h, max_w, max_h);
-            let enc_fps = spec.fps.clamp(30, 120);
             let capture_audio = !spec.secondary_display;
             let raw = unsafe {
                 fd_host_mac_capture_start_ex(
@@ -990,6 +1151,9 @@ impl CoreMediaBackend for MacCoreBackend {
                 )
             };
             if raw.is_null() {
+                if eff_mode.uses_virtual_display() {
+                    unsafe { fd_host_mac_vdisplay_teardown() };
+                }
                 return Err("启动 macOS 硬件采集编码器失败".into());
             }
             let resolved_id = if resolved_cg != 0 {
@@ -1010,8 +1174,8 @@ impl CoreMediaBackend for MacCoreBackend {
             negotiated.chroma444 = use_444;
             negotiated.ten_bit = use_10bit;
             negotiated.color_full_range = true;
-            negotiated.display_mode = DisplayMode::Physical;
-            negotiated.virtual_display = false;
+            negotiated.display_mode = eff_mode;
+            negotiated.virtual_display = eff_mode.uses_virtual_display();
             negotiated.privacy_screen = false;
             negotiated.target_display_id = if resolved_id.is_empty() {
                 None
@@ -1028,6 +1192,7 @@ impl CoreMediaBackend for MacCoreBackend {
                     codec_mode,
                     bitrate_kbps: Mutex::new(spec.bitrate_kbps),
                     active_cg_id: Mutex::new(resolved_cg),
+                    cur_mode: Mutex::new(eff_mode),
                     cur_dims: Mutex::new((enc_w, enc_h, enc_fps)),
                     capture_audio,
                     input_tx: self.input_tx.clone(),
@@ -1046,6 +1211,7 @@ impl CoreMediaBackend for MacCoreBackend {
         {
             let _ = self.input_tx.send(MacInputCmd {
                 display_id: None,
+                ref_size: None,
                 event,
             });
         }
@@ -1056,6 +1222,7 @@ impl CoreMediaBackend for MacCoreBackend {
     fn lock_host_screen(&self) {
         #[cfg(target_os = "macos")]
         {
+            unsafe { fd_host_mac_vdisplay_teardown() };
             if unsafe { fd_host_mac_has_accessibility_permission() } {
                 unsafe { send_mac_special_combo(3) };
             } else {
@@ -1063,6 +1230,13 @@ impl CoreMediaBackend for MacCoreBackend {
                     .arg("displaysleepnow")
                     .status();
             }
+        }
+    }
+
+    fn release_idle_display(&self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            fd_host_mac_vdisplay_teardown();
         }
     }
 
@@ -1107,5 +1281,11 @@ mod tests {
         let (fw, fh) = fit_aspect_even(1921, 1081, 0, 0, 3840, 2400);
         assert_eq!((fw % 2, fh % 2), (0, 0));
         assert_eq!((fw, fh), (1920, 1080));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_backend_advertises_virtual_display_capability() {
+        assert!(MacCoreBackend::new("test".into()).capabilities().supports_virtual_display);
     }
 }

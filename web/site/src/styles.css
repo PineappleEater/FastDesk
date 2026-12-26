@@ -1,7 +1,7 @@
 /* MiSans covers Chinese and Latin. The files hold only the characters on this site: run scripts/subset-fonts.sh after changing text. */
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Regular.woff2?v=f67ea28b") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Medium.woff2?v=0455dc04") format("woff2"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Semibold.woff2?v=ccbb27fb") format("woff2"); font-weight: 550 900; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Regular.woff2?v=56b140b9") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Medium.woff2?v=2d98025a") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Semibold.woff2?v=acfdb9d3") format("woff2"); font-weight: 550 900; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrainsMono-latin.woff2?v=18be4527") format("woff2"); font-weight: 100 800; font-display: swap; }
 
 :root {

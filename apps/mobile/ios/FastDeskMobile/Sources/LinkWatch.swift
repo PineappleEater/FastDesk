@@ -5,6 +5,8 @@ import UIKit
 @MainActor
 final class LinkWatch: ObservableObject {
     @Published private(set) var online = true
+    /// The network in use, without its name.
+    @Published private(set) var kind = ""
     private var nudges = 0
     private var path: NWPath?
     private let monitor = NWPathMonitor()
@@ -29,9 +31,7 @@ final class LinkWatch: ObservableObject {
 
     func nudge() { nudges += 1 }
 
-    /// The network in use, without its name.
-    var kind: String {
-        guard let path else { return "" }
+    private static func kind(of path: NWPath) -> String {
         if path.usesInterfaceType(.wifi) { return "wifi" }
         if path.usesInterfaceType(.cellular) { return "cellular" }
         return path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
@@ -42,6 +42,8 @@ final class LinkWatch: ObservableObject {
         if online != up { online = up }
         if let path, path != next, up { nudge() }
         path = next
+        let now = Self.kind(of: next)
+        if kind != now { kind = now }
     }
 
     /// Returns true when something changed that makes a fresh series of tries worthwhile.

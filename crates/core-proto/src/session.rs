@@ -1,5 +1,6 @@
 //! Single-QUIC FastDesk Core host & client session engine with <50ms hot path migration.
 
+use crate::abr::{RxMeter, RxRate};
 use crate::control::{
     read_json_frame, write_json_frame, ClientHello, ControlMessage, CoreInputEvent, DesktopState,
     HostCapabilities, ServerHello, StreamSpec,
@@ -88,6 +89,9 @@ fn now_unix_us() -> u64 {
 
 /// Matches `datagram_send_buffer_size` of the endpoints in `fastdesk-p2p`.
 const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
+/// Larger frames, which hardly ever happen, go over a stream of their own. Datagrams overtake it,
+/// so nothing else may leave before it has arrived.
+const MAX_DATAGRAM_FRAME: usize = 1_000_000;
 const MAX_SEND_DELAY: Duration = Duration::from_millis(120);
 const MIN_KBPS: u32 = 400;
 const BBR_PAUSE: Duration = Duration::from_millis(150);
@@ -135,6 +139,10 @@ impl SendQueue {
         let left = self.queued.saturating_sub(unsent as u64);
         while self.frames.front().is_some_and(|(_, end)| *end <= left) {
             self.frames.pop_front();
+        }
+        if self.frames.is_empty() {
+            // What leaves an empty queue says how much there was to send, not what the path carries.
+            self.left.clear();
         }
         self.left.push_back((now, left));
         while self.left.len() > 2 && now.saturating_duration_since(self.left[1].0) >= RATE_WINDOW {
@@ -526,7 +534,7 @@ impl CoreFrameSink {
                     group => group,
                 };
                 let direct_cap = video_shard_capacity(max_dgram, fec_g)
-                    .filter(|_| !over_tcp && payload.len() <= 180_000);
+                    .filter(|_| !over_tcp && payload.len() <= MAX_DATAGRAM_FRAME);
 
                 if let Some(shard_cap) = direct_cap {
                     if let Some((_, mut old)) = active_stream.take() {
@@ -562,7 +570,14 @@ impl CoreFrameSink {
                     if total == 1 {
                         send_again_unless_followed(conn.clone(), dgrams[0].clone(), meta.frame_id, Arc::clone(&latest));
                     }
-                    queue.pushed(dgrams.iter().map(Bytes::len).sum(), Instant::now());
+                    let (bytes, ready) = (dgrams.iter().map(Bytes::len).sum(), Instant::now());
+                    while unsent(&conn) + bytes > DATAGRAM_SEND_BUFFER - 64 * 1024
+                        && ready.elapsed() < MAX_SEND_DELAY * 2
+                        && conn.close_reason().is_none()
+                    {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    queue.pushed(bytes, ready);
                     let data_cnt = dgrams
                         .iter()
                         .take_while(|pkt| pkt.get(1).copied() == Some(DGRAM_KIND_VIDEO_DATA))
@@ -589,9 +604,7 @@ impl CoreFrameSink {
                         continue;
                     }
                     // Transient PMTU / datagram send error -> fall through seamlessly to reliable stream
-                } else if !over_tcp && payload.len() > 180_000 {
-                    // Giant (>180 KB) direct IDR: deliver reliably in-order via one-shot uni-stream
-                    // and await queue handoff before subsequent P-frames.
+                } else if !over_tcp && payload.len() > MAX_DATAGRAM_FRAME {
                     if let Some((_, mut old)) = active_stream.take() {
                         let _ = old.finish();
                     }
@@ -605,6 +618,7 @@ impl CoreFrameSink {
                                 .unwrap_or(false);
                             if ok {
                                 let _ = send.finish();
+                                let _ = tokio::time::timeout(MAX_SEND_DELAY * 6, send.stopped()).await;
                                 true
                             } else {
                                 let _ = send.reset(1u32.into());
@@ -2241,7 +2255,7 @@ pub struct CoreClientSession {
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
-    video_rx_bytes: Arc<AtomicU64>,
+    video_rx_rate: Arc<RxMeter>,
     ctrl_send: Arc<AsyncMutex<SendStream>>,
     input_send: Arc<AsyncMutex<SendStream>>,
     input_journal: Arc<Mutex<ClientInputJournal>>,
@@ -2356,7 +2370,7 @@ impl CoreClientSession {
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
-            video_rx_bytes: Arc::new(AtomicU64::new(0)),
+            video_rx_rate: Arc::default(),
             ctrl_send: Arc::new(AsyncMutex::new(ctrl_send)),
             input_send: Arc::new(AsyncMutex::new(input_send)),
             input_journal: Arc::new(Mutex::new(ClientInputJournal::default())),
@@ -2506,7 +2520,7 @@ impl CoreClientSession {
         let broken_dg = Arc::clone(&self.conn_broken);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
-        let vid_bytes_dg = Arc::clone(&self.video_rx_bytes);
+        let vid_bytes_dg = Arc::clone(&self.video_rx_rate);
         let v_tx = self.video_tx.clone();
         let a_tx = self.audio_tx.clone();
         let reasm_dg = Arc::clone(&self.reassembler);
@@ -2543,13 +2557,13 @@ impl CoreClientSession {
                                         None
                                     };
                                     for frame in ev.frames {
-                                        let flen = frame.payload.len() as u64;
+                                        let flen = frame.payload.len();
                                         if v_tx.try_send(frame).is_err() {
                                             g.mark_awaiting_keyframe();
                                             reason = Some("client_queue_full");
                                             break;
                                         }
-                                        vid_bytes_dg.fetch_add(flen, Ordering::Relaxed);
+                                        vid_bytes_dg.add(flen);
                                     }
                                     (ev.nacks, reason, g.keyframe_request_gap())
                                 };
@@ -2598,7 +2612,7 @@ impl CoreClientSession {
         let broken_uni = Arc::clone(&self.conn_broken);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
-        let vid_bytes_uni = Arc::clone(&self.video_rx_bytes);
+        let vid_bytes_uni = Arc::clone(&self.video_rx_rate);
         let v_tx_uni = self.video_tx.clone();
         let reasm_uni = Arc::clone(&self.reassembler);
         let ctrl_send_uni = Arc::clone(&self.ctrl_send);
@@ -2631,13 +2645,13 @@ impl CoreClientSession {
                             None
                         };
                         for f in ev.frames {
-                            let flen = f.payload.len() as u64;
+                            let flen = f.payload.len();
                             if v_tx_c.try_send(f).is_err() {
                                 g.mark_awaiting_keyframe();
                                 reason = Some("uni_queue_full");
                                 break;
                             }
-                            vid_bytes_task.fetch_add(flen, Ordering::Relaxed);
+                            vid_bytes_task.add(flen);
                         }
                         reason
                     };
@@ -2721,9 +2735,9 @@ impl CoreClientSession {
             .saturating_sub(self.last_video_rx_ms.load(Ordering::Relaxed))
     }
 
-    /// Snapshot and reset received video payload bytes since the last call.
-    pub fn take_video_rx_bytes(&self) -> u64 {
-        self.video_rx_bytes.swap(0, Ordering::Relaxed)
+    /// How much video arrived since the last call.
+    pub fn take_video_rx(&self) -> RxRate {
+        self.video_rx_rate.take()
     }
 
     /// Reconnect or hot-migrate this live session onto a freshly dialed QUIC `new_conn`.
@@ -3078,6 +3092,24 @@ mod tests {
         assert_eq!(q.delay(0, t + ms(70)), ms(0));
         q.pushed(200, t + ms(80));
         assert_eq!(q.delay(200, t + ms(90)), ms(10));
+    }
+
+    #[test]
+    fn a_still_picture_does_not_count_for_what_the_path_carries() {
+        let (mut q, t) = (SendQueue::default(), Instant::now());
+        let ms = Duration::from_millis;
+        for i in 0..40 {
+            q.delay(0, t + ms(i * 16));
+            q.pushed(100, t + ms(i * 16));
+        }
+        // A window opens. The path takes 40 Mbps, which is 5 KB a millisecond.
+        let opened = t + ms(640);
+        q.delay(0, opened);
+        q.pushed(1_000_000, opened);
+        for i in 1..=8 {
+            q.delay(1_000_000 - i * 16 * 5_000, opened + ms(i as u64 * 16));
+        }
+        assert_eq!(q.carried_kbps(), Some(40_000));
     }
 
     struct MockEncoder {

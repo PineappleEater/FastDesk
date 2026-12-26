@@ -3,11 +3,12 @@ package com.fastdesk.mobile
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Rect
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -20,32 +21,44 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
-/** The look of the pad, its two keys in portrait, and the scroll strip. [TouchSurface] below
- * takes every touch outside the strip, so another finger can use the pad while one holds a key. */
-@OptIn(ExperimentalComposeUiApi::class)
+/** The look of the pad, its two keys in portrait, and the scroll strip. [TouchSurface] below takes
+ * every touch, so a finger can slide across all of them. [light] has the bits of [NativeCore.touchState]. */
 @Composable
 internal fun TrackpadControls(
-    pad: TrackpadLayout, landscape: Boolean, keysDown: Set<Int>, strip: (MotionEvent) -> Boolean, modifier: Modifier
+    pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit, modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    val glowAlpha by animateFloatAsState(if (light and 4 != 0) 1f else 0f, tween(180), label = "strip glow")
     BoxWithConstraints(modifier) {
         val slot = if (landscape) Modifier.align(AbsoluteAlignment.BottomRight).width(pad.right.dp).fillMaxHeight()
                 .padding(horizontal = 8.dp, vertical = 8.dp)
             else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.surface.dp).padding(horizontal = 12.dp)
-        val inset = if (landscape) minOf(68.dp, (maxHeight - 80.dp).coerceAtLeast(0.dp) / 2) else 0.dp
+        val inset = if (landscape) TrackpadLayout.stripInset(maxHeight.value).dp else 0.dp
+        val stripTopPx = with(density) { ((if (landscape) 8f else maxHeight.value - pad.surface) + inset.value).dp.toPx() }
         Row(slot, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val keys = if (landscape) 0f else pad.keys
-            Column(Modifier.weight(1f).fillMaxHeight().glass(Corner.large).clearAndSetSemantics { }) {
+            Column(Modifier.weight(1f).fillMaxHeight().glass(Corner.large)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (pad.surface - keys > 100f || landscape)
                         Icon(Icons.Outlined.SwipeVertical, null, tint = scheme.onSurfaceVariant.copy(alpha = .6f))
@@ -53,14 +66,45 @@ internal fun TrackpadControls(
                 if (keys > 0f) {
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth().height(keys.dp), verticalAlignment = Alignment.CenterVertically) {
-                        MouseKeyFace(BUTTON_LEFT, keysDown, Modifier.weight(1f).fillMaxHeight())
+                        MouseKeyFace(BUTTON_LEFT, light, click, Modifier.weight(1f).fillMaxHeight())
                         VerticalDivider(Modifier.padding(vertical = 10.dp))
-                        MouseKeyFace(BUTTON_RIGHT, keysDown, Modifier.weight(1f).fillMaxHeight())
+                        MouseKeyFace(BUTTON_RIGHT, light, click, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
-            Box(Modifier.width(48.dp).fillMaxHeight().padding(vertical = inset).glass(CircleShape)
-                .pointerInteropFilter { strip(it) }, contentAlignment = Alignment.Center) {
+            val glowColor = scheme.onSurface
+            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset).glass(CircleShape)
+                .clip(CircleShape)
+                .drawWithContent {
+                    drawContent()
+                    if (glowAlpha > 0.01f) {
+                        val edge = 16.dp.toPx()
+                        val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
+                            .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
+                        val radius = 56.dp.toPx()
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    glowColor.copy(alpha = 0.28f * glowAlpha),
+                                    glowColor.copy(alpha = 0.08f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width / 2f, localY),
+                                radius = radius
+                            ),
+                            radius = radius,
+                            center = Offset(size.width / 2f, localY)
+                        )
+                        val barW = 3.dp.toPx()
+                        val barH = 28.dp.toPx()
+                        drawRoundRect(
+                            color = glowColor.copy(alpha = 0.32f * glowAlpha),
+                            topLeft = Offset(size.width - 5.5.dp.toPx() - barW / 2f, localY - barH / 2f),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = scheme.onSurfaceVariant)
             }
         }
@@ -69,64 +113,84 @@ internal fun TrackpadControls(
 
 /** Shows where one finger scrolls on the full-screen trackpad. The surface below takes the touch. */
 @Composable
-internal fun ScrollHint(inUse: Boolean, modifier: Modifier) {
+internal fun ScrollHint(inUse: Boolean, stripY: Float, modifier: Modifier) {
     val width by animateDpAsState(if (inUse) 7.dp else 4.dp, label = "scroll strip")
-    Box(modifier, contentAlignment = AbsoluteAlignment.CenterRight) {
-        Box(Modifier.padding(horizontal = 5.dp).size(width, 88.dp).clip(CircleShape)
-            // Reads on a white page and on a dark window.
-            .background(Color(0xFF8C8C8C).copy(alpha = if (inUse) 1f else .7f)).border(.5.dp, Color.White.copy(alpha = .45f), CircleShape))
+    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(150), label = "hint glow")
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+        val maxH = with(density) { maxHeight.toPx() }
+        val halfH = with(density) { 44.dp.toPx() }
+        val centerY = (if (inUse && stripY >= 0f) stripY else maxH / 2f)
+            .coerceIn(halfH, (maxH - halfH).coerceAtLeast(halfH))
+        val topOffsetPx = (centerY - halfH).roundToInt()
+        Box(Modifier.align(AbsoluteAlignment.TopRight).offset { IntOffset(0, topOffsetPx) }
+            .size(48.dp, 88.dp)
+            .drawWithContent {
+                if (glowAlpha > 0.01f) {
+                    val radius = 48.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.45f * glowAlpha), Color.White.copy(alpha = 0.12f * glowAlpha), Color.Transparent),
+                            center = Offset(size.width - 8.dp.toPx(), size.height / 2f),
+                            radius = radius
+                        ),
+                        radius = radius,
+                        center = Offset(size.width - 8.dp.toPx(), size.height / 2f)
+                    )
+                }
+                drawContent()
+            }, contentAlignment = AbsoluteAlignment.CenterRight) {
+            Box(Modifier.padding(end = 5.dp).size(width, 88.dp).clip(CircleShape)
+                // Reads on a white page and on a dark window.
+                .background(Color(0xFF8C8C8C).copy(alpha = if (inUse) 1f else .7f)).border(.5.dp, Color.White.copy(alpha = .45f), CircleShape))
+        }
     }
 }
 
-/** Only the look of a mouse key, see [TouchSurface]. */
+/** Only the look of a mouse key. [TouchSurface] takes its touches, see `touch/keys.rs`: a finger that
+ * rests on a key holds the button down, and one that slides moves the pointer. */
 @Composable
-internal fun MouseKeyFace(button: Int, keysDown: Set<Int>, modifier: Modifier) {
+internal fun MouseKeyFace(button: Int, light: Int, click: (Int) -> Unit, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.background(scheme.onSurface.copy(alpha = if (button in keysDown) .16f else 0f)).clearAndSetSemantics { },
-        contentAlignment = Alignment.Center) {
-        Text(stringResource(if (button == BUTTON_LEFT) R.string.mobile_key_left else R.string.mobile_key_right),
-            style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+    val down = light and (if (button == BUTTON_LEFT) 1 else 2) != 0
+    val label = stringResource(if (button == BUTTON_LEFT) R.string.mobile_key_left else R.string.mobile_key_right)
+    Box(modifier.background(scheme.onSurface.copy(alpha = if (down) .18f else 0f))
+        // A screen reader has no finger to rest on the key.
+        .clearAndSetSemantics {
+            contentDescription = label
+            role = Role.Button
+            onClick { click(button); true }
+        }, contentAlignment = Alignment.Center) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
     }
 }
 
-/** The pad and its mouse keys as sibling Android views. The framework then gives each
- * finger to the view it landed on, so one thumb can hold a key while another moves. */
+/** The picture with its pad, and in landscape the left key beside it. They are sibling views, so the
+ * framework gives each finger to the one it landed on. */
 @SuppressLint("ViewConstructor")
 internal class TouchSurface(context: Context, private val pad: View) : ViewGroup(context) {
-    var onKey: (Int, Boolean) -> Unit = { _, _ -> }
-    private val keys = listOf(BUTTON_LEFT to R.string.mobile_key_left, BUTTON_RIGHT to R.string.mobile_key_right)
-        .map { (button, label) -> View(context).apply { arm(button, context.getString(label)) } }
+    /** Takes the fingers on the key, with the distance from the pad's origin to the key's. */
+    var onKey: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
+    private val key = View(context)
     private var area = Rect()
-    private var areas = listOf(Rect(), Rect())
+    private var keyArea = Rect()
 
     init {
         isMotionEventSplittingEnabled = true
         addView(pad)
-        keys.forEach(::addView)
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private fun View.arm(button: Int, label: String) {
-        contentDescription = label
-        // A screen reader has no finger to hold down.
-        setOnClickListener { onKey(button, true); onKey(button, false) }
-        setOnTouchListener { view, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onKey(button, true)
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> onKey(button, false)
-            }
+        addView(key)
+        @SuppressLint("ClickableViewAccessibility")
+        key.setOnTouchListener { _, event ->
+            onKey(event, (keyArea.left - area.left).toFloat(), (keyArea.top - area.top).toFloat())
             true
         }
     }
 
-    /** [area] is the picture with its pad, [areas] the left and right key. All in pixels of the stream. */
-    fun place(area: Rect, areas: List<Rect>) {
-        if (area == this.area && areas == this.areas) return
+    /** In pixels of the stream. */
+    fun place(area: Rect, key: Rect) {
+        if (area == this.area && key == keyArea) return
         this.area = area
-        this.areas = areas
+        keyArea = key
         requestLayout()
     }
 
@@ -135,9 +199,7 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         pad.layout(area.left, area.top, area.right, area.bottom)
-        keys.zip(areas).forEach { (key, area) ->
-            key.visibility = if (area.isEmpty) GONE else VISIBLE
-            key.layout(area.left, area.top, area.right, area.bottom)
-        }
+        key.visibility = if (keyArea.isEmpty) GONE else VISIBLE
+        key.layout(keyArea.left, keyArea.top, keyArea.right, keyArea.bottom)
     }
 }

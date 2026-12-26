@@ -80,32 +80,53 @@ struct TrackpadControls: View {
     let zoom: CGFloat
     let landscape: Bool
     let typing: Bool
-    let mouseKey: (UInt8, Bool) -> Void
-    let stopScroll: () -> Void
-    let coast: (CGFloat) -> Void
+    let light: PadLight
+    let stripY: CGFloat?
+    /// Both for VoiceOver only. The canvas below takes every touch.
+    let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
-    var stripInUse = false
-    @GestureState private var scrolling = false
-    @State private var travel = StripTravel()
+
+    private var stripInUse: Bool { light.contains(.strip) }
 
     var body: some View {
-        if mode == .fullTrackpad { scrollHint } else { separatePad }
+        Group {
+            if mode == .fullTrackpad { scrollHint } else { separatePad }
+        }
+        .coordinateSpace(name: "streamCanvas")
     }
 
-    /// Shows where one finger scrolls. The canvas below takes the touch.
+    /// Shows where one finger scrolls.
     private var scrollHint: some View {
-        Capsule()
-            // Reads on a white page and on a dark window.
-            .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
-            .frame(width: stripInUse ? 7 : 4, height: 88)
-            .padding(.trailing, 5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let targetY = stripInUse ? (stripY ?? height / 2) : height / 2
+            let clampedY = min(max(44, targetY), max(44, height - 44))
+            ZStack {
+                if stripInUse {
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.12), .clear],
+                        center: .center,
+                        startRadius: 2,
+                        endRadius: 48
+                    )
+                    .frame(width: 48, height: 96)
+                    .position(x: proxy.size.width - 8, y: clampedY)
+                    .allowsHitTesting(false)
+                }
+                Capsule()
+                    // Reads on a white page and on a dark window.
+                    .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
+                    .frame(width: stripInUse ? 7 : 4, height: 88)
+                    .position(x: proxy.size.width - 5 - (stripInUse ? 3.5 : 2), y: clampedY)
+                    .animation(.easeOut(duration: 0.15), value: stripInUse)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.15), value: stripInUse)
             .accessibilityElement()
             .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
             .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+        }
     }
 
     private var separatePad: some View {
@@ -122,10 +143,9 @@ struct TrackpadControls: View {
     }
 
     private func padSurface(_ pad: TrackpadLayout, height: CGFloat) -> some View {
-        let keys = landscape || typing ? 0 : pad.keys
+        let keys = landscape ? 0 : pad.keys
         let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-        return HStack(spacing: 8) {
-            // All pointer contacts outside the scroll strip reach the canvas.
+        return HStack(spacing: TrackpadLayout.gap) {
             ZStack {
                 if height - keys > 100 {
                     Image(systemName: "hand.draw").font(.title3).foregroundStyle(.secondary)
@@ -135,13 +155,12 @@ struct TrackpadControls: View {
             .padding(.bottom, keys)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .remoteSurface(shape)
-            .allowsHitTesting(false)
             .overlay(alignment: .bottom) {
                 if keys > 0 {
                     HStack(spacing: 0) {
-                        MouseKey(title: mobileActionLabel("左键", "Left")) { mouseKey(1, $0) }
+                        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: light.contains(.leftKey)) { click(1) }
                         Divider().padding(.vertical, 10)
-                        MouseKey(title: mobileActionLabel("右键", "Right")) { mouseKey(3, $0) }
+                        MouseKeyFace(title: mobileActionLabel("右键", "Right"), down: light.contains(.rightKey)) { click(3) }
                     }
                     .frame(height: keys)
                     .overlay(alignment: .top) { Divider() }
@@ -151,109 +170,116 @@ struct TrackpadControls: View {
             }
 
             Image(systemName: "arrow.up.arrow.down")
-                .frame(width: 48)
+                .frame(width: TrackpadLayout.strip)
                 .frame(maxHeight: .infinity)
-                .contentShape(Capsule())
-                .remoteSurface(Capsule(), interactive: true)
-                .gesture(DragGesture(minimumDistance: 0)
-                    .updating($scrolling) { _, active, _ in active = true }
-                    .onChanged { value in
-                        stopScroll()
-                        let step = travel.step(to: value.translation.height * ScrollMomentum.wheelPerPoint(mode) * ScrollSpeed.strip)
-                        if step != 0 { scroll(step) }
+                .overlay {
+                    GeometryReader { geo in
+                        let frame = geo.frame(in: .named("streamCanvas"))
+                        let rawY = (stripY ?? frame.midY) - frame.minY
+                        let clampedY = min(max(16, rawY), max(16, geo.size.height - 16))
+                        ZStack {
+                            RadialGradient(
+                                colors: [.primary.opacity(0.28), .primary.opacity(0.08), .clear],
+                                center: .center,
+                                startRadius: 2,
+                                endRadius: 56
+                            )
+                            .frame(width: 112, height: 112)
+                            .position(x: geo.size.width / 2, y: clampedY)
+                            Capsule()
+                                .fill(Color.primary.opacity(0.32))
+                                .frame(width: 3, height: 28)
+                                .position(x: geo.size.width - 5.5, y: clampedY)
+                        }
+                        .opacity(stripInUse ? 1 : 0)
+                        .animation(.easeOut(duration: 0.18), value: stripInUse)
                     }
-                    .onEnded { value in
-                        coast(value.predictedEndTranslation.height - value.translation.height)
-                    })
-                .onChange(of: scrolling) { if !$0 { travel = StripTravel() } }
+                    .clipShape(Capsule())
+                    .allowsHitTesting(false)
+                }
+                .remoteSurface(Capsule())
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.vertical, landscape ? min(68, max(0, height - 64) / 2) : 0)
+                .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
         }
-        .padding(.horizontal, landscape ? 8 : 12)
+        .allowsHitTesting(false)
+        .padding(.horizontal, pad.margin)
         .frame(height: landscape ? max(0, height - 16) : height)
         .padding(.top, 8)
     }
 }
 
-/// The left mouse key under the column of controls in landscape.
+/// The left mouse key under the column of controls in landscape. It lies outside the canvas and
+/// passes its touches on, so a finger moves the pointer from here as well.
 struct LeftMouseKey: View {
-    let press: (Bool) -> Void
+    let down: Bool
+    let canvas: () -> VideoCanvasUIView?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
-        MouseKey(title: mobileActionLabel("左键", "Left"), press: press).clipShape(shape).remoteSurface(shape)
+        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: down) { canvas()?.click(1) }
+            .clipShape(shape)
+            .remoteSurface(shape)
+            .overlay(TouchRelay(canvas: canvas))
     }
 }
 
-/// A mouse button beside the pad. It stays down for as long as the thumb does,
-/// while another finger moves the pointer.
-private struct MouseKey: UIViewRepresentable {
+/// Only the look of a mouse key. The canvas takes its touches, see `touch/keys.rs`: a finger that
+/// rests on a key holds the button down, and one that slides moves the pointer.
+private struct MouseKeyFace: View {
     let title: String
-    let press: (Bool) -> Void
+    let down: Bool
+    let click: () -> Void
 
-    func makeUIView(context: Context) -> MouseKeyControl { MouseKeyControl() }
-
-    func updateUIView(_ key: MouseKeyControl, context: Context) {
-        key.press = press
-        key.title = title
+    var body: some View {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.primary.opacity(down ? 0.18 : 0))
+            .allowsHitTesting(false)
+            .accessibilityElement()
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { click() }
     }
 }
 
-private final class MouseKeyControl: UIControl {
-    var press: ((Bool) -> Void)?
-    var title = "" {
-        didSet {
-            caption.text = title
-            accessibilityLabel = title
-        }
-    }
-    private let caption = UILabel()
-    private let feedback = UIImpactFeedbackGenerator(style: .light)
-    private var down = false {
-        didSet {
-            guard down != oldValue else { return }
-            backgroundColor = down ? .label.withAlphaComponent(0.16) : .clear
-            if down {
-                feedback.impactOccurred()
-                feedback.prepare()
-            }
-            press?(down)
-        }
+private struct TouchRelay: UIViewRepresentable {
+    let canvas: () -> VideoCanvasUIView?
+
+    func makeUIView(context: Context) -> TouchRelayView { TouchRelayView() }
+    func updateUIView(_ view: TouchRelayView, context: Context) { view.canvas = canvas }
+}
+
+private final class TouchRelayView: UIView {
+    var canvas: (() -> VideoCanvasUIView?)?
+    private var touched = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = true
+        canvas?()?.touchesBegan(touches, with: event)
     }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        caption.font = .preferredFont(forTextStyle: .caption1)
-        caption.textColor = .secondaryLabel
-        caption.textAlignment = .center
-        caption.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addSubview(caption)
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        feedback.prepare()
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        canvas?()?.touchesMoved(touches, with: event)
     }
 
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        down = true
-        return true
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = false
+        canvas?()?.touchesEnded(touches, with: event)
     }
 
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { down = false }
-    override func cancelTracking(with event: UIEvent?) { down = false }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        touched = false
+        canvas?()?.touchesCancelled(touches, with: event)
+    }
 
     // Rotation or a disconnect can remove the key under the thumb.
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { down = false }
-    }
-
-    override func accessibilityActivate() -> Bool {
-        down = true
-        down = false
-        return true
+        if newWindow == nil, touched {
+            touched = false
+            canvas?()?.releaseInput()
+        }
     }
 }
 
@@ -265,8 +291,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。竖屏下方有左右键，横屏左侧有左键，可以一手按住，另一手移动。",
-                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are below the pad in portrait, and a left key is on the left in landscape. Hold one while another finger moves."))
+                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏右侧的左键按下即点击。",
+                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
@@ -275,6 +301,12 @@ struct GestureGuide: View {
             Section(mobileActionLabel("画面和触控板都可以", "On both")) {
                 Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
                                        "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."))
+            }
+            Section(mobileActionLabel("三指滑动：屏幕任意位置", "Three fingers: anywhere on the screen")) {
+                // Four fingers belong to iPadOS on an iPad.
+                let pad = UIDevice.current.userInterfaceIdiom == .pad
+                Text(mobileActionLabel("上滑显示所有窗口，下滑返回。\nWindows：下滑显示桌面，左右滑切换窗口，手指不抬起可以继续选。" + (pad ? "" : "四指左右滑切换虚拟桌面。") + "\nMac：下滑显示当前 App 的窗口，左右滑切换桌面和全屏 App。",
+                                       "Swipe up to see all windows and down to go back.\nWindows: swipe down for the desktop and sideways to switch windows. Keep the fingers down to choose another one." + (pad ? "" : " Four fingers sideways switch desktops.") + "\nMac: swipe down for the windows of the app and sideways to switch desktops and full-screen apps."))
             }
         }
         .navigationTitle(mobileActionLabel("手势说明", "Gestures"))

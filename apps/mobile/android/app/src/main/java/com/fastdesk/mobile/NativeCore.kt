@@ -155,7 +155,13 @@ object NativeCore {
     ): String
 
     external fun touchTickLongPressJson(handle: Long, nowMs: Long): String
-    external fun touchSetDragLockJson(handle: Long, enabled: Boolean): String
+    /** Call before a finger begins on the left key (1), the right key (2) or the scroll strip (3). */
+    external fun touchLand(handle: Long, id: Int, place: Int)
+    /** Bits 0 and 1: the left and right key are down. Bit 2: a finger scrolls on the strip.
+     * From bit 8: how many fingers move the pointer, the page or the picture. */
+    external fun touchState(handle: Long): Int
+    /** Swipes with three fingers do what the trackpad of that computer does. */
+    external fun touchSetRemoteMac(handle: Long, mac: Boolean)
     external fun touchApplyPinchPanJson(
         handle: Long,
         scaleDelta: Float,
