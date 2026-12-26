@@ -4,6 +4,8 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-26
+
 ### Added
 
 - Swipe with three fingers anywhere on the screen of the phone or tablet, and the computer does what its own trackpad would. Up shows all windows and down goes back. On Windows, down shows the desktop and sideways switches windows, and four fingers sideways switch desktops. On a Mac, down shows the windows of the app and sideways goes to the next space or full-screen app.
