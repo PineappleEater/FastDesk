@@ -6,11 +6,9 @@ import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -24,11 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -78,15 +75,15 @@ internal fun TrackpadControls(
                 .drawWithContent {
                     drawContent()
                     if (glowAlpha > 0.01f) {
-                        val edge = 16.dp.toPx()
+                        val edge = 12.dp.toPx()
                         val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
                             .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
                         val radius = 56.dp.toPx()
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    glowColor.copy(alpha = 0.28f * glowAlpha),
-                                    glowColor.copy(alpha = 0.08f * glowAlpha),
+                                    glowColor.copy(alpha = 0.32f * glowAlpha),
+                                    glowColor.copy(alpha = 0.10f * glowAlpha),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width / 2f, localY),
@@ -94,14 +91,6 @@ internal fun TrackpadControls(
                             ),
                             radius = radius,
                             center = Offset(size.width / 2f, localY)
-                        )
-                        val barW = 3.dp.toPx()
-                        val barH = 28.dp.toPx()
-                        drawRoundRect(
-                            color = glowColor.copy(alpha = 0.32f * glowAlpha),
-                            topLeft = Offset(size.width - 5.5.dp.toPx() - barW / 2f, localY - barH / 2f),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
                         )
                     }
                 }, contentAlignment = Alignment.Center) {
@@ -111,39 +100,58 @@ internal fun TrackpadControls(
     }
 }
 
-/** Shows where one finger scrolls on the full-screen trackpad. The surface below takes the touch. */
+/** Shows a finger-following edge glow while scrolling on the full-screen trackpad. */
 @Composable
 internal fun ScrollHint(inUse: Boolean, stripY: Float, modifier: Modifier) {
-    val width by animateDpAsState(if (inUse) 7.dp else 4.dp, label = "scroll strip")
-    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(150), label = "hint glow")
+    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(180), label = "hint glow")
+    val accent = MaterialTheme.colorScheme.primary
     val density = LocalDensity.current
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
         val maxH = with(density) { maxHeight.toPx() }
-        val halfH = with(density) { 44.dp.toPx() }
-        val centerY = (if (inUse && stripY >= 0f) stripY else maxH / 2f)
-            .coerceIn(halfH, (maxH - halfH).coerceAtLeast(halfH))
+        val halfH = with(density) { 68.dp.toPx() }
+        val clampEdge = with(density) { 36.dp.toPx() }
+        val centerY = (if (stripY >= 0f) stripY else maxH / 2f)
+            .coerceIn(clampEdge, (maxH - clampEdge).coerceAtLeast(clampEdge))
         val topOffsetPx = (centerY - halfH).roundToInt()
         Box(Modifier.align(AbsoluteAlignment.TopRight).offset { IntOffset(0, topOffsetPx) }
-            .size(48.dp, 88.dp)
+            .size(48.dp, 136.dp)
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
-                    val radius = 48.dp.toPx()
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.45f * glowAlpha), Color.White.copy(alpha = 0.12f * glowAlpha), Color.Transparent),
-                            center = Offset(size.width - 8.dp.toPx(), size.height / 2f),
-                            radius = radius
-                        ),
-                        radius = radius,
-                        center = Offset(size.width - 8.dp.toPx(), size.height / 2f)
-                    )
+                    val pivot = Offset(size.width, size.height / 2f)
+                    val outerRadius = 68.dp.toPx()
+                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.30f * glowAlpha),
+                                    accent.copy(alpha = 0.10f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = outerRadius
+                            ),
+                            radius = outerRadius,
+                            center = pivot
+                        )
+                    }
+                    val innerRadius = 44.dp.toPx()
+                    withTransform({ scale(scaleX = 0.5f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.60f * glowAlpha),
+                                    accent.copy(alpha = 0.18f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = innerRadius
+                            ),
+                            radius = innerRadius,
+                            center = pivot
+                        )
+                    }
                 }
-                drawContent()
-            }, contentAlignment = AbsoluteAlignment.CenterRight) {
-            Box(Modifier.padding(end = 5.dp).size(width, 88.dp).clip(CircleShape)
-                // Reads on a white page and on a dark window.
-                .background(Color(0xFF8C8C8C).copy(alpha = if (inUse) 1f else .7f)).border(.5.dp, Color.White.copy(alpha = .45f), CircleShape))
-        }
+            })
     }
 }
 

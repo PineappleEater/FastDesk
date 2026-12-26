@@ -254,8 +254,8 @@ internal fun GestureText(modifier: Modifier = Modifier) {
             words("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
                 "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
         words("全屏触控板", "Full trackpad") to
-            words("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
-                "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."),
+            words("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",
+                "The whole screen is the pad. Slide along the right edge to scroll. Pinch to zoom, then move the picture with two fingers."),
         words("画面和触控板都可以", "On both") to
             words("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
                 "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."),

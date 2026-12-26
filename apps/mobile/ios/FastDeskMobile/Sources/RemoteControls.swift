@@ -95,33 +95,37 @@ struct TrackpadControls: View {
         .coordinateSpace(name: "streamCanvas")
     }
 
-    /// Shows where one finger scrolls.
+    /// Shows where one finger scrolls with a dynamic edge light glow.
     private var scrollHint: some View {
         GeometryReader { proxy in
             let height = proxy.size.height
-            let targetY = stripInUse ? (stripY ?? height / 2) : height / 2
-            let clampedY = min(max(44, targetY), max(44, height - 44))
+            let targetY = stripY ?? height / 2
+            let clampedY = min(max(36, targetY), max(36, height - 36))
             ZStack {
-                if stripInUse {
-                    RadialGradient(
-                        colors: [Color.white.opacity(0.45), Color.white.opacity(0.12), .clear],
-                        center: .center,
-                        startRadius: 2,
-                        endRadius: 48
-                    )
-                    .frame(width: 48, height: 96)
-                    .position(x: proxy.size.width - 8, y: clampedY)
-                    .allowsHitTesting(false)
-                }
-                Capsule()
-                    // Reads on a white page and on a dark window.
-                    .fill(Color(white: 0.55).opacity(stripInUse ? 1 : 0.7))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
-                    .frame(width: stripInUse ? 7 : 4, height: 88)
-                    .position(x: proxy.size.width - 5 - (stripInUse ? 3.5 : 2), y: clampedY)
-                    .animation(.easeOut(duration: 0.15), value: stripInUse)
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.30), Color.accentColor.opacity(0.10), .clear],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 68
+                )
+                .frame(width: 136, height: 136)
+                .scaleEffect(x: 0.55, y: 1.0)
+                .position(x: proxy.size.width, y: clampedY)
+
+                RadialGradient(
+                    colors: [Color.white.opacity(0.60), Color.accentColor.opacity(0.18), .clear],
+                    center: .center,
+                    startRadius: 1,
+                    endRadius: 44
+                )
+                .frame(width: 88, height: 88)
+                .scaleEffect(x: 0.5, y: 1.0)
+                .position(x: proxy.size.width, y: clampedY)
             }
+            .opacity(stripInUse ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: stripInUse)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
             .allowsHitTesting(false)
             .accessibilityElement()
             .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
@@ -176,21 +180,15 @@ struct TrackpadControls: View {
                     GeometryReader { geo in
                         let frame = geo.frame(in: .named("streamCanvas"))
                         let rawY = (stripY ?? frame.midY) - frame.minY
-                        let clampedY = min(max(16, rawY), max(16, geo.size.height - 16))
-                        ZStack {
-                            RadialGradient(
-                                colors: [.primary.opacity(0.28), .primary.opacity(0.08), .clear],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: 56
-                            )
-                            .frame(width: 112, height: 112)
-                            .position(x: geo.size.width / 2, y: clampedY)
-                            Capsule()
-                                .fill(Color.primary.opacity(0.32))
-                                .frame(width: 3, height: 28)
-                                .position(x: geo.size.width - 5.5, y: clampedY)
-                        }
+                        let clampedY = min(max(12, rawY), max(12, geo.size.height - 12))
+                        RadialGradient(
+                            colors: [.primary.opacity(0.32), .primary.opacity(0.10), .clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: 56
+                        )
+                        .frame(width: 112, height: 112)
+                        .position(x: geo.size.width / 2, y: clampedY)
                         .opacity(stripInUse ? 1 : 0)
                         .animation(.easeOut(duration: 0.18), value: stripInUse)
                     }
@@ -295,8 +293,8 @@ struct GestureGuide: View {
                                        "Slide to move the pointer, tap to click and slide two fingers to scroll. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
-                Text(mobileActionLabel("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
-                                       "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."))
+                Text(mobileActionLabel("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",
+                                       "The whole screen is the pad. Slide along the right edge to scroll. Pinch to zoom, then move the picture with two fingers."))
             }
             Section(mobileActionLabel("画面和触控板都可以", "On both")) {
                 Text(mobileActionLabel("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
