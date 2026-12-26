@@ -462,7 +462,11 @@ impl AdaptiveBitrateController {
             } else {
                 75
             };
-            self.current_kbps = ((self.current_kbps as u64 * retained_pct) / 100)
+            let kept = self.current_kbps as u64 * retained_pct / 100;
+            // With this much lost at full speed, what arrives is what the path can carry.
+            let carried = sample.peak_rx_kbps.filter(|rx| sample.loss_ppm >= 80_000 && *rx > self.current_kbps / 3);
+            self.current_kbps = carried
+                .map_or(kept, |rx| kept.min(rx as u64 * 85 / 100))
                 .clamp(min_floor as u64, cap as u64) as u32;
             if severe_loss || startup_bloat {
                 self.after_network_backoff = true;
@@ -672,6 +676,8 @@ mod tests {
             abr.on_sample(sample(6, 0, 60));
         }
         assert_eq!(abr.current_bitrate_kbps(), 200_000);
+        // When most of it gets lost, one step is enough to reach what arrives.
+        assert_eq!(abr.on_sample(sample(6, 90_000, 80_000)).target_bitrate_kbps, 68_000);
     }
 
     #[test]

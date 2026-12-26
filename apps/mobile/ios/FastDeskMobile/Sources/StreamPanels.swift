@@ -861,10 +861,7 @@ struct DisplayPanel: View {
         options.dpiPercent = preset.scaling
         options.chroma444 = preset.defaultChroma444
         guard core else { restart(); return }
-        Task {
-            try? await RustCoreBridge.coreSetBitrate(bitrateKbps: preset.bitrateKbps)
-            try? await sendDisplay()
-        }
+        Task { try? await sendDisplay() }
         if sharpnessChanged { restart() }
     }
 

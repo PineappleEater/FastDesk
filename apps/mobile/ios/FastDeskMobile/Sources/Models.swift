@@ -115,9 +115,13 @@ enum StreamPreset: String, CaseIterable, Identifiable {
         resolution.width > 1920 && UIDevice.current.userInterfaceIdiom == .phone ? 200 : 150
     }
 
-    var bitrateKbps: UInt32 {
+    /// The connection sets the limit by itself. Mobile data also costs money.
+    func bitrateKbps(on network: String) -> UInt32 {
+        let metered = network == "cellular"
         switch self {
-        case .balanced, .trueColorOffice, .lowLatencyGaming: return 200_000
+        case .balanced: return metered ? 20_000 : 200_000
+        case .trueColorOffice: return metered ? 60_000 : 200_000
+        case .lowLatencyGaming: return metered ? 45_000 : 200_000
         case .smoothLowBandwidth: return 8_000
         }
     }
@@ -356,8 +360,6 @@ struct StreamSessionOptions: Equatable {
     var hostAudioMuted: Bool = false
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
-
-    var bitrateKbps: UInt32 { preset.bitrateKbps }
 
     @MainActor static func homeDefaults() -> Self {
         let saved = UserDefaults.standard.string(forKey: "remote.quality") ?? ""

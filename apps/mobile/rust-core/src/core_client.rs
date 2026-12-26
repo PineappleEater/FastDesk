@@ -1575,6 +1575,12 @@ struct ActiveCoreHandle {
     clock: Arc<Mutex<CaptureClock>>,
 }
 
+/// Whether the path itself is bad. A direct path that loses pictures while it carries more than
+/// a relay would only needs a lower bitrate.
+fn loses_too_much(mode: &str, loss_ppm: u32, peak_kbps: u32) -> bool {
+    loss_ppm >= 80_000 && (mode == "relay" || peak_kbps <= 8_000)
+}
+
 /// How the connection has been doing, once per second or more.
 #[derive(Debug, Clone, Copy, Default)]
 struct Health {
@@ -1582,6 +1588,8 @@ struct Health {
     silent: bool,
     /// Seconds in a row in which a lot was lost or very late.
     bad: u32,
+    /// Both devices are in the same local network.
+    lan: bool,
     rtt_ms: u32,
 }
 
@@ -2210,7 +2218,8 @@ async fn run_session(
                 {
                     let mut health = h_ping.health.lock().unwrap_or_else(|e| e.into_inner());
                     let late = rtt_ms >= best_ms.saturating_mul(4).max(400);
-                    health.bad = if loss_ppm >= 80_000 || late { health.bad + 1 } else { 0 };
+                    health.bad = if loses_too_much(&mode, loss_ppm, rx.peak_kbps) || late { health.bad + 1 } else { 0 };
+                    health.lan = mode == "lan";
                     health.rtt_ms = ms;
                 }
                 let sample = NetworkSample {
@@ -2758,6 +2767,15 @@ mod interactive_tests {
         expected.push(up);
         assert_eq!(drain_ready_input(vec![down], &mut rx), expected);
         assert_eq!(drain_ready_input(vec![up], &mut rx), [up]);
+    }
+
+    #[test]
+    fn losing_pictures_at_a_high_bitrate_does_not_make_a_direct_path_bad() {
+        assert!(!loses_too_much("lan", 120_000, 90_000));
+        assert!(!loses_too_much("direct", 120_000, 30_000));
+        assert!(loses_too_much("direct", 120_000, 2_000));
+        assert!(loses_too_much("relay", 120_000, 12_000));
+        assert!(!loses_too_much("direct", 30_000, 2_000));
     }
 }
 

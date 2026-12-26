@@ -69,7 +69,7 @@ Measured in December 2026.
 
 - **Latency and frame rate:** a laptop with an RTX 5090 to a Mac with M4 Pro, campus Wi-Fi, peer to peer, 2560 × 1600, 4:4:4 10-bit. Over 24 clicks, the median time from a click to the arrival of the new picture was 31 ms, not counting decoding and display on the Mac. The stream ran at 119 fps.
 - **144 Hz:** the same laptop with its virtual display set to 144 Hz, 2560 × 1600, 4:4:4 10-bit, received by a client on the same laptop. With a full-screen animation running, the client received 143 fps on average over the last 12 seconds of a 26-second test. Macs stream at up to 120 Hz.
-- **Bitrate:** up to 200 Mbps automatically by default (8 Mbps in the mobile Smooth preset).
+- **Bitrate:** automatic, up to 200 Mbps on Wi-Fi and wired networks. Phones and tablets use at most 60 Mbps on mobile data, and 8 Mbps in the Smooth preset.
 - **Reconnecting:** counted from the moment the route is available again, median of 10 runs.
 - **Weak network:** simulated on one computer with 1.5 Mbps, 200 ms round trip and 0.5% loss. The animation replays the frame rates and delays from that test. See [weak-network testing](docs/WEAK_NETWORK_TESTING.md).
 - **Picture comparisons:** each pair was encoded from the same source, then enlarged without retouching.

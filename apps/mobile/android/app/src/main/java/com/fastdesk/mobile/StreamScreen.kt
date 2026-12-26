@@ -713,6 +713,12 @@ fun StreamScreen(
     val launchFit by rememberUpdatedState(if (autoFit) fittedSize else null)
     var requestedFit by remember { mutableStateOf<DesktopSize?>(null) }
 
+    // The phone may leave the Wi-Fi while it is connected.
+    val limit = if (usingCompatibleVideo) null else options.bitrateKbps(NetworkChangeNotifications.mobileData)
+    LaunchedEffect(limit) {
+        if (limit != null) withContext(Dispatchers.IO) { NativeCore.coreSetBitrate(limit) }
+    }
+
     // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
     LaunchedEffect(
         options.width,
@@ -783,7 +789,7 @@ fun StreamScreen(
             width = video.width,
             height = video.height,
             fps = video.fps,
-            bitrate_kbps = minOf(video.bitrateKbps(), 60_000),
+            bitrate_kbps = minOf(video.bitrateKbps(NetworkChangeNotifications.mobileData), 60_000),
             chroma444 = video.chroma444,
             virtual_display = useVirtualDisplay,
             wire_format = 1
@@ -804,7 +810,7 @@ fun StreamScreen(
             width = video.width,
             height = video.height,
             fps = video.fps,
-            bitrate_kbps = video.bitrateKbps(),
+            bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData),
             codec = video.videoCodec(),
             chroma444 = video.chroma444,
             ten_bit = video.chroma444,
@@ -818,6 +824,7 @@ fun StreamScreen(
             fec_group_size = 4,
             unlock_password = if (lockedMeanwhile) null else savedPassword(),
             wire_format = 1,
+            network = NetworkChangeNotifications.kind,
             line = StreamLine.saved(prefs, peerKey).wire,
             fallback_moonlight = if (tunnel.link_mode == "guest") null else moonlightFallback
         )
@@ -831,7 +838,8 @@ fun StreamScreen(
             val request = if (compatibility) coreReq.compatibleVideo().copy(fps = plan.compatibleFps, automatic = established) else if (established) coreReq.copy(
                 // A wrong password must not go out with every retry: too many lock the account.
                 unlock_password = if (lockedMeanwhile || !sawDesktop) null else savedPassword(), fallback_moonlight = null, automatic = true,
-                network = NetworkChangeNotifications.kind, line = StreamLine.saved(prefs, peerKey).wire
+                network = NetworkChangeNotifications.kind, line = StreamLine.saved(prefs, peerKey).wire,
+                bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData)
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(

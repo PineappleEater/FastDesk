@@ -137,6 +137,10 @@ impl SendQueue {
         while self.frames.front().is_some_and(|(_, end)| *end <= left) {
             self.frames.pop_front();
         }
+        if self.frames.is_empty() {
+            // What leaves an empty queue says how much there was to send, not what the path carries.
+            self.left.clear();
+        }
         self.left.push_back((now, left));
         while self.left.len() > 2 && now.saturating_duration_since(self.left[1].0) >= RATE_WINDOW {
             self.left.pop_front();
@@ -3079,6 +3083,24 @@ mod tests {
         assert_eq!(q.delay(0, t + ms(70)), ms(0));
         q.pushed(200, t + ms(80));
         assert_eq!(q.delay(200, t + ms(90)), ms(10));
+    }
+
+    #[test]
+    fn a_still_picture_does_not_count_for_what_the_path_carries() {
+        let (mut q, t) = (SendQueue::default(), Instant::now());
+        let ms = Duration::from_millis;
+        for i in 0..40 {
+            q.delay(0, t + ms(i * 16));
+            q.pushed(100, t + ms(i * 16));
+        }
+        // A window opens. The path takes 40 Mbps, which is 5 KB a millisecond.
+        let opened = t + ms(640);
+        q.delay(0, opened);
+        q.pushed(1_000_000, opened);
+        for i in 1..=8 {
+            q.delay(1_000_000 - i * 16 * 5_000, opened + ms(i as u64 * 16));
+        }
+        assert_eq!(q.carried_kbps(), Some(40_000));
     }
 
     struct MockEncoder {

@@ -1663,6 +1663,10 @@ struct StreamView: View {
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
+        .onChange(of: options.preset.bitrateKbps(on: link.kind)) { kbps in
+            // Also while it connects: the core keeps the limit for the session that starts.
+            Task { try? await RustCoreBridge.coreSetBitrate(bitrateKbps: kbps) }
+        }
         .onChange(of: systemKeyboardActive) { active in
             if !active { releaseInputState() }
         }
@@ -2259,7 +2263,7 @@ struct StreamView: View {
             width: UInt32(options.resolutionWidth),
             height: UInt32(options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: min(options.bitrateKbps, 60_000),
+            bitrate_kbps: min(options.preset.bitrateKbps(on: link.kind), 60_000),
             chroma444: options.chroma444,
             virtual_display: options.displayMode.usesVirtualDisplay,
             wire_format: UInt8(FD_WIRE_HVCC_AVCC)
@@ -2290,7 +2294,7 @@ struct StreamView: View {
             width: UInt32(fitting?.width ?? options.resolutionWidth),
             height: UInt32(fitting?.height ?? options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.bitrateKbps,
+            bitrate_kbps: options.preset.bitrateKbps(on: link.kind),
             codec: supportsHEVC ? "hevc" : "h264",
             chroma444: options.chroma444,
             ten_bit: options.chroma444,
