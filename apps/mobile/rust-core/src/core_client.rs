@@ -287,6 +287,8 @@ pub struct HostCapabilities {
     pub supports_clipboard: bool,
     #[serde(default)]
     pub supports_pointer: bool,
+    #[serde(default)]
+    pub supports_microphone: bool,
 }
 
 impl Default for HostCapabilities {
@@ -301,6 +303,7 @@ impl Default for HostCapabilities {
             supports_vfr: true,
             supports_clipboard: false,
             supports_pointer: false,
+            supports_microphone: false,
         }
     }
 }
@@ -442,8 +445,18 @@ pub enum ControlMessage {
     UnlockDesktop {
         password: String,
     },
+    SetMicrophone {
+        enabled: bool,
+    },
 
     // Host -> Client
+    MicrophoneStatus {
+        active: bool,
+        #[serde(default)]
+        device_name: String,
+        #[serde(default)]
+        message: String,
+    },
     UnlockResult {
         ok: bool,
         message: String,
@@ -1022,7 +1035,9 @@ impl CoreClientSession {
                                 let _ = a_tx_dg.try_send(pkt);
                                 continue;
                             }
-                            Some(ParsedMediaDatagram::VideoNack(_)) | None => continue,
+                            Some(ParsedMediaDatagram::VideoNack(_))
+                            | Some(ParsedMediaDatagram::MicAudio(_))
+                            | None => continue,
                         }
                     }
                     _ = nack_tick.tick() => {
@@ -1185,6 +1200,25 @@ impl CoreClientSession {
             .lock()
             .map(|mut g| g.take_loss_ppm())
             .unwrap_or(0)
+    }
+
+    pub fn send_mic_pcm(&self, seq: u16, sample_rate: u32, pcm16: &[i16]) -> Result<(), String> {
+        if pcm16.is_empty() {
+            return Ok(());
+        }
+        if self.conn.close_reason().is_some() {
+            return Err("connection closed".into());
+        }
+        let pkt = MicAudioPacket {
+            seq,
+            codec: MIC_CODEC_IMA_ADPCM,
+            channels: 1,
+            sample_rate,
+            payload: encode_ima_adpcm_mono(pcm16),
+        };
+        self.conn
+            .send_datagram(encode_mic_audio_datagram(&pkt))
+            .map_err(|e| format!("send mic datagram: {e}"))
     }
 
     pub fn request_idr_throttled(&self, reason: &'static str) {
@@ -1492,6 +1526,10 @@ pub struct CoreDisplaysSnapshot {
     pub privacy_screen: bool,
     pub supports_virtual_display: bool,
     pub supports_privacy_screen: bool,
+    pub supports_microphone: bool,
+    pub mic_active: bool,
+    pub mic_device: String,
+    pub mic_message: String,
     pub desktop_state: String,
     pub last_unlock_ok: Option<bool>,
     pub last_unlock_message: Option<String>,
@@ -1516,6 +1554,10 @@ impl Default for CoreDisplaysSnapshot {
             privacy_screen: false,
             supports_virtual_display: false,
             supports_privacy_screen: false,
+            supports_microphone: false,
+            mic_active: false,
+            mic_device: String::new(),
+            mic_message: String::new(),
             desktop_state: DesktopState::Normal.as_str().into(),
             last_unlock_ok: None,
             last_unlock_message: None,
@@ -1541,6 +1583,7 @@ pub struct CoreConnectResult {
     pub displays: Vec<RemoteDisplayInfo>,
     pub supports_virtual_display: bool,
     pub supports_privacy_screen: bool,
+    pub supports_microphone: bool,
     pub pre_unlock_attempted: bool,
     pub pre_unlock_ok: bool,
     pub deferred_display_pending: bool,
@@ -1635,11 +1678,13 @@ impl ActiveCoreHandle {
         if !self.live() || self.moving.load(Ordering::SeqCst) || self.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        manager()
-            .display_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active = false;
+        {
+            let mut ds = manager().display_state.lock().unwrap_or_else(|e| e.into_inner());
+            ds.active = false;
+            ds.mic_active = false;
+            ds.mic_device.clear();
+            ds.mic_message.clear();
+        }
         if let Some(reason) = self.session.connection().close_reason() {
             stream_engine::set_end_reason(self.session_gen, crate::liveness::end_reason(&reason));
         }
@@ -1671,6 +1716,8 @@ struct CoreManager {
     display_update: tokio::sync::Notify,
     resized: tokio::sync::Notify,
     unlocked: tokio::sync::Notify,
+    mic_updated: tokio::sync::Notify,
+    mic_seq: AtomicU32,
     /// Takes the line the user asks for during a session.
     lines: Mutex<Option<(u64, mpsc::UnboundedSender<Line>)>>,
     /// How the last connection ended, until the next one tells the host.
@@ -1702,6 +1749,8 @@ impl CoreManager {
             display_update: tokio::sync::Notify::new(),
             resized: tokio::sync::Notify::new(),
             unlocked: tokio::sync::Notify::new(),
+            mic_updated: tokio::sync::Notify::new(),
+            mic_seq: AtomicU32::new(1),
         }
     }
 }
@@ -1873,6 +1922,10 @@ async fn run_session(
         privacy_screen: hello.negotiated.privacy_screen,
         supports_virtual_display: hello.capabilities.supports_virtual_display,
         supports_privacy_screen: hello.capabilities.supports_privacy_screen,
+        supports_microphone: hello.capabilities.supports_microphone,
+        mic_active: false,
+        mic_device: String::new(),
+        mic_message: String::new(),
         desktop_state: DesktopState::Normal.as_str().into(),
         last_unlock_ok: if hello.pre_unlock_attempted {
             Some(hello.pre_unlock_ok)
@@ -2155,6 +2208,21 @@ async fn run_session(
                     drop(ds);
                     manager().unlocked.notify_waiters();
                 }
+                ControlMessage::MicrophoneStatus {
+                    active,
+                    device_name,
+                    message,
+                } => {
+                    let mut ds = manager()
+                        .display_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    ds.mic_active = active;
+                    ds.mic_device = device_name;
+                    ds.mic_message = message;
+                    drop(ds);
+                    manager().mic_updated.notify_waiters();
+                }
                 ControlMessage::BitrateApplied { .. } | _ => {}
             }
         }
@@ -2290,6 +2358,7 @@ async fn run_session(
         displays: hello.displays,
         supports_virtual_display: hello.capabilities.supports_virtual_display,
         supports_privacy_screen: hello.capabilities.supports_privacy_screen,
+        supports_microphone: hello.capabilities.supports_microphone,
         pre_unlock_attempted: hello.pre_unlock_attempted,
         pre_unlock_ok: hello.pre_unlock_ok,
         deferred_display_pending: hello.deferred_display_pending,
@@ -2630,6 +2699,38 @@ pub async fn core_set_privacy(enabled: bool) -> Result<(), String> {
         ds.privacy_screen = enabled;
     }
     Ok(())
+}
+
+/// Request host virtual microphone takeover or release and wait for host confirmation.
+pub async fn core_set_microphone(enabled: bool) -> Result<(bool, String, String), String> {
+    let h = active_handle()?;
+    if enabled && !h.session.server_hello.capabilities.supports_microphone {
+        return Err("电脑端版本较旧，请先更新电脑端 FastDesk 后再使用麦克风".into());
+    }
+    let answered = manager().mic_updated.notified();
+    tokio::pin!(answered);
+    answered.as_mut().enable();
+    h.session
+        .send_control(ControlMessage::SetMicrophone { enabled })
+        .await?;
+    tokio::time::timeout(Duration::from_secs(4), answered)
+        .await
+        .map_err(|_| "电脑端未响应麦克风切换".to_string())?;
+    let ds = manager()
+        .display_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Ok((ds.mic_active, ds.mic_device.clone(), ds.mic_message.clone()))
+}
+
+/// Encode mono 16-bit PCM into a compact stateless IMA-ADPCM datagram and send to the host.
+pub fn core_send_mic_pcm(sample_rate: u32, pcm16: &[i16]) -> bool {
+    let Ok(h) = active_handle() else { return false };
+    if pcm16.is_empty() || !(8_000..=48_000).contains(&sample_rate) {
+        return false;
+    }
+    let seq = (manager().mic_seq.fetch_add(1, Ordering::Relaxed) & 0xFFFF) as u16;
+    h.session.send_mic_pcm(seq, sample_rate, pcm16).is_ok()
 }
 
 pub async fn core_set_bitrate(bitrate_kbps: u32) -> Result<(), String> {

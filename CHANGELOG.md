@@ -4,6 +4,12 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Added
+
+- Phones and tablets can now take over the computer's microphone from the control center. Turning the microphone on enables hardware echo cancellation on the phone, streams low-latency voice audio over QUIC to a virtual microphone on the computer (`FastDesk Microphone`, BlackHole, VB-Cable or Steam Streaming Microphone), and automatically restores the computer's previous default input when turned off or disconnected. macOS builds also bundle a user-space `FastDeskMicrophone.driver` CoreAudio plugin.
+
 ## [0.3.26] - 2026-12-26
 
 ### Added

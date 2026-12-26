@@ -1,9 +1,11 @@
 package com.fastdesk.mobile
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -14,6 +16,9 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -45,6 +50,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -58,6 +64,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -424,6 +431,76 @@ fun StreamScreen(
     LaunchedEffect(audioPlayer, options.localAudioMuted) {
         audioPlayer.setMuted(options.localAudioMuted)
     }
+    var micActive by remember { mutableStateOf(false) }
+    var micBusy by remember { mutableStateOf(false) }
+    var micDevice by remember { mutableStateOf("") }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    val micCapture = remember {
+        StreamMicCapture { lvl -> scope.launch { micLevel = lvl } }
+    }
+    fun turnOffMicrophone(notifyHost: Boolean) {
+        micCapture.stop()
+        audioPlayer.setVoiceMode(false)
+        micActive = false
+        micDevice = ""
+        micLevel = 0f
+        if (!notifyHost) return
+        micBusy = true
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { NativeCore.coreSetMicrophone(false) } }
+            micBusy = false
+        }
+    }
+    fun enableMicrophoneAfterPermission() {
+        if (micBusy || micActive) return
+        micBusy = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    NativeCore.json.decodeFromString(CoreMicResp.serializer(), NativeCore.coreSetMicrophone(true))
+                }.getOrNull()
+            }
+            micBusy = false
+            if (res?.ok == true && res.active) {
+                micActive = true
+                micDevice = res.device_name
+                audioPlayer.setVoiceMode(true)
+                micCapture.start()
+                toastMsg = if (res.device_name.isBlank()) {
+                    words("已接管电脑麦克风", "Computer microphone active")
+                } else {
+                    words("已接管电脑麦克风（${res.device_name}）", "Using ${res.device_name}")
+                }
+            } else {
+                toastMsg = res?.message?.ifBlank { null }
+                    ?: res?.error?.ifBlank { null }
+                    ?: words("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
+            }
+        }
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableMicrophoneAfterPermission()
+        } else {
+            toastMsg = words("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings")
+        }
+    }
+    fun toggleMicrophone() {
+        if (micBusy) return
+        if (micActive) {
+            turnOffMicrophone(notifyHost = true)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            enableMicrophoneAfterPermission()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
     }
@@ -621,6 +698,7 @@ fun StreamScreen(
                 Lifecycle.Event.ON_STOP -> {
                     overview = null
                     trace.backdrop = null
+                    if (micActive) turnOffMicrophone(notifyHost = true)
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
                     releaseKeyboard()
@@ -667,6 +745,8 @@ fun StreamScreen(
                     resetTouchOverlayState?.invoke()
                     resetTouchOverlayState = null
                     touchOverlayView = null
+                    micCapture.stop()
+                    audioPlayer.setVoiceMode(false)
                     audioPlayer.close()
                     inputDispatcher.invalidate()
                 },
@@ -2466,6 +2546,37 @@ fun StreamScreen(
         }
 
         if (!showTerminal && rootSizePx != IntSize.Zero) {
+            if (micActive && panel == null) {
+                val red = Color(0xFFDB3630)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, end = 14.dp)
+                        .remoteSurface(CircleShape)
+                        .clickable(enabled = !micBusy, role = Role.Button) { toggleMicrophone() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .graphicsLayer {
+                                val s = 1f + micLevel * 0.45f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(red)
+                    )
+                    Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(15.dp))
+                    Text(
+                        words("麦克风", "Mic"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
             StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
                 releaseTouches()
                 panel = next
@@ -2502,6 +2613,12 @@ fun StreamScreen(
                             if (NativeCore.coreSetLine(line.wire)) streamStatus = streamStatus?.let { it.copy(line = it.line?.copy(chosen = line.wire, switching = true)) }
                         }, options = options,
                         locked = streamStatus?.desktopState == "lock_screen",
+                        core = isCoreEngine,
+                        micActive = micActive,
+                        micBusy = micBusy,
+                        micDevice = micDevice,
+                        micLevel = micLevel,
+                        toggleMic = { toggleMicrophone() },
                         togglePrivacy = { togglePrivacyScreen() },
                         togglePhoneSound = { options = options.copy(localAudioMuted = !options.localAudioMuted) },
                         toggleComputerSound = { toggleComputerSound() },

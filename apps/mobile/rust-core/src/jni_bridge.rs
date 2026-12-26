@@ -1197,6 +1197,49 @@ pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreWatchPointer(
     crate::core_client::core_watch_pointer(enabled != 0) as jboolean
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSetMicrophone(
+    mut env: JNIEnv,
+    _cls: JClass,
+    enabled: jboolean,
+) -> jstring {
+    match crate::shared_runtime().block_on(crate::core_client::core_set_microphone(enabled != 0)) {
+        Ok((active, device_name, message)) => json_ok(
+            &mut env,
+            json!({
+                "ok": true,
+                "active": active,
+                "device_name": device_name,
+                "message": message,
+            }),
+        ),
+        Err(e) => json_err(&mut env, e),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_coreSendMicPcm(
+    env: JNIEnv,
+    _cls: JClass,
+    samples: jni::objects::JShortArray,
+    sample_rate: jint,
+) -> jboolean {
+    if sample_rate <= 0 {
+        return 0;
+    }
+    let Ok(len) = env.get_array_length(&samples) else {
+        return 0;
+    };
+    if len <= 0 || len > 1600 {
+        return 0;
+    }
+    let mut buf = vec![0i16; len as usize];
+    if env.get_short_array_region(&samples, 0, &mut buf).is_err() {
+        return 0;
+    }
+    crate::core_client::core_send_mic_pcm(sample_rate as u32, &buf) as jboolean
+}
+
 /// Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown.
 #[no_mangle]
 pub extern "system" fn Java_com_fastdesk_mobile_NativeCore_corePointer(

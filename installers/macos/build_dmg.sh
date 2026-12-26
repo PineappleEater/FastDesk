@@ -62,6 +62,11 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$DMG_STAGING"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/fastdesk-desktop"
 cp "$SIDECAR_PATH" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
 cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
+if [ -f "$ROOT_DIR/installers/macos/mic-driver/build.sh" ]; then
+  bash "$ROOT_DIR/installers/macos/mic-driver/build.sh" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
+  cp "$ROOT_DIR/installers/macos/mic-driver/install.sh" "$APP_DIR/Contents/Resources/install-mic-driver.sh"
+  chmod +x "$APP_DIR/Contents/Resources/install-mic-driver.sh"
+fi
 printf 'APPL????' > "$APP_DIR/Contents/PkgInfo"
 
 cat > "$APP_DIR/Contents/Info.plist" << PLIST
@@ -184,6 +189,9 @@ if [ -n "$SIGN_ID" ]; then
   echo "    Signing $APP_NAME inside-out with stable identity: $SIGN_ID"
   if echo "$SIGN_ID" | grep -q "Developer ID Application"; then
     SIGN_CMD+=(--options runtime --timestamp)
+  fi
+  if [ -d "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver" ]; then
+    "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.FastDeskMicrophone" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
   fi
   "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.sidecar" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
   "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.desktop" \
