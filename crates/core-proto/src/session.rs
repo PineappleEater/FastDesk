@@ -89,6 +89,9 @@ fn now_unix_us() -> u64 {
 
 /// Matches `datagram_send_buffer_size` of the endpoints in `fastdesk-p2p`.
 const DATAGRAM_SEND_BUFFER: usize = 2 * 1024 * 1024;
+/// Larger frames, which hardly ever happen, go over a stream of their own. Datagrams overtake it,
+/// so nothing else may leave before it has arrived.
+const MAX_DATAGRAM_FRAME: usize = 1_000_000;
 const MAX_SEND_DELAY: Duration = Duration::from_millis(120);
 const MIN_KBPS: u32 = 400;
 const BBR_PAUSE: Duration = Duration::from_millis(150);
@@ -531,7 +534,7 @@ impl CoreFrameSink {
                     group => group,
                 };
                 let direct_cap = video_shard_capacity(max_dgram, fec_g)
-                    .filter(|_| !over_tcp && payload.len() <= 180_000);
+                    .filter(|_| !over_tcp && payload.len() <= MAX_DATAGRAM_FRAME);
 
                 if let Some(shard_cap) = direct_cap {
                     if let Some((_, mut old)) = active_stream.take() {
@@ -567,7 +570,14 @@ impl CoreFrameSink {
                     if total == 1 {
                         send_again_unless_followed(conn.clone(), dgrams[0].clone(), meta.frame_id, Arc::clone(&latest));
                     }
-                    queue.pushed(dgrams.iter().map(Bytes::len).sum(), Instant::now());
+                    let (bytes, ready) = (dgrams.iter().map(Bytes::len).sum(), Instant::now());
+                    while unsent(&conn) + bytes > DATAGRAM_SEND_BUFFER - 64 * 1024
+                        && ready.elapsed() < MAX_SEND_DELAY * 2
+                        && conn.close_reason().is_none()
+                    {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                    queue.pushed(bytes, ready);
                     let data_cnt = dgrams
                         .iter()
                         .take_while(|pkt| pkt.get(1).copied() == Some(DGRAM_KIND_VIDEO_DATA))
@@ -594,9 +604,7 @@ impl CoreFrameSink {
                         continue;
                     }
                     // Transient PMTU / datagram send error -> fall through seamlessly to reliable stream
-                } else if !over_tcp && payload.len() > 180_000 {
-                    // Giant (>180 KB) direct IDR: deliver reliably in-order via one-shot uni-stream
-                    // and await queue handoff before subsequent P-frames.
+                } else if !over_tcp && payload.len() > MAX_DATAGRAM_FRAME {
                     if let Some((_, mut old)) = active_stream.take() {
                         let _ = old.finish();
                     }
@@ -610,6 +618,7 @@ impl CoreFrameSink {
                                 .unwrap_or(false);
                             if ok {
                                 let _ = send.finish();
+                                let _ = tokio::time::timeout(MAX_SEND_DELAY * 6, send.stopped()).await;
                                 true
                             } else {
                                 let _ = send.reset(1u32.into());

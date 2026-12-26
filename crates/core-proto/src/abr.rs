@@ -146,6 +146,8 @@ pub struct AdaptiveBitrateController {
     after_network_backoff: bool,
     burst_fec_ticks: u8,
     startup_samples: u8,
+    /// The most that lately arrived in good order over a direct path, in its busiest moment.
+    proven_kbps: u32,
 }
 
 impl AdaptiveBitrateController {
@@ -193,6 +195,7 @@ impl AdaptiveBitrateController {
             ticks_since_bitrate_change: 4,
             after_network_backoff: false,
             burst_fec_ticks: 0,
+            proven_kbps: 0,
             startup_samples: 0,
         }
     }
@@ -298,6 +301,7 @@ impl AdaptiveBitrateController {
             self.ticks_since_bitrate_change = 0;
             self.after_network_backoff = false;
             self.burst_fec_ticks = 0;
+            self.proven_kbps = 0;
             if self.was_relay && !sample.is_relay {
                 let entry = direct_start(cap, Some(r), sample.is_lan);
                 self.current_kbps = self.current_kbps.max(entry).min(cap);
@@ -448,6 +452,20 @@ impl AdaptiveBitrateController {
             self.direct_demand_ticks = self.direct_demand_ticks.saturating_add(1);
         }
         let startup_bloat = starting && rtt_bloat && rtt_growth_ms >= 80;
+        // A few packets get lost on any Wi-Fi. As long as answers come in time, that is no reason
+        // to go below what has just worked. When it goes on, less and less counts as proven.
+        let peak = sample.peak_rx_kbps.unwrap_or(0);
+        if !moderate_loss && !rtt_bloat && !queue_backed_up {
+            self.proven_kbps = self.proven_kbps.max(peak);
+        } else if (moderate_loss || rtt_bloat) && !sample.quiet() {
+            self.proven_kbps = ((self.proven_kbps as u64 * if severe_loss { 80 } else { 92 }) / 100) as u32;
+        }
+        // A fifth of what arrives is there to repair the rest.
+        let proven = if rtt_bloat || queue_backoff {
+            0
+        } else {
+            ((self.proven_kbps as u64 * 80) / 100).min(self.current_kbps as u64) as u32
+        };
         if sample.quiet() && (moderate_loss || rtt_elevated) {
             // Wi-Fi that dozes off between two keystrokes answers late as well. Lowering the
             // rate for that only blurs the next window that opens.
@@ -464,10 +482,18 @@ impl AdaptiveBitrateController {
             };
             let kept = self.current_kbps as u64 * retained_pct / 100;
             // With this much lost at full speed, what arrives is what the path can carry.
-            let carried = sample.peak_rx_kbps.filter(|rx| sample.loss_ppm >= 80_000 && *rx > self.current_kbps / 3);
-            self.current_kbps = carried
-                .map_or(kept, |rx| kept.min(rx as u64 * 85 / 100))
-                .clamp(min_floor as u64, cap as u64) as u32;
+            let saturated = sample.loss_ppm >= 80_000
+                && peak > 0
+                && (rtt_bloat
+                    || (peak > self.current_kbps / 3
+                        && sample.observed_rx_kbps.is_some_and(|avg| avg >= peak / 2)));
+            self.current_kbps = if saturated {
+                self.proven_kbps = self.proven_kbps.min(peak);
+                kept.min(peak as u64 * 85 / 100)
+            } else {
+                kept.max(proven as u64)
+            }
+            .clamp(min_floor as u64, cap as u64) as u32;
             if severe_loss || startup_bloat {
                 self.after_network_backoff = true;
                 self.consec_congested = self.consec_congested.saturating_add(1);
@@ -491,6 +517,7 @@ impl AdaptiveBitrateController {
                     86
                 };
                 self.current_kbps = ((self.current_kbps as u64 * retained_pct) / 100)
+                    .max(proven as u64)
                     .clamp(min_floor as u64, cap as u64) as u32;
                 self.after_network_backoff = true;
                 self.fec_group_size = 4;
@@ -678,6 +705,32 @@ mod tests {
         assert_eq!(abr.current_bitrate_kbps(), 200_000);
         // When most of it gets lost, one step is enough to reach what arrives.
         assert_eq!(abr.on_sample(sample(6, 90_000, 80_000)).target_bitrate_kbps, 68_000);
+    }
+
+    #[test]
+    fn a_little_loss_does_not_go_below_what_has_just_worked() {
+        let sample = |loss_ppm, peak| NetworkSample {
+            rtt_ms: 5,
+            loss_ppm,
+            is_relay: false,
+            is_lan: true,
+            client_queue_frames: None,
+            observed_rx_kbps: Some(peak / 8),
+            peak_rx_kbps: Some(peak),
+        };
+        // A window opens every few seconds, and each time a picture or two get lost.
+        let mut abr = AdaptiveBitrateController::for_stream_start(0, true, false, Some(5));
+        for _ in 0..30 {
+            abr.on_sample(sample(0, 90_000));
+            abr.on_sample(sample(30_000, 40_000));
+            abr.on_sample(sample(0, 20_000));
+        }
+        assert!(abr.current_bitrate_kbps() >= 50_000, "{}", abr.current_bitrate_kbps());
+        // The same loss without an end is not chance any more.
+        for _ in 0..20 {
+            abr.on_sample(sample(30_000, 4_000));
+        }
+        assert!(abr.current_bitrate_kbps() <= 2_000, "{}", abr.current_bitrate_kbps());
     }
 
     #[test]

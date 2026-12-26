@@ -574,6 +574,7 @@ pub struct ReassembleEvent {
 pub struct VideoReassembler {
     in_flight: BTreeMap<u32, InFlightFrame>,
     ready: BTreeMap<u32, (VideoFrame, Instant)>,
+    gap_nacks: BTreeMap<u32, Instant>,
     last_emitted_frame_id: Option<u32>,
     last_keyframe_id: Option<u32>,
     awaiting_keyframe: bool,
@@ -602,6 +603,7 @@ impl VideoReassembler {
         Self {
             in_flight: BTreeMap::new(),
             ready: BTreeMap::new(),
+            gap_nacks: BTreeMap::new(),
             last_emitted_frame_id: None,
             last_keyframe_id: None,
             awaiting_keyframe: true,
@@ -653,16 +655,13 @@ impl VideoReassembler {
         short.max(self.reorder_wait().as_millis() as usize / 8 + 2)
     }
 
-    /// A slow link needs many round trips for a keyframe. Keep one that still makes
-    /// progress, because replacing it would start the same transfer over.
+    /// A slow link needs many round trips for a keyframe, and some time for a window that opens.
+    /// Keep a frame that still makes progress, because replacing it would start the same
+    /// transfer over.
     fn expired(&self, f: &InFlightFrame, now: Instant) -> bool {
-        let age = now.saturating_duration_since(f.first_seen);
-        if f.meta.is_keyframe() {
-            let idle = now.saturating_duration_since(f.last_seen);
-            idle > self.frame_age_limit() || age > Duration::from_millis(1500)
-        } else {
-            age > self.frame_age_limit()
-        }
+        let limit = self.frame_age_limit();
+        let longest = if f.meta.is_keyframe() { Duration::from_millis(1500) } else { limit * 3 };
+        now.saturating_duration_since(f.last_seen) > limit || now.saturating_duration_since(f.first_seen) > longest
     }
 
     fn keyframe_arriving(&self) -> bool {
@@ -764,6 +763,54 @@ impl VideoReassembler {
                 });
             }
         }
+        // A small frame whose datagrams all got lost never enters `in_flight`.
+        // Ask for its first shards as soon as a later frame has waited `nack_delay`.
+        if !self.awaiting_keyframe {
+            if let Some(last) = self.last_emitted_frame_id {
+                let first_ready = self.ready.iter().next().map(|(&id, &(_, at))| (id, at));
+                let first_in_flight = self
+                    .in_flight
+                    .iter()
+                    .find(|(&id, _)| {
+                        let d = id.wrapping_sub(last);
+                        d > 0 && d < 10_000
+                    })
+                    .map(|(&id, f)| (id, f.first_seen));
+                let first_after = match (first_ready, first_in_flight) {
+                    (Some((r_id, r_at)), Some((f_id, f_at))) => {
+                        if r_id.wrapping_sub(last) <= f_id.wrapping_sub(last) {
+                            Some((r_id, r_at))
+                        } else {
+                            Some((f_id, f_at))
+                        }
+                    }
+                    (a, b) => a.or(b),
+                };
+                if let Some((next_seen, seen_at)) = first_after {
+                    let gap = next_seen.wrapping_sub(last).saturating_sub(1);
+                    if gap > 0 && gap <= 8 && now.saturating_duration_since(seen_at) >= self.nack_delay {
+                        for offset in 1..=gap {
+                            let missing_id = last.wrapping_add(offset);
+                            if self.in_flight.contains_key(&missing_id)
+                                || self.ready.contains_key(&missing_id)
+                            {
+                                continue;
+                            }
+                            if let Some(&prev) = self.gap_nacks.get(&missing_id) {
+                                if now.saturating_duration_since(prev) < retry {
+                                    continue;
+                                }
+                            }
+                            self.gap_nacks.insert(missing_id, now);
+                            ev.nacks.push(VideoNackPacket {
+                                frame_id: missing_id,
+                                missing_shards: vec![0, 1],
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Periodic poll used by the media receiver loop to emit targeted NACKs for stalled
@@ -782,6 +829,7 @@ impl VideoReassembler {
     pub fn mark_awaiting_keyframe(&mut self) {
         self.awaiting_keyframe = true;
         self.ready.clear();
+        self.gap_nacks.clear();
     }
 
     /// Reset frame-sequence watermark and jitter/reorder buffers after a remote host restart
@@ -789,6 +837,7 @@ impl VideoReassembler {
     pub fn reset_for_new_stream(&mut self) {
         self.in_flight.clear();
         self.ready.clear();
+        self.gap_nacks.clear();
         self.last_emitted_frame_id = None;
         self.last_keyframe_id = None;
         self.awaiting_keyframe = true;
@@ -814,6 +863,7 @@ impl VideoReassembler {
             let next_id = last.wrapping_add(1);
             if let Some((f, _)) = self.ready.remove(&next_id) {
                 self.in_flight.remove(&next_id);
+                self.gap_nacks.remove(&next_id);
                 self.last_emitted_frame_id = Some(next_id);
                 self.interval_emitted += 1;
                 ev.frames.push(f);
@@ -845,6 +895,7 @@ impl VideoReassembler {
             // prune dead older in-flight/ready frames and request a clean IDR.
             let drop_cnt = self.ready.len().max(1) as u32;
             self.ready.clear();
+            self.gap_nacks.clear();
             self.in_flight.retain(|_, f| f.meta.is_keyframe());
             ev.dropped_frames += drop_cnt;
             self.interval_dropped += drop_cnt as u64;
@@ -882,6 +933,8 @@ impl VideoReassembler {
             for k in stale_r {
                 self.ready.remove(&k);
             }
+            self.gap_nacks
+                .retain(|&k, _| !(k <= completed_id && completed_id.wrapping_sub(k) < 10_000));
             // Frames the host skipped to catch up are lost as well.
             if let Some(last) = self.last_emitted_frame_id {
                 let skipped = completed_id.wrapping_sub(last).wrapping_sub(1);
@@ -920,6 +973,7 @@ impl VideoReassembler {
             .map(|prev| completed_id == prev.wrapping_add(1))
             .unwrap_or(false);
         if is_exact_next {
+            self.gap_nacks.remove(&completed_id);
             self.last_emitted_frame_id = Some(completed_id);
             self.interval_emitted += 1;
             ev.frames.push(frame);
@@ -960,6 +1014,7 @@ impl VideoReassembler {
         }
 
         let now = self.now();
+        let from_gap = self.gap_nacks.remove(&header.frame_id).is_some();
         let entry = self.in_flight.entry(header.frame_id).or_insert_with(|| {
             InFlightFrame {
                 meta: VideoFrameMeta {
@@ -980,7 +1035,7 @@ impl VideoReassembler {
                 used_fec: false,
                 nacked_shards: HashSet::new(),
                 last_nack_sent: None,
-                used_nack: false,
+                used_nack: from_gap,
             }
         });
 
@@ -1068,6 +1123,7 @@ impl VideoReassembler {
             self.interval_dropped += 1;
             self.awaiting_keyframe = true;
             self.ready.clear();
+            self.gap_nacks.clear();
             ev.request_idr |= !self.keyframe_arriving();
         }
         while self.in_flight.len() > self.waiting_limit(self.max_in_flight) {
@@ -1078,6 +1134,7 @@ impl VideoReassembler {
                 self.interval_dropped += 1;
                 self.awaiting_keyframe = true;
                 self.ready.clear();
+                self.gap_nacks.clear();
                 ev.request_idr |= !self.keyframe_arriving();
             } else {
                 break;
@@ -1180,6 +1237,34 @@ mod tests {
         assert_eq!(r.poll_nacks().nacks, [VideoNackPacket { frame_id: 3, missing_shards: vec![1] }]);
         r.advance_ms(90);
         assert_eq!(push(&mut r, vec![missing]).0, [3, 4, 5]);
+    }
+
+    #[test]
+    fn a_missing_single_shard_frame_is_asked_for_by_nack() {
+        let mut r = VideoReassembler::default();
+        r.test_time = Some(Instant::now());
+        r.set_path_rtt(Duration::from_millis(6));
+        for (h, p) in shards(1, true, 900) {
+            assert_eq!(r.push_shard(h, p).frames.len(), 1);
+        }
+        // Frame 2 (one shard) is lost; frame 3 arrives.
+        let lost = shards(2, false, 400).remove(0);
+        for (h, p) in shards(3, false, 400) {
+            assert!(r.push_shard(h, p).frames.is_empty());
+        }
+        r.advance_ms(1);
+        assert!(r.poll_nacks().nacks.is_empty());
+        r.advance_ms(1);
+        let ev = r.poll_nacks();
+        assert!(!ev.request_idr);
+        assert_eq!(ev.nacks, [VideoNackPacket { frame_id: 2, missing_shards: vec![0, 1] }]);
+        // Retransmitting frame 2 flushes both 2 and 3 in order without requesting an IDR.
+        let ev = r.push_shard(lost.0, lost.1);
+        assert!(!ev.request_idr);
+        let ids: Vec<u32> = ev.frames.iter().map(|f| f.meta.frame_id).collect();
+        assert_eq!(ids, [2, 3]);
+        assert_eq!(r.take_loss_ppm(), 0);
+        assert_eq!(r.smoothness_stats(), (1, 0));
     }
 
     #[test]

@@ -22,6 +22,7 @@ All notable changes to FastDesk are documented in this file.
 - A Mac now takes Ctrl with the arrow keys, F11 and the other function keys from a distance. Mission Control, the windows of the app, switching spaces and showing the desktop did not react to them. The swipes need this version on the Mac.
 - On a local network, a phone or tablet could leave for the relay a few seconds after it connected, and the picture stayed blurry for about a minute. Opening windows quickly lost a few pictures, and that was taken for a bad connection. It now stays on the local network and only lowers the bitrate, in one step where most of it gets lost.
 - When something big appeared after a still picture, the computer took the quiet time before it for a slow network and cut the bitrate to a fraction. It now measures only while something is waiting to be sent.
+- Large window switches now travel over the same datagram channel with error correction as smaller frames (up to 1 MB) instead of taking a separate stream that later frames could overtake, a lost single-packet picture is asked for again right away instead of waiting for a full refresh, and occasional packet loss on Wi-Fi no longer drags the bitrate below what the path has just carried.
 
 ## [0.3.25] - 2026-12-25
 
