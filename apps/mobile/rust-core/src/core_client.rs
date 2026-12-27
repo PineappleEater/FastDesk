@@ -1195,6 +1195,21 @@ impl CoreClientSession {
             .map_err(|e| format!("send core input batch: {e}"))
     }
 
+    pub async fn reopen_input_stream(&self) -> Result<(), String> {
+        if self.conn.close_reason().is_some() {
+            return Err("connection closed".into());
+        }
+        let next = self
+            .conn
+            .open_uni()
+            .await
+            .map_err(|e| format!("reopen core input stream: {e}"))?;
+        let _ = next.set_priority(10);
+        let mut w = self.input_send.lock().await;
+        *w = next;
+        Ok(())
+    }
+
     pub fn take_loss_ppm(&self) -> u32 {
         self.reassembler
             .lock()
@@ -2240,7 +2255,12 @@ async fn run_session(
             }
             let batch = drain_ready_input(batch, &mut input_rx);
             if sess_in.send_input_batch(&batch).await.is_err() {
-                break;
+                if sess_in.reopen_input_stream().await.is_err()
+                    || sess_in.send_input_batch(&batch).await.is_err()
+                {
+                    h_in.end();
+                    break;
+                }
             }
         }
     });

@@ -1211,6 +1211,7 @@ struct StreamView: View {
     @State private var tool: StreamTool?
     @State private var micActive = false
     @State private var micBusy = false
+    @State private var micResumeOnActive = false
     @State private var micDevice = ""
     @State private var micLevel: Float = 0
     @State private var askingPassword = false
@@ -1450,6 +1451,14 @@ struct StreamView: View {
             .zIndex(200)
         }
         .frame(width: size.width, height: size.height)
+        .overlay(alignment: .topTrailing) {
+            if micActive && panel == nil && !showingOverview {
+                liveMicPill
+                    .padding(.top, max(edges.top, 8) + 8)
+                    .padding(.trailing, max(edges.trailing, 14))
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+            }
+        }
         .allowsHitTesting(!showingOverview)
         .accessibilityHidden(showingOverview)
         .overlay {
@@ -1481,13 +1490,6 @@ struct StreamView: View {
                     .allowsHitTesting(panel == nil)
             }
             if let fold = dock.fold { foldButton.modifier(Placed(fold)) }
-            if micActive && panel == nil {
-                liveMicPill
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, 12)
-                    .padding(.trailing, 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
-            }
             if let panel {
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
@@ -1705,10 +1707,14 @@ struct StreamView: View {
             if phase != .active { trace.backdrop = nil; showingOverview = false }
             if phase == .active {
                 focusTriggerToken &+= 1
+                if micResumeOnActive && !micActive && !micBusy && streamHasVideo && streamStatus?.isCoreEngine == true {
+                    resumeMicrophoneIfWanted()
+                }
             } else {
                 releaseInputState()
                 if phase == .background && micActive {
-                    turnOffMicrophone(notifyHost: true)
+                    micResumeOnActive = true
+                    turnOffMicrophone(notifyHost: true, clearResume: false)
                 }
             }
         }
@@ -2135,7 +2141,9 @@ struct StreamView: View {
 
     private func stopLiveStream(keepPicture: Bool = false) {
         if micActive {
-            turnOffMicrophone(notifyHost: false)
+            turnOffMicrophone(notifyHost: false, clearResume: !keepPicture)
+        } else if !keepPicture {
+            micResumeOnActive = false
         }
         syncStreamAudio(active: false)
         releaseInputState()
@@ -2203,9 +2211,19 @@ struct StreamView: View {
     private func toggleMicrophone() {
         guard !micBusy else { return }
         if micActive {
-            turnOffMicrophone(notifyHost: true)
+            turnOffMicrophone(notifyHost: true, clearResume: true)
             return
         }
+        startMicrophone(resuming: false)
+    }
+
+    private func resumeMicrophoneIfWanted() {
+        guard micResumeOnActive, !micActive, !micBusy, !isLeaving,
+              scenePhase == .active, streamHasVideo, streamStatus?.isCoreEngine == true else { return }
+        startMicrophone(resuming: true)
+    }
+
+    private func startMicrophone(resuming: Bool) {
         micBusy = true
         Task { @MainActor in
             let granted = await withCheckedContinuation { cont in
@@ -2215,7 +2233,10 @@ struct StreamView: View {
             }
             guard granted else {
                 micBusy = false
-                flash(mobileActionLabel("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"), warning: true)
+                micResumeOnActive = false
+                if !resuming {
+                    flash(mobileActionLabel("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"), warning: true)
+                }
                 return
             }
             do {
@@ -2223,16 +2244,20 @@ struct StreamView: View {
                 micBusy = false
                 if res.active {
                     micActive = true
+                    micResumeOnActive = true
                     micDevice = res.deviceName
                     let gen = audioGeneration ?? RustCoreBridge.coreAudioGeneration()
                     StreamAudioPlayer.shared.setMicEnabled(true, generation: gen) { level in
                         Task { @MainActor in micLevel = level }
                     }
-                    let label = res.deviceName.isEmpty
-                        ? mobileActionLabel("已接管电脑麦克风", "Computer microphone active")
-                        : mobileActionLabel("已接管电脑麦克风（\(res.deviceName)）", "Using \(res.deviceName)")
+                    let label = resuming
+                        ? mobileActionLabel("已恢复电脑麦克风", "Computer microphone resumed")
+                        : (res.deviceName.isEmpty
+                            ? mobileActionLabel("已接管电脑麦克风", "Computer microphone active")
+                            : mobileActionLabel("已接管电脑麦克风（\(res.deviceName)）", "Using \(res.deviceName)"))
                     flash(label, warning: false)
                 } else {
+                    micResumeOnActive = false
                     let msg = res.message.isEmpty
                         ? mobileActionLabel("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
                         : Self.localizeMicMessage(res.message)
@@ -2240,12 +2265,15 @@ struct StreamView: View {
                 }
             } catch {
                 micBusy = false
-                flash(Self.localizeMicMessage(error.localizedDescription), warning: true)
+                if !resuming {
+                    flash(Self.localizeMicMessage(error.localizedDescription), warning: true)
+                }
             }
         }
     }
 
-    private func turnOffMicrophone(notifyHost: Bool) {
+    private func turnOffMicrophone(notifyHost: Bool, clearResume: Bool) {
+        if clearResume { micResumeOnActive = false }
         let gen = audioGeneration ?? 0
         StreamAudioPlayer.shared.setMicEnabled(false, generation: gen)
         micActive = false
@@ -2300,6 +2328,9 @@ struct StreamView: View {
                     inputSession.acceptsInput = true
                 }
                 if reconnecting { reconnecting = false }
+                if micResumeOnActive && !micActive && !micBusy && scenePhase == .active && isCore {
+                    resumeMicrophoneIfWanted()
+                }
             }
             if healthy && isCore {
                 if let since = healthySince {

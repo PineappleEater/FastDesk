@@ -16,6 +16,9 @@ All notable changes to FastDesk are documented in this file.
 ### Fixed
 
 - Connecting with `Original` selected, or switching from `Fit phone` / `Fit iPad` back to `Original`, on phones and tablets now starts/stays in physical display mode instead of creating a virtual display and changing the computer's resolution. macOS also explicitly restores each physical display's saved logical and pixel mode after unmirroring.
+- Switching between apps while the remote microphone is active now pauses microphone capture and automatically resumes taking over the computer microphone when returning to FastDesk.
+- On phones and tablets, sliding with one finger on an enlarged picture now only scrolls the remote page instead of also panning the viewport; moving and zooming an enlarged picture is strictly two fingers, eliminating scroll/pan gesture conflicts.
+- Fixed rare cases where touch input could stop responding by pruning dropped UIKit ghost touches on iOS, auto-reopening or recovering the Core binary input stream if it resets, and moving the live microphone pill into a bounded overlay.
 
 ## [0.3.26] - 2026-12-26
 

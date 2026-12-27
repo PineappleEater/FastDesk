@@ -463,12 +463,14 @@ fun StreamScreen(
     }
     var micActive by remember { mutableStateOf(false) }
     var micBusy by remember { mutableStateOf(false) }
+    var micResumeOnResume by remember { mutableStateOf(false) }
     var micDevice by remember { mutableStateOf("") }
     var micLevel by remember { mutableFloatStateOf(0f) }
     val micCapture = remember {
         StreamMicCapture { lvl -> scope.launch { micLevel = lvl } }
     }
-    fun turnOffMicrophone(notifyHost: Boolean) {
+    fun turnOffMicrophone(notifyHost: Boolean, clearResume: Boolean = true) {
+        if (clearResume) micResumeOnResume = false
         micCapture.stop()
         audioPlayer.setVoiceMode(false)
         micActive = false
@@ -481,7 +483,7 @@ fun StreamScreen(
             micBusy = false
         }
     }
-    fun enableMicrophoneAfterPermission() {
+    fun enableMicrophoneAfterPermission(resuming: Boolean = false) {
         if (micBusy || micActive) return
         micBusy = true
         scope.launch {
@@ -493,21 +495,37 @@ fun StreamScreen(
             micBusy = false
             if (res?.ok == true && res.active) {
                 micActive = true
+                micResumeOnResume = true
                 micDevice = res.device_name
                 audioPlayer.setVoiceMode(true)
                 micCapture.start()
                 showToast(
-                    if (res.device_name.isBlank()) words("已接管电脑麦克风", "Computer microphone active")
+                    if (resuming) words("已恢复电脑麦克风", "Computer microphone resumed")
+                    else if (res.device_name.isBlank()) words("已接管电脑麦克风", "Computer microphone active")
                     else words("已接管电脑麦克风（${res.device_name}）", "Using ${res.device_name}"),
                     warning = false
                 )
             } else {
-                val raw = res?.message?.ifBlank { null }
-                    ?: res?.error?.ifBlank { null }
-                    ?: words("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
-                showToast(localizeMicMessage(raw), warning = true)
+                micResumeOnResume = false
+                if (!resuming) {
+                    val raw = res?.message?.ifBlank { null }
+                        ?: res?.error?.ifBlank { null }
+                        ?: words("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
+                    showToast(localizeMicMessage(raw), warning = true)
+                }
             }
         }
+    }
+    fun tryResumeMicrophone() {
+        if (!micResumeOnResume || micActive || micBusy) return
+        if (!pictureReady || streamStatus?.isCoreEngine() != true) return
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) enableMicrophoneAfterPermission(resuming = true)
+    }
+    LaunchedEffect(pictureReady, micResumeOnResume) {
+        tryResumeMicrophone()
     }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -724,12 +742,16 @@ fun StreamScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     audioPlayer.setBackgrounded(false)
                     NetworkChangeNotifications.nudges.incrementAndGet()
+                    tryResumeMicrophone()
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     overview = null
                     trace.backdrop = null
-                    if (micActive) turnOffMicrophone(notifyHost = true)
+                    if (micActive) {
+                        micResumeOnResume = true
+                        turnOffMicrophone(notifyHost = true, clearResume = false)
+                    }
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
                     releaseKeyboard()

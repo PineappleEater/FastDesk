@@ -293,12 +293,12 @@ struct GestureGuide: View {
     var body: some View {
         List {
             Section(mobileActionLabel("画面：像平板", "Picture: like a tablet")) {
-                Text(mobileActionLabel("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
-                                       "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."))
+                Text(mobileActionLabel("轻点哪里就点哪里，单指滑动滚页。长按后松手是右键。双指捏合放大，放大后双指移动画面。",
+                                       "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏右侧的左键按下即点击。",
-                                       "Slide to move the pointer, tap to click and slide two fingers to scroll. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
+                Text(mobileActionLabel("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏右侧的左键按下即点击。",
+                                       "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",

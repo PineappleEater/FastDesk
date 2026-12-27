@@ -30,10 +30,15 @@ final class StreamAudioPlayer: @unchecked Sendable {
     func start(generation: UInt64, muted: Bool) {
         queue.async {
             guard generation != 0, RustCoreBridge.coreAudioGeneration() == generation else { return }
-            self.stopOnQueue()
+            let keepMic = self.micEnabled
+            let keepLevel = self.onMicLevel
+            self.stopPolling()
             self.generation = generation
             self.muted = muted
             if !muted { self.startPolling() }
+            if keepMic && self.micCapture == nil {
+                self.startMicCaptureLocked(onLevel: keepLevel)
+            }
         }
     }
 
@@ -72,17 +77,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
                 self.retryPlaybackAfter = .now()
             }
             if enabled {
-                self.micCapture?.stop(deactivateSession: false)
-                self.micCapture = nil
-                do {
-                    self.micCapture = try MicCapture(log: self.log) { level in
-                        onLevel?(level)
-                    }
-                } catch {
-                    self.log.error("Mic capture unavailable: \(String(describing: error), privacy: .public)")
-                    self.micEnabled = false
-                    onLevel?(0)
-                }
+                self.startMicCaptureLocked(onLevel: onLevel)
             } else {
                 self.micCapture?.stop(deactivateSession: self.playback == nil && self.muted)
                 self.micCapture = nil
@@ -91,6 +86,26 @@ final class StreamAudioPlayer: @unchecked Sendable {
                     try? Self.configureSession(voiceMode: false)
                 }
             }
+        }
+    }
+
+    private func startMicCaptureLocked(onLevel: ((Float) -> Void)?) {
+        micCapture?.stop(deactivateSession: false)
+        micCapture = nil
+        do {
+            micCapture = try MicCapture(queue: queue, log: log, onLevel: { level in
+                onLevel?(level)
+            }, onConfigLost: { [weak self] in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.micEnabled else { return }
+                    self.startMicCaptureLocked(onLevel: self.onMicLevel)
+                }
+            })
+        } catch {
+            log.error("Mic capture unavailable: \(String(describing: error), privacy: .public)")
+            micEnabled = false
+            onLevel?(0)
         }
     }
 
@@ -132,15 +147,17 @@ final class StreamAudioPlayer: @unchecked Sendable {
     fileprivate static func configureSession(voiceMode: Bool) throws {
         let session = AVAudioSession.sharedInstance()
         if voiceMode {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .voiceChat,
-                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
-            )
-            try? session.setPreferredSampleRate(48_000)
-            try? session.setPreferredIOBufferDuration(0.020)
+            let wantOpts: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP, .mixWithOthers]
+            if session.category != .playAndRecord || session.mode != .voiceChat || session.categoryOptions != wantOpts {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: wantOpts)
+                try? session.setPreferredSampleRate(48_000)
+                try? session.setPreferredIOBufferDuration(0.020)
+            }
         } else {
-            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            let wantOpts: AVAudioSession.CategoryOptions = [.mixWithOthers]
+            if session.category != .playback || session.mode != .default || session.categoryOptions != wantOpts {
+                try session.setCategory(.playback, mode: .default, options: wantOpts)
+            }
         }
         try session.setActive(true)
     }
@@ -420,11 +437,12 @@ final class StreamAudioPlayer: @unchecked Sendable {
         private let converter: AVAudioConverter
         private let log: Logger
         private let onLevel: (Float) -> Void
+        private var observers: [NSObjectProtocol] = []
         private var pending: [Int16] = []
         private var lastLevelAt = DispatchTime.now()
         private var stopped = false
 
-        init(log: Logger, onLevel: @escaping (Float) -> Void) throws {
+        init(queue: DispatchQueue, log: Logger, onLevel: @escaping (Float) -> Void, onConfigLost: @escaping () -> Void) throws {
             self.log = log
             self.onLevel = onLevel
             try StreamAudioPlayer.configureSession(voiceMode: true)
@@ -455,6 +473,33 @@ final class StreamAudioPlayer: @unchecked Sendable {
                 input.removeTap(onBus: 0)
                 throw error
             }
+
+            let center = NotificationCenter.default
+            observers.append(center.addObserver(
+                forName: .AVAudioEngineConfigurationChange,
+                object: engine,
+                queue: nil
+            ) { [weak self] _ in
+                guard let self, !self.stopped else { return }
+                queue.asyncAfter(deadline: .now() + .milliseconds(120)) { [weak self] in
+                    guard let self, !self.stopped else { return }
+                    onConfigLost()
+                }
+            })
+            observers.append(center.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: nil
+            ) { [weak self] note in
+                guard let self, !self.stopped,
+                      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let kind = AVAudioSession.InterruptionType(rawValue: raw),
+                      kind == .ended else { return }
+                queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                    guard let self, !self.stopped else { return }
+                    onConfigLost()
+                }
+            })
         }
 
         private func handle(_ buffer: AVAudioPCMBuffer) {
@@ -502,6 +547,9 @@ final class StreamAudioPlayer: @unchecked Sendable {
         func stop(deactivateSession: Bool) {
             guard !stopped else { return }
             stopped = true
+            let center = NotificationCenter.default
+            for obs in observers { center.removeObserver(obs) }
+            observers.removeAll()
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             pending.removeAll(keepingCapacity: false)
