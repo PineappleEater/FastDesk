@@ -15,7 +15,7 @@ All notable changes to FastDesk are documented in this file.
 
 ### Fixed
 
-- Switching from `Fit phone` / `Fit iPad` back to `Original` on phones and tablets now properly exits virtual-display mode and restores the computer's own physical display and native resolution instead of resizing the virtual display to a smaller landscape size. macOS also explicitly restores each physical display's saved logical and pixel mode after unmirroring.
+- Connecting with `Original` selected, or switching from `Fit phone` / `Fit iPad` back to `Original`, on phones and tablets now starts/stays in physical display mode instead of creating a virtual display and changing the computer's resolution. macOS also explicitly restores each physical display's saved logical and pixel mode after unmirroring.
 
 ## [0.3.26] - 2026-12-26
 

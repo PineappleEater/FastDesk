@@ -353,9 +353,11 @@ fun StreamScreen(
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
             ?: StreamPreset.BALANCED
-        mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.entries
-            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH)
-            .withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
+        mutableStateOf(StreamSessionOptions(
+            touchMode = TouchControlMode.entries.firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH,
+            displayMode = if (fitWindow) DisplayModeOption.SUPER_SCREEN else DisplayModeOption.PHYSICAL,
+            privacyScreen = fitWindow
+        ).withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
     }
     val capsAsEsc = remember { prefs.getBoolean(KeyMapping.CAPS_LOCK, false) }
     val swapMeta = remember { prefs.getBoolean(KeyMapping.META, true) }

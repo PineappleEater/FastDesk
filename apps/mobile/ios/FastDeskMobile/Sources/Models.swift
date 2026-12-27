@@ -371,6 +371,11 @@ struct StreamSessionOptions: Equatable {
         options.resolutionWidth = preset.resolution.width
         options.resolutionHeight = preset.resolution.height
         options.dpiPercent = preset.scaling
+        let fitWindow = UserDefaults.standard.object(forKey: "remote.fitWindow") as? Bool ?? true
+        if !fitWindow {
+            options.displayMode = .physical
+            options.privacyScreen = false
+        }
         return options
     }
 }
