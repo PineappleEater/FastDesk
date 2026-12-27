@@ -75,6 +75,22 @@ fn close_taken_over(conn: &Connection, by: &str) {
     conn.close(CLOSE_TAKEN_OVER.into(), name.as_bytes());
 }
 
+/// Send a rejected `ServerHello` and give the peer a brief window to read the
+/// control stream before closing the QUIC connection, otherwise `CONNECTION_CLOSE`
+/// can discard the unacknowledged reason and surface a generic connection-lost error.
+async fn reject_and_close(
+    conn: &Connection,
+    ctrl_send: &mut iroh::endpoint::SendStream,
+    reply: &ServerHello,
+    code: u32,
+    reason: &[u8],
+) {
+    let _ = write_json_frame(ctrl_send, reply).await;
+    let _ = ctrl_send.finish();
+    let _ = tokio::time::timeout(Duration::from_millis(200), conn.closed()).await;
+    conn.close(code.into(), reason);
+}
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1003,7 +1019,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 
         let hello_at = Instant::now();
         if !self.is_enabled() {
-            let _ = write_json_frame(
+            reject_and_close(
+                &conn,
                 &mut ctrl_send,
                 &ServerHello {
                     accepted: false,
@@ -1020,10 +1037,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     pre_unlock_ok: false,
                     deferred_display_pending: false,
                 },
+                3,
+                b"host_paused",
             )
             .await;
-            let _ = ctrl_send.finish();
-            conn.close(3u32.into(), b"host_paused");
             return;
         }
 
@@ -1079,7 +1096,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     "host {} turned away: {standing:?}, key accepted {auth_ok}",
                     remote_ep_str.chars().take(8).collect::<String>()
                 ));
-                let _ = write_json_frame(
+                reject_and_close(
+                    &conn,
                     &mut ctrl_send,
                     &ServerHello {
                         accepted: false,
@@ -1100,20 +1118,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         pre_unlock_ok: false,
                         deferred_display_pending: false,
                     },
+                    if unverified { CLOSE_UNVERIFIED } else { 3 },
+                    if unverified { b"roster_unverified" } else { b"not_allowlisted" },
                 )
                 .await;
-                let _ = ctrl_send.finish();
-                if unverified {
-                    conn.close(CLOSE_UNVERIFIED.into(), b"roster_unverified");
-                } else {
-                    conn.close(3u32.into(), b"not_allowlisted");
-                }
                 return;
             }
         }
 
         if (!auth_ok && !guest) || hello.protocol_version != CORE_PROTOCOL_VERSION {
-            let _ = write_json_frame(
+            reject_and_close(
+                &conn,
                 &mut ctrl_send,
                 &ServerHello {
                     accepted: false,
@@ -1130,10 +1145,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     pre_unlock_ok: false,
                     deferred_display_pending: false,
                 },
+                4,
+                b"auth_rejected",
             )
             .await;
-            let _ = ctrl_send.finish();
-            conn.close(4u32.into(), b"auth_rejected");
             return;
         }
 
@@ -1206,7 +1221,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     )
                 }
                 Err(e) => {
-                    let _ = write_json_frame(
+                    reject_and_close(
+                        &conn,
                         &mut ctrl_send,
                         &ServerHello {
                             accepted: false,
@@ -1223,10 +1239,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             pre_unlock_ok: false,
                             deferred_display_pending: false,
                         },
+                        5,
+                        b"aux_backend_start_failed",
                     )
                     .await;
-                    let _ = ctrl_send.finish();
-                    conn.close(5u32.into(), b"aux_backend_start_failed");
                     return;
                 }
             }
@@ -1396,7 +1412,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         )
                     }
                     Err(e) => {
-                        let _ = write_json_frame(
+                        reject_and_close(
+                            &conn,
                             &mut ctrl_send,
                             &ServerHello {
                                 accepted: false,
@@ -1413,10 +1430,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 pre_unlock_ok: false,
                                 deferred_display_pending: false,
                             },
+                            5,
+                            b"backend_start_failed",
                         )
                         .await;
-                        let _ = ctrl_send.finish();
-                        conn.close(5u32.into(), b"backend_start_failed");
                         return;
                     }
                 }

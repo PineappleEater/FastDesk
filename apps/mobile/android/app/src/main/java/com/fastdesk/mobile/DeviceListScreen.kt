@@ -445,35 +445,6 @@ fun DeviceListScreen(
             val layout = MobileLayout(maxWidth.value.toInt(), maxHeight.value.toInt(),
                 peers.singleOrNull()?.online == true, LocalDensity.current.fontScale >= 1.5f)
             val listContent: LazyGridScope.() -> Unit = {
-                if (infoMsg != null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = Corner.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    infoMsg ?: "",
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { infoMsg = null },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (refreshing && peers.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(156.dp))
@@ -752,16 +723,19 @@ fun DeviceListScreen(
         }
     }
 
-    if (pendingConnection == null && errorMsg != null) {
-        val message = errorMsg ?: ""
+    val notice = errorMsg ?: infoMsg
+    if (pendingConnection == null && notice != null) {
+        val isError = errorMsg != null
+        val dismiss = { if (isError) errorMsg = null else infoMsg = null }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.28f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { errorMsg = null },
+                    indication = null,
+                    onClick = dismiss
+                ),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -778,18 +752,18 @@ fun DeviceListScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Icon(
-                    Icons.Outlined.WarningAmber,
+                    if (isError) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
                     contentDescription = null,
-                    tint = Color(0xFFF59E0B),
+                    tint = if (isError) Color(0xFFF59E0B) else Color(0xFF22C55E),
                     modifier = Modifier.size(28.dp)
                 )
                 Text(
-                    message,
+                    if (isError) localizeStreamError(notice) else notice,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
                 )
-                Button(onClick = { errorMsg = null }) {
+                Button(onClick = dismiss) {
                     Text(words("知道了", "OK"))
                 }
             }
