@@ -68,6 +68,8 @@ typedef struct {
     int32_t top;
     int width;
     int height;
+    int logical_w;
+    int logical_h;
     int fps;
     CGDirectDisplayID mirrors;
     int is_primary;
@@ -137,6 +139,8 @@ static void fd_snapshot_baseline_locked(CGDirectDisplayID ignore_id) {
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
         int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)CGDisplayPixelsWide(did);
         int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : (int)CGDisplayPixelsHigh(did);
+        int lw = mode ? (int)CGDisplayModeGetWidth(mode) : (int)b.size.width;
+        int lh = mode ? (int)CGDisplayModeGetHeight(mode) : (int)b.size.height;
         double rr = mode ? CGDisplayModeGetRefreshRate(mode) : 60.0;
         if (mode) CGDisplayModeRelease(mode);
         if (pw < 320 || ph < 240) continue;
@@ -146,10 +150,57 @@ static void fd_snapshot_baseline_locked(CGDirectDisplayID ignore_id) {
         dst->top = (int32_t)b.origin.y;
         dst->width = pw;
         dst->height = ph;
+        dst->logical_w = lw;
+        dst->logical_h = lh;
         dst->fps = (rr >= 24.0 && rr <= 240.0) ? (int)(rr + 0.5) : 60;
         dst->mirrors = CGDisplayMirrorsDisplay(did);
         dst->is_primary = (did == main_id) ? 1 : 0;
     }
+}
+
+static void fd_restore_display_mode_locked(CGDirectDisplayID did, int lw, int lh, int pw, int ph) {
+    if (pw < 320 || ph < 240 || lw < 320 || lh < 240) return;
+    CGDisplayModeRef cur = CGDisplayCopyDisplayMode(did);
+    if (cur) {
+        int cur_pw = (int)CGDisplayModeGetPixelWidth(cur);
+        int cur_ph = (int)CGDisplayModeGetPixelHeight(cur);
+        int cur_lw = (int)CGDisplayModeGetWidth(cur);
+        int cur_lh = (int)CGDisplayModeGetHeight(cur);
+        CGDisplayModeRelease(cur);
+        if (cur_pw == pw && cur_ph == ph && cur_lw == lw && cur_lh == lh) return;
+    }
+    NSDictionary *opts = @{ (id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(did, (__bridge CFDictionaryRef)opts);
+    if (!modes) return;
+    CGDisplayModeRef best = NULL;
+    CFIndex n = CFArrayGetCount(modes);
+    for (CFIndex i = 0; i < n; i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        if ((int)CGDisplayModeGetPixelWidth(m) == pw &&
+            (int)CGDisplayModeGetPixelHeight(m) == ph &&
+            (int)CGDisplayModeGetWidth(m) == lw &&
+            (int)CGDisplayModeGetHeight(m) == lh) {
+            best = m;
+            break;
+        }
+    }
+    if (!best) {
+        for (CFIndex i = 0; i < n; i++) {
+            CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if ((int)CGDisplayModeGetWidth(m) == lw && (int)CGDisplayModeGetHeight(m) == lh) {
+                best = m;
+                break;
+            }
+        }
+    }
+    if (best) {
+        CGDisplayConfigRef mcfg = NULL;
+        if (CGBeginDisplayConfiguration(&mcfg) == kCGErrorSuccess && mcfg) {
+            CGConfigureDisplayWithDisplayMode(mcfg, did, best, NULL);
+            CGCompleteDisplayConfiguration(mcfg, kCGConfigureForSession);
+        }
+    }
+    CFRelease(modes);
 }
 
 static void fd_restore_physical_locked(void) {
@@ -166,6 +217,13 @@ static void fd_restore_physical_locked(void) {
         }
     }
     CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+    for (int i = 0; i < g_baseline_count; i++) {
+        FdBaselineDisplay *b = &g_baseline[i];
+        if (!fd_is_display_online(b->id)) continue;
+        if (b->mirrors == kCGNullDirectDisplay || b->mirrors == g_vdisplay_id) {
+            fd_restore_display_mode_locked(b->id, b->logical_w, b->logical_h, b->width, b->height);
+        }
+    }
     g_mirroring = false;
 }
 

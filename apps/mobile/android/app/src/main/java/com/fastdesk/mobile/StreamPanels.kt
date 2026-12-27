@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -131,12 +132,14 @@ internal enum class StreamTool { TERMINAL, FILES, CLIPBOARD, GESTURES }
 @Composable
 internal fun ControlPanel(
     peer: PeerDevice, route: String, line: LineStatus?, pickLine: (StreamLine) -> Unit, options: StreamSessionOptions, locked: Boolean,
+    core: Boolean, micActive: Boolean, micBusy: Boolean, micDevice: String, micLevel: Float, toggleMic: () -> Unit,
     togglePrivacy: () -> Unit, togglePhoneSound: () -> Unit, toggleComputerSound: () -> Unit,
     lock: () -> Unit, unlock: (askAgain: Boolean) -> Unit, tasks: () -> Unit,
     open: (StreamTool) -> Unit, power: (PowerAction) -> Unit, disconnect: () -> Unit
 ) {
     val mac = peer.isMacOs()
     val phone = deviceWord()
+    val view = LocalView.current
     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(peer.hostname, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(listOfNotNull(route.ifEmpty { null }, line?.note).joinToString(" · "), style = MaterialTheme.typography.labelMedium,
@@ -146,6 +149,76 @@ internal fun ControlPanel(
     if (line != null) {
         val lines = StreamLine.choices(peer.direct_addrs)
         Segments(lines.map { it.title }, lines.indexOf(line.line), Modifier.semantics { contentDescription = words("线路", "Route") }) { pickLine(lines[it]) }
+    }
+    if (core) {
+        val red = Color(0xFFDB3630)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Corner.medium)
+                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable(enabled = !micBusy, role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    toggleMic()
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        val s = if (micActive) 1f + micLevel * 0.14f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(if (micActive) red else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (micActive) Icons.Outlined.Mic else Icons.Outlined.MicNone,
+                    contentDescription = null,
+                    tint = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                    else words("接管电脑麦克风", "Use phone as computer mic"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                    else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (micBusy) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (micActive) red else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (micActive) words("关闭", "Stop") else words("开启", "Start"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
     }
     val tiles = listOf<@Composable (Modifier) -> Unit>(
         { PanelTile(Icons.Outlined.VisibilityOff, words("防窥", "Privacy"), it, options.privacyScreen, onClick = togglePrivacy) },
@@ -248,14 +321,14 @@ internal fun GestureGuide(onDismiss: () -> Unit) {
 internal fun GestureText(modifier: Modifier = Modifier) {
     val sections = listOf(
         words("画面：像平板", "Picture: like a tablet") to
-            words("轻点哪里就点哪里，单指滑动页面。长按后松手是右键。双指捏合放大，放大后单指先移动画面，到边再滚页。",
-                "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom. When zoomed in, a slide moves the picture first and scrolls the page at its edge."),
+            words("轻点哪里就点哪里，单指滑动滚页。长按后松手是右键。双指捏合放大，放大后双指移动画面。",
+                "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."),
         words("触控板：像电脑", "Pad: like a laptop") to
-            words("单指移动鼠标，轻点单击，双指滑动滚页。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
-                "Slide to move the pointer, tap to click and slide two fingers to scroll. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
+            words("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
+                "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
         words("全屏触控板", "Full trackpad") to
-            words("整个屏幕都是触控板。沿右侧的竖线上下滑动滚页，双指捏合放大，放大后双指移动画面。",
-                "The whole screen is the pad. Slide along the line on the right side to scroll. Pinch to zoom, then move the picture with two fingers."),
+            words("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",
+                "The whole screen is the pad. Slide along the right edge to scroll. Pinch to zoom, then move the picture with two fingers."),
         words("画面和触控板都可以", "On both") to
             words("点两下双击。点一下后马上再按住，就是按住左键，可以拖动或选字，抬手松开。双指轻点是右键，三指轻点切换键盘。",
                 "Tap twice to double-click. Tap, then touch again and hold, to keep the left button down for dragging or selecting. Lift to release. Tap with two fingers to right-click, or with three for the keyboard."),
@@ -309,14 +382,33 @@ internal fun DisplayPanel(
         runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), request()) }.getOrNull()
     }
 
+    fun physicalDisplay(): RemoteDisplayInfo? {
+        val real = snapshot?.displays?.filter { !it.is_virtual }.orEmpty()
+        return real.firstOrNull { it.id == options.activeDisplayId }
+            ?: real.firstOrNull { it.is_primary }
+            ?: real.firstOrNull()
+    }
+
     fun use(mode: DisplayModeOption, target: String = "", fit: Boolean = fitWindow, then: () -> Unit = {}) {
         val before = options
-        val size = fittedSize?.takeIf { fit && mode.isVirtualMode() } ?: DesktopSize(options.width, options.height)
+        val ownPhysical = physicalDisplay()
+        val size = if (mode.isVirtualMode()) {
+            fittedSize?.takeIf { fit } ?: DesktopSize(options.width, options.height)
+        } else if (!fit && ownPhysical != null && ownPhysical.width >= 640 && ownPhysical.height >= 480) {
+            DesktopSize(maxOf(options.width, ownPhysical.width), maxOf(options.height, ownPhysical.height))
+        } else {
+            DesktopSize(options.width, options.height)
+        }
+        val safeTarget = if (mode.isVirtualMode()) "" else {
+            val candidate = target.ifEmpty { before.activeDisplayId }
+            if (snapshot?.displays?.firstOrNull { it.id == candidate }?.is_virtual == true) ownPhysical?.id.orEmpty()
+            else candidate
+        }
+        val dpi = if (mode.isVirtualMode()) before.dpiPercent else 0
         onOptions { it.copy(displayMode = mode, privacyScreen = mode.hidesPhysicalDisplays()) }
         scope.launch {
             val done = call {
-                NativeCore.coreSetDisplay(mode.wireValue, if (mode.isVirtualMode()) "" else target.ifEmpty { before.activeDisplayId },
-                    size.width, size.height, before.fps, before.dpiPercent)
+                NativeCore.coreSetDisplay(mode.wireValue, safeTarget, size.width, size.height, before.fps, dpi)
             }
             if (done?.ok == true) {
                 delay(350)
@@ -367,8 +459,13 @@ internal fun DisplayPanel(
         // The picture can only take the shape of this device on the virtual display, and that one is
         // then the only display: the computer's own are dark until the session ends.
         if (supportsVirtual) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (canFit && fitWindow) 0 else 1) {
-            onFitWindow(it == 0)
-            if (it == 0 && options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
+            val wantFit = it == 0
+            onFitWindow(wantFit)
+            if (wantFit) {
+                if (options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
+            } else if (options.displayMode == DisplayModeOption.SUPER_SCREEN) {
+                use(DisplayModeOption.PHYSICAL, target = physicalDisplay()?.id.orEmpty(), fit = false)
+            }
         }
         val small = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600
         Segments(StreamPreset.entries.map { it.title }, StreamPreset.entries.indexOf(options.preset)) { index ->

@@ -24,6 +24,11 @@ pub const DGRAM_KIND_VIDEO_DATA: u8 = 0x01;
 pub const DGRAM_KIND_VIDEO_PARITY: u8 = 0x02;
 pub const DGRAM_KIND_AUDIO_OPUS: u8 = 0x03;
 pub const DGRAM_KIND_VIDEO_NACK: u8 = 0x04;
+pub const DGRAM_KIND_MIC_AUDIO: u8 = 0x05;
+
+pub const MIC_CODEC_PCM16: u8 = 0;
+pub const MIC_CODEC_IMA_ADPCM: u8 = 1;
+pub const MIC_AUDIO_DGRAM_HEADER_LEN: usize = 10;
 
 pub const VIDEO_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const VIDEO_FLAG_CONFIG: u8 = 1 << 1;
@@ -109,6 +114,15 @@ pub struct AudioPacket {
     pub sample_rate: u32,
     pub capture_ts_us: u32,
     pub opus_payload: Bytes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MicAudioPacket {
+    pub seq: u16,
+    pub codec: u8,
+    pub channels: u8,
+    pub sample_rate: u32,
+    pub payload: Bytes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +251,170 @@ pub fn encode_audio_datagram(pkt: &AudioPacket) -> Bytes {
     buf.freeze()
 }
 
+/// Encode an uplink client-to-host microphone audio datagram (`DGRAM_KIND_MIC_AUDIO`).
+pub fn encode_mic_audio_datagram(pkt: &MicAudioPacket) -> Bytes {
+    let mut buf = BytesMut::with_capacity(MIC_AUDIO_DGRAM_HEADER_LEN + pkt.payload.len());
+    buf.put_u8(MAGIC_MEDIA_DGRAM);
+    buf.put_u8(DGRAM_KIND_MIC_AUDIO);
+    buf.put_u16(pkt.seq);
+    buf.put_u8(pkt.codec);
+    buf.put_u8(pkt.channels);
+    buf.put_u32(pkt.sample_rate);
+    buf.put_slice(&pkt.payload);
+    buf.freeze()
+}
+
+const IMA_INDEX_TABLE: [i8; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// Stateless per-packet 4-bit IMA-ADPCM encoder for mono 16-bit PCM.
+/// Each packet carries its own initial sample and step index, so a dropped UDP datagram
+/// never corrupts the following packets.
+pub fn encode_ima_adpcm_mono(pcm: &[i16]) -> Bytes {
+    if pcm.is_empty() {
+        return Bytes::new();
+    }
+    let deltas = pcm.len() - 1;
+    let pad_flag = (deltas & 1) as u8;
+    let mut predictor = i32::from(pcm[0]);
+    let mut index: i32 = if deltas > 0 {
+        let d0 = (i32::from(pcm[1]) - predictor).abs();
+        IMA_STEP_TABLE
+            .iter()
+            .position(|&s| s >= d0)
+            .unwrap_or(IMA_STEP_TABLE.len() - 1) as i32
+    } else {
+        0
+    };
+    let mut out = BytesMut::with_capacity(4 + deltas.div_ceil(2));
+    out.put_i16_le(pcm[0]);
+    out.put_u8(index as u8);
+    out.put_u8(pad_flag);
+
+    let mut cur_byte = 0u8;
+    let mut has_low = false;
+    for &sample in &pcm[1..] {
+        let step = IMA_STEP_TABLE[index as usize];
+        let mut diff = i32::from(sample) - predictor;
+        let mut code = 0u8;
+        if diff < 0 {
+            code = 8;
+            diff = -diff;
+        }
+        let mut delta = step >> 3;
+        if diff >= step {
+            code |= 4;
+            diff -= step;
+            delta += step;
+        }
+        let step2 = step >> 1;
+        if diff >= step2 {
+            code |= 2;
+            diff -= step2;
+            delta += step2;
+        }
+        let step4 = step >> 2;
+        if diff >= step4 {
+            code |= 1;
+            delta += step4;
+        }
+        predictor = if (code & 8) != 0 {
+            predictor - delta
+        } else {
+            predictor + delta
+        }
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+        index = (index + i32::from(IMA_INDEX_TABLE[code as usize])).clamp(0, 88);
+        if !has_low {
+            cur_byte = code;
+            has_low = true;
+        } else {
+            out.put_u8(cur_byte | (code << 4));
+            has_low = false;
+        }
+    }
+    if has_low {
+        out.put_u8(cur_byte);
+    }
+    out.freeze()
+}
+
+/// Decode a stateless mono IMA-ADPCM packet produced by [`encode_ima_adpcm_mono`].
+pub fn decode_ima_adpcm_mono(data: &[u8]) -> Option<Vec<i16>> {
+    if data.len() < 4 {
+        return None;
+    }
+    let first = i16::from_le_bytes([data[0], data[1]]);
+    let mut index = i32::from(data[2]);
+    let pad_flag = data[3];
+    if index > 88 || pad_flag > 1 {
+        return None;
+    }
+    let body = &data[4..];
+    let total_nibbles = body.len() * 2;
+    if pad_flag == 1 && total_nibbles == 0 {
+        return None;
+    }
+    let delta_count = total_nibbles.saturating_sub(pad_flag as usize);
+    let mut out = Vec::with_capacity(1 + delta_count);
+    out.push(first);
+    let mut predictor = i32::from(first);
+    let mut decoded = 0usize;
+    for &byte in body {
+        for shift in [0u8, 4u8] {
+            if decoded >= delta_count {
+                break;
+            }
+            let code = (byte >> shift) & 0x0F;
+            let step = IMA_STEP_TABLE[index as usize];
+            let mut delta = step >> 3;
+            if (code & 4) != 0 {
+                delta += step;
+            }
+            if (code & 2) != 0 {
+                delta += step >> 1;
+            }
+            if (code & 1) != 0 {
+                delta += step >> 2;
+            }
+            predictor = if (code & 8) != 0 {
+                predictor - delta
+            } else {
+                predictor + delta
+            }
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+            index = (index + i32::from(IMA_INDEX_TABLE[code as usize])).clamp(0, 88);
+            out.push(predictor as i16);
+            decoded += 1;
+        }
+    }
+    Some(out)
+}
+
+/// Decode a received uplink [`MicAudioPacket`] into signed 16-bit PCM samples.
+pub fn decode_mic_audio_pcm16(pkt: &MicAudioPacket) -> Option<Vec<i16>> {
+    match pkt.codec {
+        MIC_CODEC_PCM16 => {
+            if pkt.payload.len() % 2 != 0 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(pkt.payload.len() / 2);
+            for chunk in pkt.payload.chunks_exact(2) {
+                out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+            }
+            Some(out)
+        }
+        MIC_CODEC_IMA_ADPCM if pkt.channels == 1 => decode_ima_adpcm_mono(&pkt.payload),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoNackPacket {
     pub frame_id: u32,
@@ -265,6 +443,7 @@ pub enum ParsedMediaDatagram {
     },
     Audio(AudioPacket),
     VideoNack(VideoNackPacket),
+    MicAudio(MicAudioPacket),
 }
 
 pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
@@ -333,6 +512,25 @@ pub fn parse_media_datagram(raw: Bytes) -> Option<ParsedMediaDatagram> {
             Some(ParsedMediaDatagram::VideoNack(VideoNackPacket {
                 frame_id,
                 missing_shards,
+            }))
+        }
+        DGRAM_KIND_MIC_AUDIO => {
+            if raw.len() <= MIC_AUDIO_DGRAM_HEADER_LEN || raw.len() > 1450 {
+                return None;
+            }
+            let seq = u16::from_be_bytes([raw[2], raw[3]]);
+            let codec = raw[4];
+            let channels = raw[5];
+            let sample_rate = u32::from_be_bytes(raw[6..10].try_into().ok()?);
+            if !(1..=2).contains(&channels) || !(8_000..=48_000).contains(&sample_rate) {
+                return None;
+            }
+            Some(ParsedMediaDatagram::MicAudio(MicAudioPacket {
+                seq,
+                codec,
+                channels,
+                sample_rate,
+                payload: raw.slice(MIC_AUDIO_DGRAM_HEADER_LEN..),
             }))
         }
         _ => None,
@@ -1606,6 +1804,52 @@ mod tests {
             missing_shards: vec![],
         });
         assert!(parse_media_datagram(empty_raw).is_none());
+    }
+
+    #[test]
+    fn mic_audio_datagram_and_ima_adpcm_roundtrip() {
+        // 20 ms at 24 kHz mono: mixed speech-band tones (440 Hz + 1200 Hz).
+        let pcm: Vec<i16> = (0..480)
+            .map(|i| {
+                let t = i as f64 / 24_000.0;
+                let s = (2.0 * std::f64::consts::PI * 440.0 * t).sin() * 0.55
+                    + (2.0 * std::f64::consts::PI * 1200.0 * t).sin() * 0.25;
+                (s * 24_000.0).round() as i16
+            })
+            .collect();
+        let encoded = encode_ima_adpcm_mono(&pcm);
+        assert_eq!(encoded.len(), 4 + 479usize.div_ceil(2));
+
+        let pkt = MicAudioPacket {
+            seq: 42,
+            codec: MIC_CODEC_IMA_ADPCM,
+            channels: 1,
+            sample_rate: 24_000,
+            payload: encoded,
+        };
+        let wire = encode_mic_audio_datagram(&pkt);
+        let ParsedMediaDatagram::MicAudio(dec_pkt) = parse_media_datagram(wire).unwrap() else {
+            panic!("expected MicAudio");
+        };
+        assert_eq!(dec_pkt, pkt);
+
+        let dec = decode_mic_audio_pcm16(&dec_pkt).unwrap();
+        assert_eq!(dec.len(), pcm.len());
+        let signal: f64 = pcm.iter().map(|&x| (x as f64).powi(2)).sum();
+        let noise: f64 = pcm
+            .iter()
+            .zip(&dec)
+            .map(|(&a, &b)| ((a as f64) - (b as f64)).powi(2))
+            .sum();
+        let snr_db = 10.0 * (signal / noise.max(1.0)).log10();
+        assert!(snr_db > 30.0, "expected clean speech SNR > 30 dB, got {snr_db:.1} dB");
+
+        // Odd sample counts (exact length preserved) and silence roundtrip cleanly.
+        for n in [1usize, 2, 3, 17, 320, 321] {
+            let v: Vec<i16> = (0..n).map(|i| ((i as i32 * 97 - 500) % 10000) as i16).collect();
+            let rt = decode_ima_adpcm_mono(&encode_ima_adpcm_mono(&v)).unwrap();
+            assert_eq!(rt.len(), n);
+        }
     }
 
     #[test]

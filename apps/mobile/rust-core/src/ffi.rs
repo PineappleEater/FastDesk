@@ -1424,6 +1424,37 @@ pub extern "C" fn fastdesk_mobile_core_watch_pointer(enabled: bool) -> bool {
     crate::core_client::core_watch_pointer(enabled)
 }
 
+/// Ask the host to take over or release its virtual microphone input device.
+#[no_mangle]
+pub extern "C" fn fastdesk_mobile_core_set_microphone(enabled: bool) -> *mut c_char {
+    match crate::shared_runtime().block_on(crate::core_client::core_set_microphone(enabled)) {
+        Ok((active, device_name, message)) => json_ok(json!({
+            "ok": true,
+            "active": active,
+            "device_name": device_name,
+            "message": message,
+        })),
+        Err(e) => json_err(e),
+    }
+}
+
+/// Send one chunk of mono 16-bit PCM microphone audio to the connected host.
+///
+/// # Safety
+/// `pcm` must point to at least `sample_count` readable `i16` samples.
+#[no_mangle]
+pub unsafe extern "C" fn fastdesk_mobile_core_send_mic_pcm(
+    pcm: *const i16,
+    sample_count: usize,
+    sample_rate: u32,
+) -> bool {
+    if pcm.is_null() || sample_count == 0 || sample_count > 1600 {
+        return false;
+    }
+    let slice = std::slice::from_raw_parts(pcm, sample_count);
+    crate::core_client::core_send_mic_pcm(sample_rate, slice)
+}
+
 /// Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown.
 ///
 /// # Safety

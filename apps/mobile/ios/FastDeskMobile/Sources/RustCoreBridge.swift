@@ -756,6 +756,22 @@ enum RustCoreBridge {
 
     static func watchPointer(_ enabled: Bool) { _ = fastdesk_mobile_core_watch_pointer(enabled) }
 
+    static func coreSetMicrophone(enabled: Bool) async throws -> (active: Bool, deviceName: String, message: String) {
+        try await Task.detached(priority: .userInitiated) {
+            let raw = consumeString(fastdesk_mobile_core_set_microphone(enabled))
+            let res = try decodeJSON(raw, as: CoreMicResp.self)
+            if !res.ok {
+                throw RustBridgeError.message(res.error ?? mobileActionLabel("无法切换远程麦克风", "Could not toggle remote microphone"))
+            }
+            return (res.active ?? false, res.device_name ?? "", res.message ?? "")
+        }.value
+    }
+
+    @discardableResult
+    static func coreSendMicPcm(_ samples: UnsafePointer<Int16>, count: Int, sampleRate: UInt32) -> Bool {
+        fastdesk_mobile_core_send_mic_pcm(samples, count, sampleRate)
+    }
+
     static func remotePointer() -> RemotePointer? {
         var at: [Float] = [0, 0, -1, -1]
         guard fastdesk_mobile_core_pointer(&at) else { return nil }

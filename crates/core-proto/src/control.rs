@@ -205,6 +205,9 @@ pub struct HostCapabilities {
     /// Answers `WatchPointer`. Older hosts end the session on a message they do not know.
     #[serde(default)]
     pub supports_pointer: bool,
+    /// Accepts `SetMicrophone` and uplink `DGRAM_KIND_MIC_AUDIO` datagrams.
+    #[serde(default)]
+    pub supports_microphone: bool,
 }
 
 impl Default for HostCapabilities {
@@ -220,6 +223,7 @@ impl Default for HostCapabilities {
             supports_input_seq: false,
             supports_clipboard: false,
             supports_pointer: false,
+            supports_microphone: false,
         }
     }
 }
@@ -369,8 +373,21 @@ pub enum ControlMessage {
     WatchPointer {
         enabled: bool,
     },
+    /// Take over or release the host's virtual microphone input. Only for hosts with
+    /// `supports_microphone`.
+    SetMicrophone {
+        enabled: bool,
+    },
 
     // Host -> Client
+    /// Authoritative microphone takeover status after `SetMicrophone`.
+    MicrophoneStatus {
+        active: bool,
+        #[serde(default)]
+        device_name: String,
+        #[serde(default)]
+        message: String,
+    },
     UnlockResult {
         ok: bool,
         message: String,

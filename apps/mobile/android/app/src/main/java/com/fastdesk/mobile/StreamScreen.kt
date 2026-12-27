@@ -1,9 +1,11 @@
 package com.fastdesk.mobile
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -14,6 +16,9 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -24,6 +29,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,6 +52,9 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -58,6 +68,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -342,9 +353,11 @@ fun StreamScreen(
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
             ?: StreamPreset.BALANCED
-        mutableStateOf(StreamSessionOptions(touchMode = TouchControlMode.entries
-            .firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH)
-            .withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
+        mutableStateOf(StreamSessionOptions(
+            touchMode = TouchControlMode.entries.firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH,
+            displayMode = if (fitWindow) DisplayModeOption.SUPER_SCREEN else DisplayModeOption.PHYSICAL,
+            privacyScreen = fitWindow
+        ).withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
     }
     val capsAsEsc = remember { prefs.getBoolean(KeyMapping.CAPS_LOCK, false) }
     val swapMeta = remember { prefs.getBoolean(KeyMapping.META, true) }
@@ -399,6 +412,30 @@ fun StreamScreen(
     /** The clipboard as this device last exchanged it with the computer. */
     var sharedClip by remember { mutableLongStateOf(-1L) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
+    var toastWarning by remember { mutableStateOf(false) }
+    fun localizeMicMessage(raw: String): String = when {
+        raw.contains("电脑端版本较旧") -> words(
+            "电脑端版本较旧，请先更新电脑端 FastDesk 后再使用麦克风",
+            "The computer’s FastDesk is out of date. Update it to use the microphone."
+        )
+        raw.contains("电脑端未响应麦克风切换") -> words(
+            "电脑端未响应麦克风切换",
+            "The computer did not respond to the microphone switch."
+        )
+        else -> raw
+    }
+    fun showToast(msg: String, warning: Boolean? = null) {
+        val isWarn = warning ?: (
+            msg.contains("版本较旧") || msg.contains("out of date")
+                || msg.contains("未就绪") || msg.contains("not ready")
+                || msg.contains("未检测到") || msg.contains("未响应")
+                || msg.contains("没有") || msg.contains("Could not")
+                || msg.contains("did not") || msg.contains("允许 FastDesk")
+                || msg.contains("Allow FastDesk")
+            )
+        toastWarning = isWarn
+        toastMsg = msg
+    }
     var streamStatus by remember { mutableStateOf<StreamStatusResp?>(null) }
     var usingCompatibleVideo by remember { mutableStateOf(false) }
     var compatibleFps by remember { mutableIntStateOf(60) }
@@ -423,6 +460,95 @@ fun StreamScreen(
     }
     LaunchedEffect(audioPlayer, options.localAudioMuted) {
         audioPlayer.setMuted(options.localAudioMuted)
+    }
+    var micActive by remember { mutableStateOf(false) }
+    var micBusy by remember { mutableStateOf(false) }
+    var micResumeOnResume by remember { mutableStateOf(false) }
+    var micDevice by remember { mutableStateOf("") }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    val micCapture = remember {
+        StreamMicCapture { lvl -> scope.launch { micLevel = lvl } }
+    }
+    fun turnOffMicrophone(notifyHost: Boolean, clearResume: Boolean = true) {
+        if (clearResume) micResumeOnResume = false
+        micCapture.stop()
+        audioPlayer.setVoiceMode(false)
+        micActive = false
+        micDevice = ""
+        micLevel = 0f
+        if (!notifyHost) return
+        micBusy = true
+        scope.launch {
+            withContext(Dispatchers.IO) { runCatching { NativeCore.coreSetMicrophone(false) } }
+            micBusy = false
+        }
+    }
+    fun enableMicrophoneAfterPermission(resuming: Boolean = false) {
+        if (micBusy || micActive) return
+        micBusy = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    NativeCore.json.decodeFromString(CoreMicResp.serializer(), NativeCore.coreSetMicrophone(true))
+                }.getOrNull()
+            }
+            micBusy = false
+            if (res?.ok == true && res.active) {
+                micActive = true
+                micResumeOnResume = true
+                micDevice = res.device_name
+                audioPlayer.setVoiceMode(true)
+                micCapture.start()
+                showToast(
+                    if (resuming) words("已恢复电脑麦克风", "Computer microphone resumed")
+                    else if (res.device_name.isBlank()) words("已接管电脑麦克风", "Computer microphone active")
+                    else words("已接管电脑麦克风（${res.device_name}）", "Using ${res.device_name}"),
+                    warning = false
+                )
+            } else {
+                micResumeOnResume = false
+                if (!resuming) {
+                    val raw = res?.message?.ifBlank { null }
+                        ?: res?.error?.ifBlank { null }
+                        ?: words("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
+                    showToast(localizeMicMessage(raw), warning = true)
+                }
+            }
+        }
+    }
+    fun tryResumeMicrophone() {
+        if (!micResumeOnResume || micActive || micBusy) return
+        if (!pictureReady || streamStatus?.isCoreEngine() != true) return
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) enableMicrophoneAfterPermission(resuming = true)
+    }
+    LaunchedEffect(pictureReady, micResumeOnResume) {
+        tryResumeMicrophone()
+    }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableMicrophoneAfterPermission()
+        } else {
+            showToast(words("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"), warning = true)
+        }
+    }
+    fun toggleMicrophone() {
+        if (micBusy) return
+        if (micActive) {
+            turnOffMicrophone(notifyHost = true)
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            enableMicrophoneAfterPermission()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
@@ -616,11 +742,16 @@ fun StreamScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     audioPlayer.setBackgrounded(false)
                     NetworkChangeNotifications.nudges.incrementAndGet()
+                    tryResumeMicrophone()
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
                     overview = null
                     trace.backdrop = null
+                    if (micActive) {
+                        micResumeOnResume = true
+                        turnOffMicrophone(notifyHost = true, clearResume = false)
+                    }
                     audioPlayer.setBackgrounded(true)
                     releaseTouches()
                     releaseKeyboard()
@@ -667,6 +798,8 @@ fun StreamScreen(
                     resetTouchOverlayState?.invoke()
                     resetTouchOverlayState = null
                     touchOverlayView = null
+                    micCapture.stop()
+                    audioPlayer.setVoiceMode(false)
                     audioPlayer.close()
                     inputDispatcher.invalidate()
                 },
@@ -2442,9 +2575,17 @@ fun StreamScreen(
         else if (failed) StreamEnded(streamStatus, retry = { reconnectCancelled = false; retryToken++ },
             terminal = { showTerminal = true }, back = onDisconnect)
 
-        StreamMessages(toastMsg, clear = { toastMsg = null }, switching = switchingDisplay,
-            unlock = if (controlsReady && peer.isWindows() && streamStatus?.desktopState == "lock_screen") ({ unlock(askAgain = false) }) else null,
-            modifier = Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }))
+        if (controlsReady && peer.isWindows() && streamStatus?.desktopState == "lock_screen") {
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }).fillMaxWidth().padding(top = 8.dp),
+                contentAlignment = Alignment.TopCenter) {
+                Row(Modifier.remoteSurface(CircleShape).clickable(role = Role.Button) { unlock(askAgain = false) }
+                    .heightIn(min = 48.dp).padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.LockOpen, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    Text(words("解锁电脑", "Unlock computer"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
         copyAt?.takeIf { controlsReady && panel == null }?.let { finger ->
             CopyButton(finger, canvas, Modifier.align(AbsoluteAlignment.TopLeft)) { copyAt = null; copySelection() }
         }
@@ -2466,6 +2607,37 @@ fun StreamScreen(
         }
 
         if (!showTerminal && rootSizePx != IntSize.Zero) {
+            if (micActive && panel == null) {
+                val red = Color(0xFFDB3630)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, end = 14.dp)
+                        .remoteSurface(CircleShape)
+                        .clickable(enabled = !micBusy, role = Role.Button) { toggleMicrophone() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .graphicsLayer {
+                                val s = 1f + micLevel * 0.45f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(red)
+                    )
+                    Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(15.dp))
+                    Text(
+                        words("麦克风", "Mic"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
             StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
                 releaseTouches()
                 panel = next
@@ -2493,7 +2665,7 @@ fun StreamScreen(
                             applyViewport(maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE) / zoom, -panX, -panY)
                         },
                         showAll = { releaseTouches(); panel = null; overview = OverviewStage(it) },
-                        select = { selectDisplay(it) }, notice = { toastMsg = it })
+                        select = { selectDisplay(it) }, notice = { showToast(it) })
                     StreamPanel.CONTROLS -> ControlPanel(
                         peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge,
                         line = streamStatus?.line?.takeIf { isCoreEngine && pictureReady && liveLinkMode != "guest" },
@@ -2502,6 +2674,12 @@ fun StreamScreen(
                             if (NativeCore.coreSetLine(line.wire)) streamStatus = streamStatus?.let { it.copy(line = it.line?.copy(chosen = line.wire, switching = true)) }
                         }, options = options,
                         locked = streamStatus?.desktopState == "lock_screen",
+                        core = isCoreEngine,
+                        micActive = micActive,
+                        micBusy = micBusy,
+                        micDevice = micDevice,
+                        micLevel = micLevel,
+                        toggleMic = { toggleMicrophone() },
                         togglePrivacy = { togglePrivacyScreen() },
                         togglePhoneSound = { options = options.copy(localAudioMuted = !options.localAudioMuted) },
                         toggleComputerSound = { toggleComputerSound() },
@@ -2563,6 +2741,15 @@ fun StreamScreen(
                 onBack = { showTerminal = false }
             )
         }
+
+        // Top-most floating toast / warning banner (above panels, backdrops, and terminal).
+        StreamMessages(
+            message = toastMsg,
+            warning = toastWarning,
+            clear = { toastMsg = null; toastWarning = false },
+            switching = switchingDisplay,
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp).zIndex(200f)
+        )
     }
 
     if (showFiles) {
@@ -2642,19 +2829,11 @@ private fun BoxScope.StreamEnded(status: StreamStatusResp?, retry: () -> Unit, t
     }
 }
 
-/** The lock screen button and messages, above the middle of the picture. */
+/** Top-most warning and status messages, always rendered above open panels and backdrops. */
 @Composable
-private fun StreamMessages(message: String?, clear: () -> Unit, switching: Boolean, unlock: (() -> Unit)?, modifier: Modifier) {
-    Column(modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun StreamMessages(message: String?, warning: Boolean, clear: () -> Unit, switching: Boolean, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val onSurface = MaterialTheme.colorScheme.onSurface
-        if (unlock != null) {
-            Row(Modifier.remoteSurface(CircleShape).clickable(role = Role.Button) { unlock() }
-                .heightIn(min = 48.dp).padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.LockOpen, null, Modifier.size(18.dp), tint = onSurface)
-                Text(words("解锁电脑", "Unlock computer"), style = MaterialTheme.typography.labelLarge, color = onSurface)
-            }
-        }
         if (switching) {
             Row(Modifier.remoteSurface(CircleShape).padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2662,11 +2841,27 @@ private fun StreamMessages(message: String?, clear: () -> Unit, switching: Boole
                 Text(stringResource(R.string.mobile_switching_display), style = MaterialTheme.typography.labelMedium, color = onSurface)
             }
         } else if (message != null) {
-            Text(message, Modifier.padding(horizontal = 24.dp).remoteSurface(CircleShape).padding(horizontal = 14.dp, vertical = 8.dp)
-                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-                style = MaterialTheme.typography.labelMedium, color = onSurface)
-            LaunchedEffect(message) {
-                delay(2_200)
+            if (warning) {
+                Row(
+                    Modifier
+                        .shadow(8.dp, RoundedCornerShape(22.dp))
+                        .background(Color(0xFFFFF6D1), RoundedCornerShape(22.dp))
+                        .border(1.dp, Color(0xFFE5BA3D), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Outlined.Warning, null, Modifier.size(16.dp), tint = Color(0xFF945E00))
+                    Text(message, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color(0xFF523603))
+                }
+            } else {
+                Text(message, Modifier.padding(horizontal = 24.dp).remoteSurface(CircleShape).padding(horizontal = 14.dp, vertical = 8.dp)
+                    .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.labelMedium, color = onSurface)
+            }
+            LaunchedEffect(message, warning) {
+                delay(if (warning) 3_400 else 2_200)
                 clear()
             }
         }

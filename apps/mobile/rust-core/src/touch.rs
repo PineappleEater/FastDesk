@@ -511,21 +511,19 @@ impl TouchInputTranslator {
             && (y - self.view_h * 0.5 - self.pan_y).abs() <= h * self.zoom * 0.5
     }
 
-    /// Moves the picture with a finger. An enlarged desktop moves until its edge
-    /// is reached, then the rest scrolls the remote page.
+    /// Scrolls the remote page along the picture without moving the viewport.
+    /// Enlarged pictures are panned and zoomed with two fingers so single-finger scrolling never conflicts.
     pub fn slide_picture(&mut self, dx: f32, dy: f32) -> Vec<MoonlightInputEvent> {
         let mut out = Vec::new();
         if !dx.is_finite() || !dy.is_finite() {
             return out;
         }
-        let (px, py) = self.room_for_picture(dx, dy);
-        out.extend(self.coast_picture(dx, dy));
         let units = self.trackpad_units_per_point.clamp(0.5, 8.0);
         if self.scroll_axis != ScrollAxis::Horizontal {
-            self.accum_scroll_v += (dy - py) / units * self.scroll_sensitivity;
+            self.accum_scroll_v += dy / units * self.scroll_sensitivity;
         }
         if self.scroll_axis != ScrollAxis::Vertical {
-            self.accum_scroll_h += (dx - px) / units * self.scroll_sensitivity;
+            self.accum_scroll_h += dx / units * self.scroll_sensitivity;
         }
         out.extend(self.whole_scroll());
         out
@@ -1558,20 +1556,40 @@ mod gesture_tests {
     }
 
     #[test]
-    fn an_enlarged_picture_moves_to_its_edge_and_then_scrolls() {
-        let mut tr = split();
-        tr.apply_pinch_pan(2., 0., 0.);
-        tr.process_touches(&[point(1, 195., 110., Began)], 0);
-        tr.process_touches(&[point(1, 195., 98., Moved)], 16);
-        assert!(matches!(tr.process_touches(&[point(1, 195., 58., Moved)], 32).as_slice(),
-            [MoonlightInputEvent::ViewportChanged { pan_y, .. }] if (*pan_y + 40.).abs() < 0.01));
-        // 109.4 points remain hidden below, 69.4 after the first stroke.
-        let events = tr.process_touches(&[point(1, 195., -42., Moved)], 48);
-        assert!(matches!(events.as_slice(), [MoonlightInputEvent::ViewportChanged { .. },
-            MoonlightInputEvent::HighResScroll { delta_h: 0, delta_v }] if *delta_v < 0), "{events:?}");
-        // Going back moves the picture first.
-        assert!(matches!(tr.process_touches(&[point(1, 195., -30., Moved)], 64).as_slice(),
-            [MoonlightInputEvent::ViewportChanged { .. }]));
+    fn on_enlarged_picture_one_finger_only_scrolls_and_two_fingers_pan_in_both_modes() {
+        for mode in [TouchMode::DirectTouch, TouchMode::TrackpadRelative] {
+            let mut tr = if mode == TouchMode::TrackpadRelative {
+                split()
+            } else {
+                TouchInputTranslator::new(mode, 390., 220., 1920, 1080)
+            };
+            tr.apply_pinch_pan(2., 0., 0.);
+            // One finger sliding on the zoomed picture must only scroll and never pan the viewport.
+            tr.process_touches(&[point(1, 195., 110., Began)], 0);
+            assert_eq!(tr.process_touches(&[point(1, 195., 98., Moved)], 16), [at(960, 540)]);
+            let evs = tr.process_touches(&[point(1, 195., 58., Moved)], 32);
+            assert!(
+                matches!(evs.as_slice(), [MoonlightInputEvent::HighResScroll { delta_h: 0, delta_v }] if *delta_v < 0),
+                "{mode:?}: {evs:?}"
+            );
+            assert_eq!((tr.pan_x, tr.pan_y), (0., 0.), "{mode:?}");
+            // Inertia coasting via slide_picture also only scrolls.
+            let coast = tr.slide_picture(0., -20.);
+            assert!(
+                matches!(coast.as_slice(), [MoonlightInputEvent::HighResScroll { delta_h: 0, delta_v }] if *delta_v < 0),
+                "{mode:?}: {coast:?}"
+            );
+            assert_eq!((tr.pan_x, tr.pan_y), (0., 0.), "{mode:?}");
+            tr.process_touches(&[point(1, 195., 58., Ended)], 48);
+
+            // Two fingers on the zoomed picture pan the viewport cleanly.
+            tr.process_touches(&[point(2, 150., 110., Began), point(3, 240., 110., Began)], 200);
+            let pan_evs = tr.process_touches(&[point(2, 150., 70., Moved), point(3, 240., 70., Moved)], 220);
+            assert!(
+                matches!(pan_evs.as_slice(), [MoonlightInputEvent::ViewportChanged { pan_y, .. }] if *pan_y < -20.),
+                "{mode:?}: {pan_evs:?}"
+            );
+        }
     }
 
     #[test]

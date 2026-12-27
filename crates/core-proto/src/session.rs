@@ -7,12 +7,14 @@ use crate::control::{
 };
 use crate::input_queue::{coalesce_input_slice, ClientInputJournal, HostInputDeduper};
 use crate::wire::{
-    decode_gop_stream_header, decode_uni_video_frame, encode_audio_datagram,
-    encode_clipboard_stream, encode_gop_stream_frame, encode_uni_video_frame,
+    decode_gop_stream_header, decode_mic_audio_pcm16, decode_uni_video_frame,
+    encode_audio_datagram, encode_clipboard_stream, encode_gop_stream_frame,
+    encode_ima_adpcm_mono, encode_mic_audio_datagram, encode_uni_video_frame,
     encode_video_nack_datagram, packetize_video_frame, parse_media_datagram,
     read_clipboard_stream_after_magic, video_shard_capacity, AudioPacket, CoreClipboardPacket,
-    ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler, DGRAM_KIND_VIDEO_DATA,
-    MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
+    MicAudioPacket, ParsedMediaDatagram, VideoFrame, VideoFrameMeta, VideoReassembler,
+    DGRAM_KIND_VIDEO_DATA, MAGIC_CLIPBOARD_STREAM, MAGIC_GOP_VIDEO_STREAM, MAGIC_UNI_VIDEO,
+    MIC_CODEC_IMA_ADPCM,
 };
 use crate::CORE_PROTOCOL_VERSION;
 use bytes::{Bytes, BytesMut};
@@ -305,6 +307,15 @@ pub trait CoreEncoderSession: Send + Sync {
         let _ = (enabled, min_idle_fps);
         Ok(())
     }
+
+    /// Take over or release the host's virtual microphone input device.
+    /// Returns the active virtual microphone name when `enabled` is true.
+    fn set_microphone(&self, _enabled: bool) -> Result<String, String> {
+        Err("当前主机暂不支持远程麦克风".into())
+    }
+
+    /// Feed decoded uplink microphone PCM samples into the host's virtual microphone.
+    fn push_mic_audio(&self, _sample_rate: u32, _channels: u8, _pcm16: &[i16]) {}
 
     /// Current host desktop state (Normal / LockScreen / UacSecureDesktop / Reattaching).
     fn desktop_state(&self) -> DesktopState {
@@ -1444,6 +1455,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     caps.supports_clipboard = false;
                     caps.supports_virtual_display = false;
                     caps.supports_privacy_screen = false;
+                    caps.supports_microphone = false;
                 }
                 caps
             },
@@ -1635,13 +1647,22 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
             }
         });
 
-        // 4b. Spawn fast NACK datagram responder for selective shard recovery
+        // 4b. Spawn fast NACK + uplink microphone datagram responder
         let conn_nack = conn.clone();
         let sink_nack = sink.clone();
+        let enc_mic = Arc::clone(&encoder);
         let nack_task = tokio::spawn(async move {
             while let Ok(raw) = conn_nack.read_datagram().await {
-                if let Some(ParsedMediaDatagram::VideoNack(nack)) = parse_media_datagram(raw) {
-                    let _ = sink_nack.retransmit_shards(nack.frame_id, &nack.missing_shards);
+                match parse_media_datagram(raw) {
+                    Some(ParsedMediaDatagram::VideoNack(nack)) => {
+                        let _ = sink_nack.retransmit_shards(nack.frame_id, &nack.missing_shards);
+                    }
+                    Some(ParsedMediaDatagram::MicAudio(pkt)) if !guest => {
+                        if let Some(pcm) = decode_mic_audio_pcm16(&pkt) {
+                            enc_mic.push_mic_audio(pkt.sample_rate, pkt.channels, &pcm);
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
@@ -1690,6 +1711,26 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     }
                 }
                 ControlMessage::WatchPointer { enabled } => watch_pointer.store(enabled, Ordering::Relaxed),
+                ControlMessage::SetMicrophone { enabled } => {
+                    let enc_m = Arc::clone(&encoder);
+                    let res = tokio::task::spawn_blocking(move || enc_m.set_microphone(enabled))
+                        .await
+                        .unwrap_or_else(|e| Err(format!("set_microphone join error: {e}")));
+                    let (active, device_name, message) = match res {
+                        Ok(name) => (enabled, name, String::new()),
+                        Err(err) => (false, String::new(), err),
+                    };
+                    let mut w = ctrl_send_arc.lock().await;
+                    let _ = write_json_frame(
+                        &mut *w,
+                        &ControlMessage::MicrophoneStatus {
+                            active,
+                            device_name,
+                            message,
+                        },
+                    )
+                    .await;
+                }
                 ControlMessage::ForceIdr { .. } => {
                     if !sink.keyframe_on_its_way() {
                         encoder.force_idr();
@@ -2036,6 +2077,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                 | ControlMessage::DisplayChanged { .. }
                 | ControlMessage::DisplayList { .. }
                 | ControlMessage::PointerAt { .. }
+                | ControlMessage::MicrophoneStatus { .. }
                 | ControlMessage::EncoderStats { .. } => {}
             }
         }
@@ -2577,7 +2619,9 @@ impl CoreClientSession {
                             Some(ParsedMediaDatagram::Audio(pkt)) => {
                                 let _ = a_tx.try_send(pkt);
                             }
-                            Some(ParsedMediaDatagram::VideoNack(_)) | None => {}
+                            Some(ParsedMediaDatagram::VideoNack(_))
+                            | Some(ParsedMediaDatagram::MicAudio(_))
+                            | None => {}
                         }
                     }
                     _ = nack_tick.tick() => {
@@ -2738,6 +2782,26 @@ impl CoreClientSession {
     /// How much video arrived since the last call.
     pub fn take_video_rx(&self) -> RxRate {
         self.video_rx_rate.take()
+    }
+
+    /// Encode mono 16-bit PCM into a stateless IMA-ADPCM datagram and send it to the host mic.
+    pub fn send_mic_pcm(&self, seq: u16, sample_rate: u32, pcm16: &[i16]) -> Result<(), String> {
+        if pcm16.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.read().unwrap_or_else(|e| e.into_inner()).clone();
+        if conn.close_reason().is_some() {
+            return Err("connection closed".into());
+        }
+        let pkt = MicAudioPacket {
+            seq,
+            codec: MIC_CODEC_IMA_ADPCM,
+            channels: 1,
+            sample_rate,
+            payload: encode_ima_adpcm_mono(pcm16),
+        };
+        conn.send_datagram(encode_mic_audio_datagram(&pkt))
+            .map_err(|e| format!("send mic datagram: {e}"))
     }
 
     /// Reconnect or hot-migrate this live session onto a freshly dialed QUIC `new_conn`.
@@ -3228,6 +3292,7 @@ mod tests {
                 supports_input_seq: true,
                 supports_clipboard: false,
                 supports_pointer: true,
+                supports_microphone: true,
             }
         }
         fn start_session(
@@ -3432,6 +3497,7 @@ mod tests {
                 supports_input_seq: true,
                 supports_clipboard: false,
                 supports_pointer: true,
+                supports_microphone: false,
             }
         }
         fn start_session(
@@ -5021,5 +5087,142 @@ mod tests {
         accept2.abort();
         client_ep.close().await;
         host_ep2.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn e2e_microphone_control_and_uplink_audio_datagrams() {
+        struct MicEnc {
+            active: Arc<AtomicBool>,
+            samples: Arc<Mutex<Vec<i16>>>,
+            rate: Arc<AtomicU32>,
+        }
+        impl CoreEncoderSession for MicEnc {
+            fn set_bitrate(&self, _: u32) -> Result<(), String> { Ok(()) }
+            fn force_idr(&self) {}
+            fn set_display(
+                &self, w: u32, h: u32, f: u32, m: DisplayMode, d: Option<u32>, t: Option<String>,
+            ) -> Result<(u32, u32, u32, DisplayMode, Option<u32>, String, Vec<RemoteDisplayInfo>), String> {
+                Ok((w, h, f, m, d, t.unwrap_or_default(), vec![]))
+            }
+            fn set_privacy_screen(&self, _: bool) -> Result<(), String> { Ok(()) }
+            fn set_microphone(&self, enabled: bool) -> Result<String, String> {
+                self.active.store(enabled, Ordering::SeqCst);
+                Ok(if enabled { "FastDesk Microphone".into() } else { String::new() })
+            }
+            fn push_mic_audio(&self, sample_rate: u32, _channels: u8, pcm16: &[i16]) {
+                if self.active.load(Ordering::SeqCst) {
+                    self.rate.store(sample_rate, Ordering::SeqCst);
+                    self.samples.lock().unwrap().extend_from_slice(pcm16);
+                }
+            }
+            fn stop(&self) {
+                self.active.store(false, Ordering::SeqCst);
+            }
+        }
+        struct MicBackend {
+            active: Arc<AtomicBool>,
+            samples: Arc<Mutex<Vec<i16>>>,
+            rate: Arc<AtomicU32>,
+        }
+        impl CoreMediaBackend for MicBackend {
+            fn host_name(&self) -> String { "MicHost".into() }
+            fn host_os(&self) -> OsKind { OsKind::MacOS }
+            fn capabilities(&self) -> HostCapabilities {
+                HostCapabilities { supports_microphone: true, ..Default::default() }
+            }
+            fn start_session(
+                &self, spec: StreamSpec, _sink: CoreFrameSink,
+            ) -> Result<(StreamSpec, Box<dyn CoreEncoderSession>), String> {
+                Ok((spec, Box::new(MicEnc {
+                    active: Arc::clone(&self.active),
+                    samples: Arc::clone(&self.samples),
+                    rate: Arc::clone(&self.rate),
+                })))
+            }
+            fn handle_input(&self, _: CoreInputEvent) {}
+        }
+
+        let auth_key = [0x33u8; 32];
+        let active = Arc::new(AtomicBool::new(false));
+        let samples = Arc::new(Mutex::new(Vec::<i16>::new()));
+        let rate = Arc::new(AtomicU32::new(0));
+        let host_ep = bind_local_endpoint(Some(crate::CORE_ALPN)).await;
+        let client_ep = bind_local_endpoint(None).await;
+        let host_addr = host_ep.addr();
+        let host_id_bytes = *host_ep.id().as_bytes();
+        let client_id_bytes = *client_ep.id().as_bytes();
+        let server = CoreHostServer::new(
+            Arc::new(MicBackend {
+                active: Arc::clone(&active),
+                samples: Arc::clone(&samples),
+                rate: Arc::clone(&rate),
+            }),
+            CoreHostConfig { auth_key, allowed_clients: None, membership: None },
+        );
+        let accept = tokio::spawn({
+            let ep = host_ep.clone();
+            async move {
+                if let Some(inc) = ep.accept().await {
+                    if let Ok(conn) = inc.await {
+                        server.handle_connection(conn, host_id_bytes).await;
+                    }
+                }
+            }
+        });
+        let conn = client_ep.connect(host_addr, crate::CORE_ALPN).await.unwrap();
+        let (client, mut streams) = CoreClientSession::attach(
+            conn,
+            client_id_bytes,
+            auth_key,
+            "Phone".into(),
+            OsKind::MacOS,
+            StreamSpec::default(),
+        )
+        .await
+        .unwrap();
+        assert!(client.server_hello.capabilities.supports_microphone);
+
+        client.send_control(ControlMessage::SetMicrophone { enabled: true }).await.unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(ControlMessage::MicrophoneStatus { active, device_name, message }) =
+                    streams.control_rx.recv().await
+                {
+                    return (active, device_name, message);
+                }
+            }
+        }).await.unwrap();
+        assert_eq!(status, (true, "FastDesk Microphone".into(), String::new()));
+        assert!(active.load(Ordering::SeqCst));
+
+        let tone: Vec<i16> = (0..480)
+            .map(|i| (((i as f64 / 24_000.0) * 440.0 * std::f64::consts::TAU).sin() * 16_000.0) as i16)
+            .collect();
+        client.send_mic_pcm(1, 24_000, &tone).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while samples.lock().unwrap().len() < 480 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(rate.load(Ordering::SeqCst), 24_000);
+        assert_eq!(samples.lock().unwrap().len(), 480);
+
+        client.send_control(ControlMessage::SetMicrophone { enabled: false }).await.unwrap();
+        let off = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(ControlMessage::MicrophoneStatus { active, .. }) =
+                    streams.control_rx.recv().await
+                {
+                    return active;
+                }
+            }
+        }).await.unwrap();
+        assert!(!off);
+        assert!(!active.load(Ordering::SeqCst));
+
+        client.close(false).await;
+        accept.abort();
+        client_ep.close().await;
+        host_ep.close().await;
     }
 }

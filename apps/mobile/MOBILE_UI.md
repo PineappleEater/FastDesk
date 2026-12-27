@@ -105,8 +105,8 @@ picture, the full-screen trackpad all pad, and the separate trackpad has both.
 | Let go while sliding | Coasts to a stop | Coasts to a stop |
 
 The full-screen trackpad covers the picture, so there two fingers belong to zooming and moving it and
-never scroll. One finger scrolls instead along the right side, in a strip of 48 points marked by a
-thin line. Only a stroke that starts there scrolls, wherever it goes. A tap there still clicks. The strip is
+never scroll. One finger scrolls instead along the right side, in a strip of 48 points that
+lights up with a finger-following glow while scrolling. Only a stroke that starts there scrolls, wherever it goes. A tap there still clicks. The strip is
 on the right like the scroll strip of the separate trackpad and the scroll bars of the desktop.
 
 A tap presses the button at once and lets go 180 ms later. A finger that lands in

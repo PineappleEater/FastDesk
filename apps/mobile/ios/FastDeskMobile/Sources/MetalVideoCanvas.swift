@@ -642,6 +642,49 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         pruneTouchDictionary(&ignoredTouches, event: event)
     }
 
+    /// Cancels any tracked touches that UIKit dropped without `touchesEnded`/`touchesCancelled`
+    /// (for example after an edge/system gesture, alert, or app switch) so a ghost finger can
+    /// never lock the Rust touch translator out of single-finger pointer movement.
+    private func pruneStaleActiveTouches(event: UIEvent?) {
+        guard !touchIds.isEmpty || translator.state.fingers > 0 else { return }
+        let activeInEvent = event?.allTouches
+        let eventHasDirect = activeInEvent?.contains { $0.type != .indirectPointer } == true
+        var stalePoints: [FdTouchPoint] = []
+        var staleKeys: [ObjectIdentifier] = []
+        for (key, tid) in touchIds {
+            guard let touch = activeTouchRefs[key]?.value else {
+                staleKeys.append(key)
+                stalePoints.append(FdTouchPoint(id: tid, x: 0, y: 0, phase: UInt8(FD_TOUCH_PHASE_CANCELLED)))
+                continue
+            }
+            let gone = touch.window !== self.window
+                || touch.phase == .ended
+                || touch.phase == .cancelled
+                || (eventHasDirect && touch.view === self && activeInEvent?.contains(touch) == false)
+            if gone {
+                staleKeys.append(key)
+                stalePoints.append(FdTouchPoint(id: tid, x: 0, y: 0, phase: UInt8(FD_TOUCH_PHASE_CANCELLED)))
+            }
+        }
+        for key in staleKeys {
+            touchIds.removeValue(forKey: key)
+            activeTouchRefs.removeValue(forKey: key)
+        }
+        if !stalePoints.isEmpty {
+            let nowMs = UInt64((ProcessInfo.processInfo.systemUptime * 1000.0).rounded())
+            let evs = translator.process(points: stalePoints, nowMs: nowMs)
+            showPad()
+            dispatchTouch(evs)
+        }
+        // Final backstop: if UIKit reports zero active touches on us while Rust still holds
+        // phantom fingers, cleanly reset the translator so pointer movement resumes at once.
+        if touchIds.isEmpty && translator.state.fingers > 0 {
+            let releases = translator.setMode(touchMode)
+            showPad()
+            dispatchTouch(releases)
+        }
+    }
+
     private var padLayout: TrackpadLayout {
         TrackpadLayout(in: bounds.size, video: streamSize, zoom: currentZoom,
                        enabled: touchMode == .trackpadRelative, landscape: landscapeControls, typing: typingView != nil)
@@ -1495,6 +1538,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
         if !touchIds.isEmpty { stoppingTouch = nil }
         pruneSwallowedTouches(event: event)
+        pruneStaleActiveTouches(event: event)
         for t in touches {
             ignoredTouches.removeValue(forKey: ObjectIdentifier(t))
         }

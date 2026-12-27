@@ -215,6 +215,10 @@ object NativeCore {
     external fun coreUnlockDesktop(password: String): String
     /** While enabled, the host reports where the pointer and the caret are. False when it cannot. */
     external fun coreWatchPointer(enabled: Boolean): Boolean
+    /** Ask the host to take over or release its virtual microphone. Returns JSON {ok, active, device_name, message}. */
+    external fun coreSetMicrophone(enabled: Boolean): String
+    /** Send one chunk of mono 16-bit PCM microphone audio to the connected host. */
+    external fun coreSendMicPcm(samples: ShortArray, sampleRate: Int): Boolean
     /** Mouse x and y, then caret x and y, as fractions of the desktop. The caret is -1 when unknown. */
     external fun corePointer(): FloatArray?
     /** The mouse of the computer: x and y as fractions of the desktop, and a number that rises with

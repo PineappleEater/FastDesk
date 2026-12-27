@@ -189,6 +189,11 @@ struct ControlPanel: View {
     let locked: Bool
     @Binding var options: StreamSessionOptions
     let core: Bool
+    let micActive: Bool
+    let micBusy: Bool
+    let micDevice: String
+    let micLevel: Float
+    let toggleMic: () -> Void
     let baseURL: String
     let trustToken: String
     let open: (StreamTool) -> Void
@@ -213,6 +218,9 @@ struct ControlPanel: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("stream.line")
             }
+            if core {
+                micRow
+            }
             // One grid of four columns, so the row at the bottom lines up with the tiles.
             let large = typeSize.isAccessibilitySize
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
@@ -234,6 +242,65 @@ struct ControlPanel: View {
 
     private var privacy: some View {
         PanelTile(icon: "eye.slash", title: mobileActionLabel("防窥", "Privacy"), on: options.privacyScreen, action: togglePrivacy)
+    }
+
+    private var micRow: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            toggleMic()
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(micActive ? Color.red : Color.primary.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                        .scaleEffect(micActive ? 1.0 + CGFloat(micLevel) * 0.14 : 1.0)
+                        .animation(.easeOut(duration: 0.1), value: micLevel)
+                    Image(systemName: micActive ? "mic.fill" : "mic")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(micActive ? Color.white : Color.primary)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(micActive
+                         ? mobileActionLabel("正在接管电脑麦克风", "Using phone as computer mic")
+                         : mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(micActive
+                         ? (micDevice.isEmpty
+                            ? mobileActionLabel("点击关闭并恢复原麦克风", "Tap to stop and restore")
+                            : micDevice)
+                         : mobileActionLabel("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if micBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(micActive ? mobileActionLabel("关闭", "Stop") : mobileActionLabel("开启", "Start"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(micActive ? Color.white : Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(micActive ? Color.red : Color.primary.opacity(0.10), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                (micActive ? Color.red.opacity(0.14) : Color.primary.opacity(0.08)),
+                in: RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(micBusy)
+        .accessibilityLabel(mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
+        .accessibilityValue(micActive ? mobileActionLabel("已开启", "On") : mobileActionLabel("未开启", "Off"))
+        .accessibilityIdentifier("stream.mic")
     }
 
     private var phoneSound: some View {
@@ -640,11 +707,23 @@ struct DisplayPanel: View {
 
     // MARK: Displays
 
+    private var physicalDisplay: RemoteDisplayInfo? {
+        let real = snapshot?.displays?.filter { !$0.is_virtual } ?? []
+        return real.first(where: { $0.id == options.targetDisplayId })
+            ?? real.first(where: { $0.is_primary })
+            ?? real.first
+    }
+
     /// The picture can only take the shape of this device on the virtual display, and that one is
     /// then the only display: the computer's own are dark until the session ends.
     private func fit(_ on: Bool) {
         fitWindow = on
-        if on, options.displayMode != .superScreen { apply(.superScreen) }
+        if on {
+            if options.displayMode != .superScreen { apply(.superScreen) }
+        } else if options.displayMode == .superScreen {
+            options.targetDisplayId = physicalDisplay?.id
+            apply(.physical)
+        }
     }
 
     /// In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
@@ -835,22 +914,43 @@ struct DisplayPanel: View {
     }
 
     private var requested: DesktopSize {
-        if fitWindow && options.displayMode.usesVirtualDisplay,
-           let fit = DesktopSize.matching(canvas: canvas, landscape: landscape, separate: options.touchMode == .trackpadRelative,
-                                          limit: max(options.resolutionWidth, options.resolutionHeight)) {
-            return fit
+        if options.displayMode.usesVirtualDisplay {
+            if fitWindow,
+               let fit = DesktopSize.matching(canvas: canvas, landscape: landscape, separate: options.touchMode == .trackpadRelative,
+                                              limit: max(options.resolutionWidth, options.resolutionHeight)) {
+                return fit
+            }
+            return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
+        }
+        if !fitWindow, let own = physicalDisplay, own.width >= 640, own.height >= 480 {
+            return DesktopSize(width: max(options.resolutionWidth, Int(own.width)),
+                               height: max(options.resolutionHeight, Int(own.height)))
         }
         return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
     }
 
     private func sendDisplay(scale: UInt32? = nil) async throws {
+        var targetId: String? = nil
+        if !(fitWindow && options.displayMode.usesVirtualDisplay) {
+            targetId = options.targetDisplayId
+            if !options.displayMode.usesVirtualDisplay,
+               snapshot?.displays?.first(where: { $0.id == targetId })?.is_virtual == true {
+                targetId = physicalDisplay?.id
+                options.targetDisplayId = targetId
+            }
+        }
+        let dpi: Int32 = {
+            guard peer.isWindows else { return 0 }
+            if let scale { return Int32(scale) }
+            return options.displayMode.usesVirtualDisplay ? Int32(options.dpiPercent) : 0
+        }()
         try await RustCoreBridge.coreSetDisplay(
             displayMode: options.displayMode.rawValue,
-            targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+            targetDisplayId: targetId,
             width: UInt32(requested.width),
             height: UInt32(requested.height),
             fps: UInt32(options.fps),
-            dpiPercent: peer.isWindows ? Int32(scale ?? options.dpiPercent) : 0
+            dpiPercent: dpi
         )
     }
 

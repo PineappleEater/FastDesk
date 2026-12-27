@@ -35,4 +35,5 @@ Run the checks matching the areas you changed (see [CONTRIBUTING.md](CONTRIBUTIN
 ## Security & Hygiene
 
 - Never commit personal IP addresses, hostnames, invite codes, tokens, certificates, `.env*` files, or build caches (`.gradle/`, `app/build/`, `target/`, `node_modules/`, `dist/`).
+- After finishing a task or merging a PR, remove temporary `target/` build caches and merged/obsolete `git worktree` directories to keep local disk usage lean.
 - Keep line endings normalized via `.gitattributes` (LF for source/docs/shell scripts; CRLF for Windows scripts).

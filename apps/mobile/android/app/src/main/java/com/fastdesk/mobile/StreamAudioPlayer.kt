@@ -20,6 +20,7 @@ internal class StreamAudioPlayer(
     private val pauseCondition = pauseLock.newCondition()
     @Volatile private var muted = initiallyMuted
     @Volatile private var backgrounded = initiallyBackgrounded
+    @Volatile private var voiceMode = false
     @Volatile private var closed = false
     private var thread: Thread? = null
 
@@ -49,6 +50,14 @@ internal class StreamAudioPlayer(
         }
     }
 
+    fun setVoiceMode(value: Boolean) {
+        pauseLock.withLock {
+            if (voiceMode == value) return
+            voiceMode = value
+            pauseCondition.signalAll()
+        }
+    }
+
     @Synchronized
     fun close() {
         pauseLock.withLock {
@@ -73,6 +82,7 @@ internal class StreamAudioPlayer(
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         var generation = 0L
         var playback: OpusPlayback? = null
+        var playbackVoiceMode = voiceMode
         var retryAtNs = 0L
         var wasPaused = false
         try {
@@ -86,6 +96,13 @@ internal class StreamAudioPlayer(
                     wasPaused = true
                     waitWhilePaused()
                     continue
+                }
+                val wantVoice = voiceMode
+                if (playback != null && playbackVoiceMode != wantVoice) {
+                    playback.close()
+                    playback = null
+                    playbackVoiceMode = wantVoice
+                    retryAtNs = 0L
                 }
                 if (wasPaused) {
                     wasPaused = false
@@ -119,7 +136,10 @@ internal class StreamAudioPlayer(
                         ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).int == SAMPLE_RATE &&
                         (retryAtNs == 0L || System.nanoTime() >= retryAtNs)
                     ) {
-                        val decoder = playback ?: OpusPlayback().also { playback = it }
+                        val decoder = playback ?: OpusPlayback(wantVoice).also {
+                            playback = it
+                            playbackVoiceMode = wantVoice
+                        }
                         decoder.submit(packet)
                         if (!closed && !shouldPause && NativeCore.streamAudioGeneration() == generation) {
                             decoder.drain()
@@ -137,7 +157,7 @@ internal class StreamAudioPlayer(
         }
     }
 
-    private class OpusPlayback {
+    private class OpusPlayback(private val voiceMode: Boolean) {
         private class PcmBuffer(val index: Int, val bytes: ByteBuffer) {
             val receivedAtNs = System.nanoTime()
         }
@@ -190,7 +210,7 @@ internal class StreamAudioPlayer(
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         track?.let(::releaseTrack)
                         track = null
-                        track = openTrack(codec.outputFormat)
+                        track = openTrack(codec.outputFormat, voiceMode)
                         track?.play()
                     }
                     else -> {
@@ -256,7 +276,7 @@ internal class StreamAudioPlayer(
                 flip()
             }
 
-        fun openTrack(format: MediaFormat): AudioTrack {
+        fun openTrack(format: MediaFormat, voiceMode: Boolean): AudioTrack {
             val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             val channels = when (format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)) {
                 1 -> AudioFormat.CHANNEL_OUT_MONO
@@ -273,8 +293,8 @@ internal class StreamAudioPlayer(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(if (voiceMode) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_GAME)
+                        .setContentType(if (voiceMode) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
                 .setAudioFormat(
