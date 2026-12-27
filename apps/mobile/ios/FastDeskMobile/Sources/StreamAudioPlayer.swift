@@ -437,6 +437,7 @@ final class StreamAudioPlayer: @unchecked Sendable {
         private let converter: AVAudioConverter
         private let log: Logger
         private let onLevel: (Float) -> Void
+        private let stateLock = NSLock()
         private var observers: [NSObjectProtocol] = []
         private var pending: [Int16] = []
         private var lastLevelAt = DispatchTime.now()
@@ -480,9 +481,9 @@ final class StreamAudioPlayer: @unchecked Sendable {
                 object: engine,
                 queue: nil
             ) { [weak self] _ in
-                guard let self, !self.stopped else { return }
+                guard let self, !self.isStopped else { return }
                 queue.asyncAfter(deadline: .now() + .milliseconds(120)) { [weak self] in
-                    guard let self, !self.stopped else { return }
+                    guard let self, !self.isStopped else { return }
                     onConfigLost()
                 }
             })
@@ -491,19 +492,25 @@ final class StreamAudioPlayer: @unchecked Sendable {
                 object: AVAudioSession.sharedInstance(),
                 queue: nil
             ) { [weak self] note in
-                guard let self, !self.stopped,
+                guard let self, !self.isStopped,
                       let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       let kind = AVAudioSession.InterruptionType(rawValue: raw),
                       kind == .ended else { return }
                 queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
-                    guard let self, !self.stopped else { return }
+                    guard let self, !self.isStopped else { return }
                     onConfigLost()
                 }
             })
         }
 
+        private var isStopped: Bool {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return stopped
+        }
+
         private func handle(_ buffer: AVAudioPCMBuffer) {
-            guard !stopped, buffer.frameLength > 0 else { return }
+            guard !isStopped, buffer.frameLength > 0 else { return }
             let ratio = Self.targetSampleRate / max(1.0, buffer.format.sampleRate)
             let cap = max(64, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
             guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: cap) else { return }
@@ -521,38 +528,57 @@ final class StreamAudioPlayer: @unchecked Sendable {
             guard status != .error, outBuf.frameLength > 0, let data = outBuf.int16ChannelData?[0] else { return }
             let count = Int(outBuf.frameLength)
             var sumSq: Double = 0
-            for i in 0..<count {
-                let s = data[i]
-                pending.append(s)
-                let f = Double(s) / 32768.0
-                sumSq += f * f
+            var chunksToSend: [[Int16]] = []
+            var levelToEmit: Float?
+            stateLock.lock()
+            if !stopped {
+                for i in 0..<count {
+                    let s = data[i]
+                    pending.append(s)
+                    let f = Double(s) / 32768.0
+                    sumSq += f * f
+                }
+                while pending.count >= Self.chunkSamples {
+                    chunksToSend.append(Array(pending.prefix(Self.chunkSamples)))
+                    pending.removeFirst(Self.chunkSamples)
+                }
+                let now = DispatchTime.now()
+                if now >= lastLevelAt + .milliseconds(80) {
+                    lastLevelAt = now
+                    let rms = sqrt(sumSq / Double(max(1, count)))
+                    levelToEmit = Float(min(1.0, max(0.0, rms * 5.0)))
+                }
             }
-            while pending.count >= Self.chunkSamples {
-                pending.withUnsafeBufferPointer { ptr in
+            stateLock.unlock()
+            for chunk in chunksToSend {
+                chunk.withUnsafeBufferPointer { ptr in
                     if let base = ptr.baseAddress {
-                        RustCoreBridge.coreSendMicPcm(base, count: Self.chunkSamples, sampleRate: UInt32(Self.targetSampleRate))
+                        RustCoreBridge.coreSendMicPcm(base, count: chunk.count, sampleRate: UInt32(Self.targetSampleRate))
                     }
                 }
-                pending.removeFirst(Self.chunkSamples)
             }
-            let now = DispatchTime.now()
-            if now >= lastLevelAt + .milliseconds(80) {
-                lastLevelAt = now
-                let rms = sqrt(sumSq / Double(max(1, count)))
-                let normalized = Float(min(1.0, max(0.0, rms * 5.0)))
-                onLevel(normalized)
+            if let levelToEmit {
+                onLevel(levelToEmit)
             }
         }
 
         func stop(deactivateSession: Bool) {
-            guard !stopped else { return }
+            stateLock.lock()
+            if stopped {
+                stateLock.unlock()
+                return
+            }
             stopped = true
-            let center = NotificationCenter.default
-            for obs in observers { center.removeObserver(obs) }
+            let obsList = observers
             observers.removeAll()
+            stateLock.unlock()
+            let center = NotificationCenter.default
+            for obs in obsList { center.removeObserver(obs) }
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
+            stateLock.lock()
             pending.removeAll(keepingCapacity: false)
+            stateLock.unlock()
             if deactivateSession {
                 try? AVAudioSession.sharedInstance().setActive(false)
             }

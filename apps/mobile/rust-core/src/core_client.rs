@@ -1389,7 +1389,7 @@ fn fire_idr_throttled(
     };
     if should {
         let ctrl_c = Arc::clone(ctrl_arc);
-        tokio::spawn(async move {
+        crate::shared_runtime().spawn(async move {
             let mut w = ctrl_c.lock().await;
             let _ = write_json_frame(
                 &mut *w,
