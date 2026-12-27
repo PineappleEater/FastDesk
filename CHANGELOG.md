@@ -4,11 +4,18 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
-## [Unreleased]
-
 ### Added
 
 - Phones and tablets can now take over the computer's microphone from the control center. Turning the microphone on enables hardware echo cancellation on the phone, streams low-latency voice audio over QUIC to a virtual microphone on the computer (`FastDesk Microphone`, BlackHole, VB-Cable or Steam Streaming Microphone), and automatically restores the computer's previous default input when turned off or disconnected. macOS builds also bundle a user-space `FastDeskMicrophone.driver` CoreAudio plugin.
+
+### Changed
+
+- Right-edge scrolling in full-trackpad mode and the separate scroll strip on phones and tablets now show only a finger-following dynamic light glow while scrolling, with no scrollbar indicator pill.
+- Warning toasts on phones and tablets (including outdated-host microphone prompts) now appear pinned above all open panels and backdrops in a pale-yellow warning banner with bilingual text.
+
+### Fixed
+
+- Switching from `Fit phone` / `Fit iPad` back to `Original` on phones and tablets now properly exits virtual-display mode and restores the computer's own physical display and native resolution instead of resizing the virtual display to a smaller landscape size. macOS also explicitly restores each physical display's saved logical and pixel mode after unmirroring.
 
 ## [0.3.26] - 2026-12-26
 

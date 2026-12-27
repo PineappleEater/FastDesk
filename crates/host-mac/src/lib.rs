@@ -806,7 +806,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                 .iter()
                 .any(|d| parse_cg_display_id(Some(&d.id)) == eff_cg)
         {
-            if wanted_cg != 0 {
+            if should_error_missing_target_display(wanted_cg, prev_mode, eff_mode) {
                 if eff_mode != prev_mode && !prev_mode.uses_virtual_display() {
                     unsafe { fd_host_mac_vdisplay_teardown() };
                 }
@@ -1320,9 +1320,38 @@ impl CoreMediaBackend for MacCoreBackend {
     }
 }
 
+/// Leaving a virtual display mode can carry the just-removed virtual display ID;
+/// fall back to the primary physical display instead of failing the switch.
+fn should_error_missing_target_display(
+    wanted_cg: u32,
+    prev_mode: DisplayMode,
+    eff_mode: DisplayMode,
+) -> bool {
+    wanted_cg != 0 && !(prev_mode.uses_virtual_display() && !eff_mode.uses_virtual_display())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_virtual_id_falls_back_when_returning_to_physical() {
+        assert!(!should_error_missing_target_display(
+            99,
+            DisplayMode::SuperScreen,
+            DisplayMode::Physical
+        ));
+        assert!(should_error_missing_target_display(
+            99,
+            DisplayMode::Physical,
+            DisplayMode::Physical
+        ));
+        assert!(!should_error_missing_target_display(
+            0,
+            DisplayMode::Physical,
+            DisplayMode::Physical
+        ));
+    }
 
     #[test]
     fn fit_aspect_even_eliminates_pillarbox_and_caps_5k_6k() {

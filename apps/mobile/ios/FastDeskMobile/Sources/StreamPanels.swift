@@ -707,11 +707,23 @@ struct DisplayPanel: View {
 
     // MARK: Displays
 
+    private var physicalDisplay: RemoteDisplayInfo? {
+        let real = snapshot?.displays?.filter { !$0.is_virtual } ?? []
+        return real.first(where: { $0.id == options.targetDisplayId })
+            ?? real.first(where: { $0.is_primary })
+            ?? real.first
+    }
+
     /// The picture can only take the shape of this device on the virtual display, and that one is
     /// then the only display: the computer's own are dark until the session ends.
     private func fit(_ on: Bool) {
         fitWindow = on
-        if on, options.displayMode != .superScreen { apply(.superScreen) }
+        if on {
+            if options.displayMode != .superScreen { apply(.superScreen) }
+        } else if options.displayMode == .superScreen {
+            options.targetDisplayId = physicalDisplay?.id
+            apply(.physical)
+        }
     }
 
     /// In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
@@ -902,22 +914,43 @@ struct DisplayPanel: View {
     }
 
     private var requested: DesktopSize {
-        if fitWindow && options.displayMode.usesVirtualDisplay,
-           let fit = DesktopSize.matching(canvas: canvas, landscape: landscape, separate: options.touchMode == .trackpadRelative,
-                                          limit: max(options.resolutionWidth, options.resolutionHeight)) {
-            return fit
+        if options.displayMode.usesVirtualDisplay {
+            if fitWindow,
+               let fit = DesktopSize.matching(canvas: canvas, landscape: landscape, separate: options.touchMode == .trackpadRelative,
+                                              limit: max(options.resolutionWidth, options.resolutionHeight)) {
+                return fit
+            }
+            return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
+        }
+        if !fitWindow, let own = physicalDisplay, own.width >= 640, own.height >= 480 {
+            return DesktopSize(width: max(options.resolutionWidth, Int(own.width)),
+                               height: max(options.resolutionHeight, Int(own.height)))
         }
         return DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
     }
 
     private func sendDisplay(scale: UInt32? = nil) async throws {
+        var targetId: String? = nil
+        if !(fitWindow && options.displayMode.usesVirtualDisplay) {
+            targetId = options.targetDisplayId
+            if !options.displayMode.usesVirtualDisplay,
+               snapshot?.displays?.first(where: { $0.id == targetId })?.is_virtual == true {
+                targetId = physicalDisplay?.id
+                options.targetDisplayId = targetId
+            }
+        }
+        let dpi: Int32 = {
+            guard peer.isWindows else { return 0 }
+            if let scale { return Int32(scale) }
+            return options.displayMode.usesVirtualDisplay ? Int32(options.dpiPercent) : 0
+        }()
         try await RustCoreBridge.coreSetDisplay(
             displayMode: options.displayMode.rawValue,
-            targetDisplayId: fitWindow && options.displayMode.usesVirtualDisplay ? nil : options.targetDisplayId,
+            targetDisplayId: targetId,
             width: UInt32(requested.width),
             height: UInt32(requested.height),
             fps: UInt32(options.fps),
-            dpiPercent: peer.isWindows ? Int32(scale ?? options.dpiPercent) : 0
+            dpiPercent: dpi
         )
     }
 

@@ -1231,6 +1231,8 @@ struct StreamView: View {
     @State private var displayChoices: CoreDisplaysSnapshotModel?
     @State private var switchingDisplay = false
     @State private var toastMessage: String?
+    @State private var toastWarning = false
+    @State private var toastToken = 0
 
     @State private var streamStatus: StreamStatusModel?
     @State private var streamRetryToken: Int = 0
@@ -1362,19 +1364,6 @@ struct StreamView: View {
                     .buttonStyle(.plain)
                     .padding(.top, 8)
                 }
-
-                if switchingDisplay {
-                    ProgressView(mobileActionLabel("正在切换显示器…", "Switching displays…"))
-                        .padding(12).remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
-                } else if let toastMessage {
-                    Text(toastMessage)
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .remoteSurface(Capsule())
-                        .padding(.top, 4)
-                        .transition(.opacity)
-                }
             }
             .frame(maxWidth: .infinity)
             .padding(.leading, landscape ? dock.canvas.minX : 0)
@@ -1415,6 +1404,50 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape)
+
+            VStack(spacing: 6) {
+                if switchingDisplay {
+                    ProgressView(mobileActionLabel("正在切换显示器…", "Switching displays…"))
+                        .padding(12)
+                        .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+                } else if let toastMessage {
+                    if toastWarning {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(Color(red: 0.58, green: 0.37, blue: 0.0))
+                            Text(toastMessage)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.32, green: 0.21, blue: 0.02))
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color(red: 1.0, green: 0.965, blue: 0.82).opacity(0.97))
+                        )
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color(red: 0.90, green: 0.73, blue: 0.24).opacity(0.70), lineWidth: 1)
+                        )
+                        .shadow(color: .black.opacity(0.20), radius: 12, y: 5)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    } else {
+                        Text(toastMessage)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .remoteSurface(Capsule())
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .padding(.top, max(edges.top, 8) + 6)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false)
+            .zIndex(200)
         }
         .frame(width: size.width, height: size.height)
         .allowsHitTesting(!showingOverview)
@@ -1498,7 +1531,7 @@ struct StreamView: View {
                 setZoom: { inputSession.canvas?.setZoom($0) },
                 fill: { inputSession.canvas?.fillVideoArea() },
                 showAll: { closePanel(); showingOverview = true },
-                select: selectDisplay, restart: retryManually, notice: flash)
+                select: selectDisplay, restart: retryManually, notice: { flash($0) })
         case .controls:
             ControlPanel(
                 peer: peer, route: liveLinkBadgeText,
@@ -1511,7 +1544,7 @@ struct StreamView: View {
                 open: { closePanel(); tool = $0 },
                 unlock: { closePanel(); unlock(askAgain: $0) },
                 power: { closePanel(); pendingPower = $0 },
-                disconnect: disconnect, notice: flash)
+                disconnect: disconnect, notice: { flash($0) })
         case .input:
             InputPanel(landscape: landscape, mode: $options.touchMode, zoomEnabled: $focusEnabled, zoomScale: $focusScale,
                        showGestures: { closePanel(); tool = .gestures })
@@ -2182,7 +2215,7 @@ struct StreamView: View {
             }
             guard granted else {
                 micBusy = false
-                flash(mobileActionLabel("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"))
+                flash(mobileActionLabel("请在系统设置中允许 FastDesk 使用麦克风", "Allow FastDesk to use the microphone in Settings"), warning: true)
                 return
             }
             do {
@@ -2198,15 +2231,16 @@ struct StreamView: View {
                     let label = res.deviceName.isEmpty
                         ? mobileActionLabel("已接管电脑麦克风", "Computer microphone active")
                         : mobileActionLabel("已接管电脑麦克风（\(res.deviceName)）", "Using \(res.deviceName)")
-                    flash(label)
+                    flash(label, warning: false)
                 } else {
-                    flash(res.message.isEmpty
-                          ? mobileActionLabel("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
-                          : res.message)
+                    let msg = res.message.isEmpty
+                        ? mobileActionLabel("电脑端未就绪，无法接管麦克风", "Computer virtual microphone is not ready")
+                        : Self.localizeMicMessage(res.message)
+                    flash(msg, warning: true)
                 }
             } catch {
                 micBusy = false
-                flash(error.localizedDescription)
+                flash(Self.localizeMicMessage(error.localizedDescription), warning: true)
             }
         }
     }
@@ -2503,12 +2537,45 @@ struct StreamView: View {
         }
     }
 
-    private func flash(_ text: String) {
-        withAnimation(accessibilityReduceMotion ? nil : .default) { toastMessage = text }
+    private static func localizeMicMessage(_ raw: String) -> String {
+        if raw.contains("电脑端版本较旧") {
+            return mobileActionLabel(
+                "电脑端版本较旧，请先更新电脑端 FastDesk 后再使用麦克风",
+                "The computer’s FastDesk is out of date. Update it to use the microphone."
+            )
+        }
+        if raw.contains("电脑端未响应麦克风切换") {
+            return mobileActionLabel(
+                "电脑端未响应麦克风切换",
+                "The computer did not respond to the microphone switch."
+            )
+        }
+        return raw
+    }
+
+    private func flash(_ text: String, warning: Bool? = nil) {
+        let isWarn = warning ?? (
+            text.contains("版本较旧") || text.contains("out of date")
+            || text.contains("未就绪") || text.contains("not ready")
+            || text.contains("未检测到") || text.contains("未响应")
+            || text.contains("没有") || text.contains("Could not")
+            || text.contains("did not") || text.contains("保留了原来的分辨率")
+            || text.contains("kept its resolution") || text.contains("允许 FastDesk")
+            || text.contains("Allow FastDesk")
+        )
+        toastToken += 1
+        let token = toastToken
+        withAnimation(accessibilityReduceMotion ? nil : .default) {
+            toastWarning = isWarn
+            toastMessage = text
+        }
         if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: text) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-            if toastMessage == text {
-                withAnimation(accessibilityReduceMotion ? nil : .default) { toastMessage = nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isWarn ? 3.4 : 1.8)) {
+            if toastToken == token {
+                withAnimation(accessibilityReduceMotion ? nil : .default) {
+                    toastMessage = nil
+                    toastWarning = false
+                }
             }
         }
     }
