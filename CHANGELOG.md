@@ -4,6 +4,19 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-27
+
+### Changed
+
+- Centered all mobile stream and device-list notices on iOS and Android: connection failure cards, reconnecting status, display-switch indicators, in-stream warnings/toasts, and device-list error and confirmation cards now appear in the center of the screen instead of pinned at the top or corner.
+- Localized raw mobile transport and handshake errors (such as `read control len: connection lost`, handshake timeouts, and Mac Screen Recording permission rejections) into clear Chinese and English messages.
+
+### Fixed
+
+- Fixed an iOS layout bug where the stream failure overlay could stick to the top-left corner of the screen instead of centering.
+- Fixed a QUIC handshake race on the host where closing the connection immediately after writing a rejected `ServerHello` could drop the actual rejection reason (for example missing macOS Screen Recording permission) and surface a generic connection-lost error on clients.
+- Fixed desktop P2P hot route cutover stalls where the host closing the old path (`migrated_to_new_path`) raced ahead of the client's connection swap and triggered a concurrent auto-reconnect storm; prevented `auto_switch_better_route` from overriding a manually selected route 36 seconds later and reset the desktop ABR controller after reconnect so video bitrate recovers instead of staying stuck at a degraded rate.
+
 ## [0.3.27] - 2026-12-27
 
 ### Added

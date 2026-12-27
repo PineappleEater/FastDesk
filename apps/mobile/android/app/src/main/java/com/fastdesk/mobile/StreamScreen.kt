@@ -2742,13 +2742,13 @@ fun StreamScreen(
             )
         }
 
-        // Top-most floating toast / warning banner (above panels, backdrops, and terminal).
+        // Centered floating toast / warning banner (above panels, backdrops, and terminal).
         StreamMessages(
             message = toastMsg,
             warning = toastWarning,
             clear = { toastMsg = null; toastWarning = false },
             switching = switchingDisplay,
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp).zIndex(200f)
+            modifier = Modifier.align(Alignment.Center).zIndex(200f)
         )
     }
 
@@ -2785,20 +2785,27 @@ fun StreamScreen(
     }
 }
 
-/** Sits above the last picture, which stays readable while the connection returns. */
+/** Centered over the last picture while the connection returns. */
 @Composable
 private fun BoxScope.ReconnectingBar(cancel: () -> Unit) {
-    Row(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).remoteSurface(CircleShape).padding(start = 16.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-        Text(if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting") else words("没有网络", "No network"),
-            Modifier.padding(start = 10.dp, end = 4.dp), style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurface)
-        IconButton(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
-            Icon(Icons.Outlined.Refresh, words("立即重试", "Try now"), tint = MaterialTheme.colorScheme.onSurface)
-        }
-        IconButton(onClick = cancel) {
-            Icon(Icons.Outlined.Close, words("取消重连", "Stop reconnecting"), tint = MaterialTheme.colorScheme.onSurface)
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            Modifier.padding(horizontal = 24.dp).remoteSurface(CircleShape).padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text(if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting") else words("没有网络", "No network"),
+                Modifier.padding(start = 10.dp, end = 4.dp), style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface)
+            IconButton(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
+                Icon(Icons.Outlined.Refresh, words("立即重试", "Try now"), tint = MaterialTheme.colorScheme.onSurface)
+            }
+            IconButton(onClick = cancel) {
+                Icon(Icons.Outlined.Close, words("取消重连", "Stop reconnecting"), tint = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 }
@@ -2809,23 +2816,53 @@ private fun BoxScope.StreamEnded(status: StreamStatusResp?, retry: () -> Unit, t
         if (name.isEmpty()) words("已被另一台设备接手", "Taken over by another device")
         else words("已被 $name 接手", "Taken over by $name")
     }
-    Column(
-        modifier = Modifier.align(Alignment.Center).padding(horizontal = 32.dp, vertical = 12.dp).widthIn(max = 420.dp)
-            .remoteSurface(Corner.large).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)
+    val message = takenOver ?: status?.status_text?.ifBlank { null }?.let(::localizeStreamError) ?: words("没有连上", "Could not connect")
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(if (takenOver == null) Icons.Outlined.WarningAmber else Icons.Outlined.Devices, null,
-            tint = Color(0xFFF59E0B), modifier = Modifier.size(28.dp))
-        Text(takenOver ?: status?.status_text?.ifBlank { null } ?: words("没有连上", "Could not connect"),
-            color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = retry) {
-                Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
+        Column(
+            modifier = Modifier.padding(horizontal = 32.dp, vertical = 12.dp).widthIn(max = 420.dp)
+                .remoteSurface(Corner.large).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(if (takenOver == null) Icons.Outlined.WarningAmber else Icons.Outlined.Devices, null,
+                tint = Color(0xFFF59E0B), modifier = Modifier.size(28.dp))
+            Text(message,
+                color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = retry) {
+                    Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
+                }
+                TextButton(onClick = terminal) { Text(words("打开终端", "Open terminal")) }
+                TextButton(onClick = back) { Text(words("返回", "Back")) }
             }
-            TextButton(onClick = terminal) { Text(words("打开终端", "Open terminal")) }
-            TextButton(onClick = back) { Text(words("返回", "Back")) }
         }
+    }
+}
+
+internal fun localizeStreamError(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return words("没有连上", "Could not connect")
+    val lower = trimmed.lowercase()
+    return when {
+        trimmed.contains("屏幕录制") -> words(
+            "目标 Mac 未授予「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中重新勾选 FastDesk 并重启",
+            "Screen Recording permission is not enabled for FastDesk on this Mac. Re-enable it in System Settings → Privacy & Security → Screen Recording, then restart FastDesk."
+        )
+        trimmed.contains("工作区鉴权失败") -> words("工作区密钥不匹配或版本不兼容", "Workspace key mismatch or incompatible version.")
+        trimmed.contains("设备未获授权") -> words("此设备未获授权，请更新设备列表后重试", "This device is not authorized. Refresh the device list and try again.")
+        trimmed.contains("还没核对完设备列表") -> words("电脑正在核对设备列表，请稍后再试", "The computer is still checking the device list. Try again in a moment.")
+        trimmed.contains("另一台设备正在控制") -> words("另一台设备正在控制这台电脑", "Another device is controlling this computer.")
+        lower.contains("read control") || lower.contains("write control") || lower.contains("connection lost")
+            || lower.contains("connection closed") || lower.contains("backend_start_failed") ->
+            words("连接已中断，请重试", "Connection lost. Try again.")
+        lower.contains("timeout") || lower.contains("timed out") ->
+            words("连接超时，请检查网络或电脑端状态", "Connection timed out. Check the network or computer.")
+        lower.contains("rejected fastdesk core") ->
+            words("电脑拒绝了连接，请重试", "The computer refused the connection. Try again.")
+        else -> trimmed
     }
 }
 

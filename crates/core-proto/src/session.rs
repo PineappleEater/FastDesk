@@ -75,6 +75,32 @@ fn close_taken_over(conn: &Connection, by: &str) {
     conn.close(CLOSE_TAKEN_OVER.into(), name.as_bytes());
 }
 
+/// Host closes the superseded QUIC connection with code 0 and `"migrated_to_new_path"`
+/// as soon as a hot route cutover resumes the session on a new path.
+fn is_migrated_close(reason: &ConnectionError) -> bool {
+    matches!(
+        reason,
+        ConnectionError::ApplicationClosed(c)
+            if u64::from(c.error_code) == 0 && c.reason.as_ref() == b"migrated_to_new_path"
+    )
+}
+
+/// Send a rejected `ServerHello` and give the peer a brief window to read the
+/// control stream before closing the QUIC connection, otherwise `CONNECTION_CLOSE`
+/// can discard the unacknowledged reason and surface a generic connection-lost error.
+async fn reject_and_close(
+    conn: &Connection,
+    ctrl_send: &mut iroh::endpoint::SendStream,
+    reply: &ServerHello,
+    code: u32,
+    reason: &[u8],
+) {
+    let _ = write_json_frame(ctrl_send, reply).await;
+    let _ = ctrl_send.finish();
+    let _ = tokio::time::timeout(Duration::from_millis(200), conn.closed()).await;
+    conn.close(code.into(), reason);
+}
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1003,7 +1029,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
 
         let hello_at = Instant::now();
         if !self.is_enabled() {
-            let _ = write_json_frame(
+            reject_and_close(
+                &conn,
                 &mut ctrl_send,
                 &ServerHello {
                     accepted: false,
@@ -1020,10 +1047,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     pre_unlock_ok: false,
                     deferred_display_pending: false,
                 },
+                3,
+                b"host_paused",
             )
             .await;
-            let _ = ctrl_send.finish();
-            conn.close(3u32.into(), b"host_paused");
             return;
         }
 
@@ -1079,7 +1106,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     "host {} turned away: {standing:?}, key accepted {auth_ok}",
                     remote_ep_str.chars().take(8).collect::<String>()
                 ));
-                let _ = write_json_frame(
+                reject_and_close(
+                    &conn,
                     &mut ctrl_send,
                     &ServerHello {
                         accepted: false,
@@ -1100,20 +1128,17 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         pre_unlock_ok: false,
                         deferred_display_pending: false,
                     },
+                    if unverified { CLOSE_UNVERIFIED } else { 3 },
+                    if unverified { b"roster_unverified" } else { b"not_allowlisted" },
                 )
                 .await;
-                let _ = ctrl_send.finish();
-                if unverified {
-                    conn.close(CLOSE_UNVERIFIED.into(), b"roster_unverified");
-                } else {
-                    conn.close(3u32.into(), b"not_allowlisted");
-                }
                 return;
             }
         }
 
         if (!auth_ok && !guest) || hello.protocol_version != CORE_PROTOCOL_VERSION {
-            let _ = write_json_frame(
+            reject_and_close(
+                &conn,
                 &mut ctrl_send,
                 &ServerHello {
                     accepted: false,
@@ -1130,10 +1155,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     pre_unlock_ok: false,
                     deferred_display_pending: false,
                 },
+                4,
+                b"auth_rejected",
             )
             .await;
-            let _ = ctrl_send.finish();
-            conn.close(4u32.into(), b"auth_rejected");
             return;
         }
 
@@ -1206,7 +1231,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     )
                 }
                 Err(e) => {
-                    let _ = write_json_frame(
+                    reject_and_close(
+                        &conn,
                         &mut ctrl_send,
                         &ServerHello {
                             accepted: false,
@@ -1223,10 +1249,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                             pre_unlock_ok: false,
                             deferred_display_pending: false,
                         },
+                        5,
+                        b"aux_backend_start_failed",
                     )
                     .await;
-                    let _ = ctrl_send.finish();
-                    conn.close(5u32.into(), b"aux_backend_start_failed");
                     return;
                 }
             }
@@ -1396,7 +1422,8 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         )
                     }
                     Err(e) => {
-                        let _ = write_json_frame(
+                        reject_and_close(
+                            &conn,
                             &mut ctrl_send,
                             &ServerHello {
                                 accepted: false,
@@ -1413,10 +1440,10 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                                 pre_unlock_ok: false,
                                 deferred_display_pending: false,
                             },
+                            5,
+                            b"backend_start_failed",
                         )
                         .await;
-                        let _ = ctrl_send.finish();
-                        conn.close(5u32.into(), b"backend_start_failed");
                         return;
                     }
                 }
@@ -2294,6 +2321,7 @@ pub struct CoreClientSession {
     conn: Arc<RwLock<Connection>>,
     conn_gen: Arc<AtomicU64>,
     conn_broken: Arc<AtomicBool>,
+    migrating: Arc<AtomicBool>,
     started_at: Instant,
     last_control_rx_ms: Arc<AtomicU64>,
     last_video_rx_ms: Arc<AtomicU64>,
@@ -2409,6 +2437,7 @@ impl CoreClientSession {
             conn: Arc::new(RwLock::new(conn.clone())),
             conn_gen: Arc::new(AtomicU64::new(0)),
             conn_broken: Arc::new(AtomicBool::new(false)),
+            migrating: Arc::new(AtomicBool::new(false)),
             started_at: Instant::now(),
             last_control_rx_ms: Arc::new(AtomicU64::new(0)),
             last_video_rx_ms: Arc::new(AtomicU64::new(0)),
@@ -2511,8 +2540,10 @@ impl CoreClientSession {
 
     fn spawn_connection_readers(&self, conn: Connection, mut ctrl_recv: RecvStream) {
         let my_gen = self.conn_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let conn_ctrl = conn.clone();
         let gen_arc_ctrl = Arc::clone(&self.conn_gen);
         let broken_ctrl = Arc::clone(&self.conn_broken);
+        let migrating_ctrl = Arc::clone(&self.migrating);
         let started_at_ctrl = self.started_at;
         let last_ctrl_rx = Arc::clone(&self.last_control_rx_ms);
         let ctrl_tx = self.control_tx.clone();
@@ -2552,7 +2583,10 @@ impl CoreClientSession {
                     }
                 }
             }
-            if gen_arc_ctrl.load(Ordering::Acquire) == my_gen {
+            if gen_arc_ctrl.load(Ordering::Acquire) == my_gen
+                && !migrating_ctrl.load(Ordering::Acquire)
+                && !conn_ctrl.close_reason().as_ref().is_some_and(is_migrated_close)
+            {
                 broken_ctrl.store(true, Ordering::Release);
             }
         });
@@ -2560,6 +2594,7 @@ impl CoreClientSession {
         let conn_dg = conn.clone();
         let gen_arc_dg = Arc::clone(&self.conn_gen);
         let broken_dg = Arc::clone(&self.conn_broken);
+        let migrating_dg = Arc::clone(&self.migrating);
         let started_at_dg = self.started_at;
         let last_vid_dg = Arc::clone(&self.last_video_rx_ms);
         let vid_bytes_dg = Arc::clone(&self.video_rx_rate);
@@ -2577,7 +2612,10 @@ impl CoreClientSession {
                     biased;
                     dg_res = conn_dg.read_datagram() => {
                         let Ok(raw) = dg_res else {
-                            if gen_arc_dg.load(Ordering::Acquire) == my_gen {
+                            if gen_arc_dg.load(Ordering::Acquire) == my_gen
+                                && !migrating_dg.load(Ordering::Acquire)
+                                && !conn_dg.close_reason().as_ref().is_some_and(is_migrated_close)
+                            {
                                 broken_dg.store(true, Ordering::Release);
                             }
                             break;
@@ -2654,6 +2692,7 @@ impl CoreClientSession {
         let conn_uni = conn;
         let gen_arc_uni = Arc::clone(&self.conn_gen);
         let broken_uni = Arc::clone(&self.conn_broken);
+        let migrating_uni = Arc::clone(&self.migrating);
         let started_at_uni = self.started_at;
         let last_vid_uni = Arc::clone(&self.last_video_rx_ms);
         let vid_bytes_uni = Arc::clone(&self.video_rx_rate);
@@ -2741,7 +2780,10 @@ impl CoreClientSession {
                     }
                 });
             }
-            if gen_arc_uni.load(Ordering::Acquire) == my_gen {
+            if gen_arc_uni.load(Ordering::Acquire) == my_gen
+                && !migrating_uni.load(Ordering::Acquire)
+                && !conn_uni.close_reason().as_ref().is_some_and(is_migrated_close)
+            {
                 broken_uni.store(true, Ordering::Release);
             }
         });
@@ -2760,8 +2802,20 @@ impl CoreClientSession {
         self.session_id.load(Ordering::Acquire)
     }
 
+    pub fn is_migrating(&self) -> bool {
+        self.migrating.load(Ordering::Acquire)
+    }
+
     pub fn is_connection_broken(&self) -> bool {
-        self.conn_broken.load(Ordering::Acquire) || self.current_connection().close_reason().is_some()
+        if self.migrating.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.conn_broken.load(Ordering::Acquire) {
+            return true;
+        }
+        self.current_connection()
+            .close_reason()
+            .is_some_and(|r| !is_migrated_close(&r))
     }
 
     /// The device that took over the host, if that is why this connection ended.
@@ -2816,6 +2870,15 @@ impl CoreClientSession {
         unlock_password: Option<String>,
         automatic: bool,
     ) -> Result<ServerHello, String> {
+        struct MigratingGuard<'a>(&'a AtomicBool);
+        impl Drop for MigratingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        self.migrating.store(true, Ordering::Release);
+        let _migrating_guard = MigratingGuard(&self.migrating);
+
         let (new_hello, new_ctrl_send, new_ctrl_recv, mut new_input_send) =
             Self::handshake_on_conn(
                 &new_conn,

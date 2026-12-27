@@ -92,34 +92,6 @@ struct DeviceListView: View {
             VStack(spacing: 14) {
                 if isRefreshing && peers.isEmpty { ProgressView().frame(minHeight: 156) }
 
-                if let infoBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(.green)
-                        Text(infoBanner)
-                            .font(.caption)
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Button { self.infoBanner = nil } label: { dismissBannerLabel }
-                    }
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
-                }
-
-                if let errorBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text(errorBanner)
-                            .font(.caption)
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Button { self.errorBanner = nil } label: { dismissBannerLabel }
-                    }
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
-                }
-
                 if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
                     emptyStateCard
                 }
@@ -258,21 +230,46 @@ struct DeviceListView: View {
                 if let pendingConnection {
                     ConnectionTimeline(trace: pendingConnection)
                         .transition(.opacity)
+                } else if let notice = errorBanner ?? infoBanner {
+                    let isError = errorBanner != nil
+                    ZStack {
+                        Color.black.opacity(0.28)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                if isError { self.errorBanner = nil } else { self.infoBanner = nil }
+                            }
+                        VStack(spacing: 12) {
+                            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .font(.title2)
+                                .foregroundColor(isError ? .orange : .green)
+                            Text(isError ? StreamView.localizeStreamError(notice) : notice)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
+                            Button(mobileActionLabel("知道了", "OK")) {
+                                if isError { self.errorBanner = nil } else { self.infoBanner = nil }
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
+                        .frame(maxWidth: 360)
+                        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+                        .padding(.horizontal, 32)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .transition(.opacity)
                 }
             }
             .animation(reduceConnectionMotion ? nil : .easeInOut(duration: 0.22),
                        value: pendingConnection != nil)
+            .animation(reduceConnectionMotion ? nil : .easeInOut(duration: 0.2),
+                       value: (errorBanner ?? infoBanner) != nil)
         }
     }
 
     // MARK: - Header & Empty States
-
-    private var dismissBannerLabel: some View {
-        Image(systemName: "xmark")
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .accessibilityLabel(Text(mobileActionLabel("关闭", "Close")))
-    }
 
     private var emptyStateCard: some View {
         VStack(spacing: 12) {

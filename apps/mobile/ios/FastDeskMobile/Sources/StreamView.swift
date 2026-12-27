@@ -1386,17 +1386,14 @@ struct StreamView: View {
             // Leave the decoder and input views mounted throughout the handoff.
             // Fade the timeline above both the video and its controls so the pad
             // cannot flash into view first. Keep the bar reachable while connecting.
-            ZStack {
-                if reconnecting {
-                    reconnectingBar(top: edges.top)
-                } else if streamEnded {
-                    streamLoadingOverlay
-                } else if !streamHasVideo {
+            ZStack(alignment: .center) {
+                if !reconnecting && !streamEnded && !streamHasVideo {
                     ConnectionTimeline(trace: trace, route: activeLinkMode == "guest" ? "" : liveLinkBadgeText)
                         .allowsHitTesting(false)
                         .transition(.asymmetric(insertion: .identity, removal: .opacity))
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .center)
             .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
             .task(id: streamHasVideo) {
                 guard streamHasVideo, trace.backdrop != nil else { return }
@@ -1405,11 +1402,23 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape)
-
+        }
+        .frame(width: size.width, height: size.height)
+        .overlay(alignment: .center) {
+            if reconnecting {
+                reconnectingBar
+                    .transition(.opacity)
+            } else if streamEnded {
+                streamLoadingOverlay
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .center) {
             VStack(spacing: 6) {
                 if switchingDisplay {
                     ProgressView(mobileActionLabel("正在切换显示器…", "Switching displays…"))
-                        .padding(12)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
                         .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
                 } else if let toastMessage {
                     if toastWarning {
@@ -1425,32 +1434,29 @@ struct StreamView: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(
-                            Capsule(style: .continuous)
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(Color(red: 1.0, green: 0.965, blue: 0.82).opacity(0.97))
                         )
                         .overlay(
-                            Capsule(style: .continuous)
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .strokeBorder(Color(red: 0.90, green: 0.73, blue: 0.24).opacity(0.70), lineWidth: 1)
                         )
                         .shadow(color: .black.opacity(0.20), radius: 12, y: 5)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     } else {
                         Text(toastMessage)
                             .font(.caption.weight(.medium))
+                            .multilineTextAlignment(.center)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
-                            .remoteSurface(Capsule())
-                            .transition(.opacity)
+                            .remoteSurface(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     }
                 }
             }
-            .padding(.top, max(edges.top, 8) + 6)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.horizontal, 24)
             .allowsHitTesting(false)
-            .zIndex(200)
         }
-        .frame(width: size.width, height: size.height)
         .overlay(alignment: .topTrailing) {
             if micActive && panel == nil && !showingOverview {
                 liveMicPill
@@ -1855,9 +1861,10 @@ struct StreamView: View {
         }
     }
 
-    /// Sits above the last picture, which stays readable while the connection returns.
-    private func reconnectingBar(top: CGFloat) -> some View {
-        VStack {
+    /// Centered over the last picture while the connection returns.
+    private var reconnectingBar: some View {
+        ZStack {
+            Color.black.opacity(0.28).allowsHitTesting(false)
             HStack(spacing: 4) {
                 ProgressView().tint(.primary).controlSize(.small)
                 Text(link.online ? mobileActionLabel("正在重新连接", "Reconnecting")
@@ -1876,48 +1883,87 @@ struct StreamView: View {
             .buttonStyle(.plain)
             .padding(.leading, 16)
             .remoteSurface(Capsule())
-            .padding(.top, top + 8)
-            Spacer()
+            .padding(.horizontal, 24)
         }
-        .frame(maxWidth: .infinity)
-        .background(Color.black.opacity(0.28).allowsHitTesting(false))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private var streamLoadingOverlay: some View {
-        VStack(spacing: 12) {
-            if streamEnded {
-                Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
-                    .font(.title2)
-                    .foregroundColor(.orange)
-                Text(streamStartError ?? takenOver ?? streamStatus?.status_text ?? mobileActionLabel("没有连上", "Could not connect"))
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 12) {
-                    Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                           action: retryManually)
-                    .mobileButton(prominent: true)
-                    .controlSize(.small)
+        let raw = streamStartError ?? takenOver ?? streamStatus?.status_text
+        let message = raw.map(Self.localizeStreamError) ?? mobileActionLabel("没有连上", "Could not connect")
+        return ZStack {
+            Color.black.opacity(0.28).allowsHitTesting(false)
+            VStack(spacing: 12) {
+                if streamEnded {
+                    Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
+                        .font(.title2)
+                        .foregroundColor(.orange)
+                    Text(message)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                               action: retryManually)
+                        .mobileButton(prominent: true)
+                        .controlSize(.small)
 
-                    Button(mobileActionLabel("打开终端", "Open terminal")) {
-                        tool = .terminal
+                        Button(mobileActionLabel("打开终端", "Open terminal")) {
+                            tool = .terminal
+                        }
+                        .mobileButton()
+                        .tint(.primary)
+                        .controlSize(.small)
+
+                        Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                        .mobileButton()
+                        .tint(.primary)
+                        .controlSize(.small)
                     }
-                    .mobileButton()
-                    .tint(.primary)
-                    .controlSize(.small)
-
-                    Button(mobileActionLabel("返回", "Back"), action: disconnect)
-                    .mobileButton()
-                    .tint(.primary)
-                    .controlSize(.small)
                 }
-
             }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 380)
+            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+            .padding(.horizontal, 32)
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 20)
-        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
-        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+    }
+
+    static func localizeStreamError(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return mobileActionLabel("没有连上", "Could not connect") }
+        let lower = trimmed.lowercased()
+        if trimmed.contains("屏幕录制") {
+            return mobileActionLabel(
+                "目标 Mac 未授予「屏幕录制」权限，请在系统设置 → 隐私与安全性 → 屏幕录制中重新勾选 FastDesk 并重启",
+                "Screen Recording permission is not enabled for FastDesk on this Mac. Re-enable it in System Settings → Privacy & Security → Screen Recording, then restart FastDesk."
+            )
+        }
+        if trimmed.contains("工作区鉴权失败") {
+            return mobileActionLabel("工作区密钥不匹配或版本不兼容", "Workspace key mismatch or incompatible version.")
+        }
+        if trimmed.contains("设备未获授权") {
+            return mobileActionLabel("此设备未获授权，请更新设备列表后重试", "This device is not authorized. Refresh the device list and try again.")
+        }
+        if trimmed.contains("还没核对完设备列表") {
+            return mobileActionLabel("电脑正在核对设备列表，请稍后再试", "The computer is still checking the device list. Try again in a moment.")
+        }
+        if trimmed.contains("另一台设备正在控制") {
+            return mobileActionLabel("另一台设备正在控制这台电脑", "Another device is controlling this computer.")
+        }
+        if lower.contains("read control") || lower.contains("write control") || lower.contains("connection lost")
+            || lower.contains("connection closed") || lower.contains("backend_start_failed") {
+            return mobileActionLabel("连接已中断，请重试", "Connection lost. Try again.")
+        }
+        if lower.contains("timeout") || lower.contains("timed out") {
+            return mobileActionLabel("连接超时，请检查网络或电脑端状态", "Connection timed out. Check the network or computer.")
+        }
+        if lower.contains("rejected fastdesk core") {
+            return mobileActionLabel("电脑拒绝了连接，请重试", "The computer refused the connection. Try again.")
+        }
+        return trimmed
     }
 
     // MARK: - Native Keyboard Input Routing & Sticky Modifier Handling
