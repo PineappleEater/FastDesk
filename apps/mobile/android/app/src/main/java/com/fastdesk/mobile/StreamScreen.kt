@@ -2748,7 +2748,7 @@ fun StreamScreen(
             warning = toastWarning,
             clear = { toastMsg = null; toastWarning = false },
             switching = switchingDisplay,
-            modifier = Modifier.align(AbsoluteAlignment.TopCenter).statusBarsPadding().padding(top = 6.dp).zIndex(200f)
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp).zIndex(200f)
         )
     }
 
