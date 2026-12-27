@@ -474,35 +474,6 @@ fun DeviceListScreen(
                     }
                 }
 
-                if (errorMsg != null) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = Corner.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    errorMsg ?: "",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { errorMsg = null },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = words("关闭", "Close"), modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (refreshing && peers.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Spacer(Modifier.height(156.dp))
@@ -777,6 +748,50 @@ fun DeviceListScreen(
         ) {
             androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Color.Transparent) {
                 ConnectionTimeline(trace)
+            }
+        }
+    }
+
+    if (pendingConnection == null && errorMsg != null) {
+        val message = errorMsg ?: ""
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.28f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { errorMsg = null },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 32.dp)
+                    .widthIn(max = 380.dp)
+                    .remoteSurface(Corner.large)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(28.dp)
+                )
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+                Button(onClick = { errorMsg = null }) {
+                    Text(words("知道了", "OK"))
+                }
             }
         }
     }

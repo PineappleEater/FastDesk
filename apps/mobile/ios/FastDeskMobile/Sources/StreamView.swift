@@ -1397,6 +1397,7 @@ struct StreamView: View {
                         .transition(.asymmetric(insertion: .identity, removal: .opacity))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
             .task(id: streamHasVideo) {
                 guard streamHasVideo, trace.backdrop != nil else { return }

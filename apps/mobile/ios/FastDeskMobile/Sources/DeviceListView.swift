@@ -106,20 +106,6 @@ struct DeviceListView: View {
                     .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
                 }
 
-                if let errorBanner {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text(errorBanner)
-                            .font(.caption)
-                            .foregroundColor(.primary)
-                        Spacer()
-                        Button { self.errorBanner = nil } label: { dismissBannerLabel }
-                    }
-                    .padding(12)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: Corner.small))
-                }
-
                 if !isRefreshing && (onlinePeers.isEmpty || discoveryError != nil) {
                     emptyStateCard
                 }
@@ -258,10 +244,39 @@ struct DeviceListView: View {
                 if let pendingConnection {
                     ConnectionTimeline(trace: pendingConnection)
                         .transition(.opacity)
+                } else if let errorBanner {
+                    ZStack {
+                        Color.black.opacity(0.28)
+                            .ignoresSafeArea()
+                            .onTapGesture { self.errorBanner = nil }
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.title2)
+                                .foregroundColor(.orange)
+                            Text(errorBanner)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
+                            Button(mobileActionLabel("知道了", "OK")) {
+                                self.errorBanner = nil
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 20)
+                        .frame(maxWidth: 360)
+                        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+                        .padding(.horizontal, 32)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
                 }
             }
             .animation(reduceConnectionMotion ? nil : .easeInOut(duration: 0.22),
                        value: pendingConnection != nil)
+            .animation(reduceConnectionMotion ? nil : .easeInOut(duration: 0.2),
+                       value: errorBanner != nil)
         }
     }
 
