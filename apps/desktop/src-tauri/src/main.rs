@@ -539,6 +539,7 @@ struct ActiveSessionMeta {
     active_rtt_ms: Option<u32>,
     active_relay_url: Option<String>,
     last_switch_at: Instant,
+    manual_route_pinned: bool,
     _bridge: Option<Arc<TunnelBridge>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     core: Option<Arc<ActiveCoreSession>>,
@@ -5404,6 +5405,9 @@ async fn execute_route_switch(
                 m.active_rtt_ms = path_st.rtt_ms;
                 m.active_relay_url = actual_relay.clone();
                 m.last_switch_at = Instant::now();
+                if !auto_triggered {
+                    m.manual_route_pinned = target_route != RouteKind::Auto;
+                }
             }
         }
         let _ = app.emit(
@@ -5990,6 +5994,7 @@ async fn execute_route_switch(
             active_rtt_ms: new_rtt,
             active_relay_url: new_relay_url.clone(),
             last_switch_at: Instant::now(),
+            manual_route_pinned: !auto_triggered && target_route != RouteKind::Auto,
             _bridge: new_bridge,
             core: None,
         });
@@ -6359,6 +6364,8 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                     m.active_rtt_ms,
                     m.current_config.bitrate_kbps,
                     m.last_switch_at,
+                    m.manual_route_pinned,
+                    m.core.is_some(),
                     m._bridge.clone(),
                 )
             };
@@ -6373,11 +6380,15 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
                 cur_rtt,
                 cur_bitrate_kbps,
                 last_switch,
+                manual_route_pinned,
+                has_core,
                 mut bridge_opt,
             ) = snap;
 
-            // 0. Auto-recover if the underlying P2P QUIC tunnel dropped unexpectedly (Wi-Fi roam / NAT rebind)
-            if bridge_opt.as_ref().map(|b| b.is_closed()).unwrap_or(false) {
+            // 0. Auto-recover if the underlying P2P QUIC tunnel dropped unexpectedly (Wi-Fi roam / NAT rebind).
+            //    Core sessions manage their own QUIC connection & reconnect loop; never let an auxiliary bridge
+            //    flip a live Core video stream.
+            if !has_core && bridge_opt.as_ref().map(|b| b.is_closed()).unwrap_or(false) {
                 let fallback_target = if cur_kind == RouteKind::P2pDirect {
                     RouteKind::P2pRelay
                 } else {
@@ -6402,7 +6413,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
             }
 
             // 1. Keep iroh QUIC path truth synchronized in real time (Relay <-> Direct + RTT)
-            if let Some(ref br) = bridge_opt {
+            if let Some(br) = bridge_opt.as_ref().filter(|_| !has_core) {
                 let pst = br.path_status();
                 if br.dial_mode() != TunnelDialMode::RelayOnly {
                     if cur_mode == "relay" && !pst.is_relay {
@@ -6583,7 +6594,7 @@ fn spawn_route_monitor(app: AppHandle, expected_session_id: u64, stop_flag: Arc<
 
             // 2. Every 18 seconds, when on Relay or slow link (>= 25ms), probe lightweight alternate routes
             //    without spawning duplicate disposable QUIC handshakes that contend with the live video stream.
-            if tick % 9 != 0 {
+            if manual_route_pinned || tick % 9 != 0 {
                 continue;
             }
             let cur_is_relay = cur_kind == RouteKind::P2pRelay || cur_mode == "relay";
@@ -8297,6 +8308,7 @@ async fn open_stream_attempt(
                                             active_rtt_ms: path_st.rtt_ms,
                                             active_relay_url: core_active_relay.clone(),
                                             last_switch_at: Instant::now(),
+                                            manual_route_pinned: false,
                                             _bridge: None,
                                             core: Some(Arc::clone(&active_core)),
                                         });
@@ -8543,6 +8555,9 @@ async fn open_stream_attempt(
                                                     if ping_res.is_ok() && pending_ping.is_none() {
                                                         pending_ping = Some((cur_ping_seq, Instant::now()));
                                                     }
+                                                    if cli_c.is_migrating() {
+                                                        continue;
+                                                    }
                                                     let conn_dead = cli_c.is_connection_broken() || ping_res.is_err();
                                                     let stalled = cli_c.ms_since_last_control() >= 4000
                                                         && cli_c.ms_since_last_video() >= 3500;
@@ -8573,6 +8588,12 @@ async fn open_stream_attempt(
                                                                         last_link_mode = m.link_mode.clone();
                                                                         last_is_relay = m.active_route_kind == RouteKind::P2pRelay;
                                                                         last_reported_rtt = m.active_rtt_ms;
+                                                                        abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
+                                                                            cur_cfg_bitrate,
+                                                                            last_is_relay,
+                                                                            last_link_mode == "lan",
+                                                                            last_reported_rtt,
+                                                                        );
                                                                     }
                                                                 }
                                                             }
@@ -9606,6 +9627,7 @@ async fn open_stream_attempt(
                     active_rtt_ms: known_rtt,
                     active_relay_url: leg_relay_url,
                     last_switch_at: Instant::now(),
+                    manual_route_pinned: false,
                     _bridge: bridge_opt,
                     core: None,
                 });
