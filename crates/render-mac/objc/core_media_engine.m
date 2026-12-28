@@ -1,6 +1,5 @@
 #import "fastdesk_mac_internal.h"
 #import <VideoToolbox/VideoToolbox.h>
-#include "Limelight.h"
 #include <opus/opus_multistream.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <mach/mach_time.h>
@@ -9,14 +8,66 @@
 #include <stdint.h>
 #include <string.h>
 
+#define VIDEO_FORMAT_H264            0x0001
+#define VIDEO_FORMAT_H264_HIGH8_444  0x0004
+#define VIDEO_FORMAT_H265            0x0100
+#define VIDEO_FORMAT_H265_MAIN10     0x0200
+#define VIDEO_FORMAT_H265_REXT8_444  0x0400
+#define VIDEO_FORMAT_H265_REXT10_444 0x0800
+#define VIDEO_FORMAT_AV1_MAIN8       0x1000
+#define VIDEO_FORMAT_AV1_MAIN10      0x2000
+#define VIDEO_FORMAT_MASK_H264       0x000F
+#define VIDEO_FORMAT_MASK_H265       0x0F00
+
+#define FRAME_TYPE_PFRAME            0x00
+#define FRAME_TYPE_IDR               0x01
+#define BUFFER_TYPE_PICDATA          0x00
+#define BUFFER_TYPE_SPS              0x01
+#define BUFFER_TYPE_PPS              0x02
+#define BUFFER_TYPE_VPS              0x03
+#define DR_OK                        0
+#define DR_NEED_IDR                 -1
+#define AUDIO_CONFIGURATION_STEREO   0
+
+#define MODIFIER_SHIFT               0x01
+#define MODIFIER_CTRL                0x02
+#define MODIFIER_ALT                 0x04
+#define MODIFIER_META                0x08
+
+typedef struct _LENTRY {
+    struct _LENTRY *next;
+    char *data;
+    int length;
+    int bufferType;
+} LENTRY, *PLENTRY;
+
+typedef struct _DECODE_UNIT {
+    int frameNumber;
+    int frameType;
+    int fullLength;
+    uint64_t presentationTimeUs;
+    uint16_t frameHostProcessingLatency;
+    uint64_t receiveTimeUs;
+    uint64_t enqueueTimeUs;
+    PLENTRY bufferList;
+} DECODE_UNIT, *PDECODE_UNIT;
+
+typedef struct _OPUS_MULTISTREAM_CONFIGURATION {
+    int sampleRate;
+    int channelCount;
+    int streams;
+    int coupledStreams;
+    int samplesPerFrame;
+    unsigned char mapping[8];
+} OPUS_MULTISTREAM_CONFIGURATION, *POPUS_MULTISTREAM_CONFIGURATION;
+
 static double ml_ticks_ms(uint64_t t) {
     static mach_timebase_info_data_t info = {0};
     if (info.denom == 0) mach_timebase_info(&info);
     return (double)t * (double)info.numer / (double)info.denom / 1e6;
 }
 
-// ================= GLOBAL SINGLE-SESSION MOONLIGHT ENGINE =================
-// Limelight (`moonlight-common-c`) supports one active session per process.
+// ================= GLOBAL SINGLE-SESSION FASTDESK CORE MEDIA ENGINE =================
 
 static pthread_mutex_t g_ml_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_core_video_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -936,82 +987,16 @@ static void ml_ar_decode_and_play(char *sampleData, int sampleLength) {
     }
 }
 
-// ================= CONNECTION LISTENER CALLBACKS =================
-
-// Exported globals from moonlight-common-c/src/Connection.c — overridden right after
-// STAGE_RTSP_HANDSHAKE when streaming through a local P2P TunnelBridge with encrypted `rtspenc://`.
-extern uint16_t VideoPortNumber;
-extern uint16_t ControlPortNumber;
-extern uint16_t AudioPortNumber;
-
-static _Atomic uint16_t g_override_video_port = 0;
-static _Atomic uint16_t g_override_control_port = 0;
-static _Atomic uint16_t g_override_audio_port = 0;
-
-static void ml_cl_stage_starting(int stage) {
-    char buf[96];
-    snprintf(buf, sizeof(buf), "连接中: %s", LiGetStageName(stage));
-    set_status(buf);
-}
-
-static void ml_cl_stage_complete(int stage) {
-    if (stage == STAGE_RTSP_HANDSHAKE) {
-        uint16_t vp = atomic_load(&g_override_video_port);
-        uint16_t cp = atomic_load(&g_override_control_port);
-        uint16_t ap = atomic_load(&g_override_audio_port);
-        if (vp != 0) VideoPortNumber = vp;
-        if (cp != 0) ControlPortNumber = cp;
-        if (ap != 0) AudioPortNumber = ap;
-        if ((vp || cp || ap) && getenv("FASTDESK_ML_LOG")) {
-            fprintf(stderr, "[FastDesk ML] P2P local UDP port remap: video=%u control=%u audio=%u\n",
-                    VideoPortNumber, ControlPortNumber, AudioPortNumber);
-        }
-    }
-}
-
-static void ml_cl_stage_failed(int stage, int err) {
-    char buf[120];
-    snprintf(buf, sizeof(buf), "失败(%s: %d)", LiGetStageName(stage), err);
-    fprintf(stderr, "[FastDesk ML] stage FAILED: %s (stage=%d err=%d)\n", LiGetStageName(stage), stage, err);
-    set_status(buf);
-    atomic_store(&g_connected, false);
-}
-
-static void ml_cl_connection_started(void) {
-    atomic_store(&g_connected, true);
-    set_status("UDP P2P 已连接");
-}
-
-static void ml_cl_connection_terminated(int err) {
-    atomic_store(&g_connected, false);
-    fprintf(stderr, "[FastDesk ML] connection terminated: err=%d\n", err);
-    char buf[96];
-    snprintf(buf, sizeof(buf), "连接已中断 (%d)", err);
-    set_status(buf);
-}
-
-static void ml_cl_log(const char *fmt, ...) {
-    if (!getenv("FASTDESK_ML_LOG")) return;
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-}
-
 // ================= PUBLIC ENGINE API =================
 
 static dispatch_queue_t ml_lifecycle_queue(void) {
     static dispatch_queue_t q = NULL;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        q = dispatch_queue_create("com.fastdesk.ml.lifecycle", DISPATCH_QUEUE_SERIAL);
+        q = dispatch_queue_create("com.fastdesk.core.lifecycle", DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
-
-// Mutated strictly on ml_lifecycle_queue() so LiStartConnection and LiStopConnection
-// are serialized 1:1 and never overlap or double-stop across threads.
-static bool g_li_active = false;
 
 static void fd_ml_stop_on_queue(void) {
     atomic_store(&g_running, false);
@@ -1026,141 +1011,14 @@ static void fd_ml_stop_on_queue(void) {
         ml_ar_cleanup();
         pthread_mutex_unlock(&g_core_audio_lock);
     }
-    if (g_li_active) {
-        LiInterruptConnection();
-        LiStopConnection();
-        g_li_active = false;
-    }
     g_view = nil;
     set_status("已断开");
-}
-
-static void fd_ml_start_impl(id<FastDeskVideoTarget> view,
-                             const FastDeskMoonlightParams *params,
-                             int (*submit_fn)(PDECODE_UNIT)) {
-    if (!params) return;
-
-    uint64_t myGen = atomic_fetch_add(&g_session_gen, 1) + 1;
-    NSString *addr = [NSString stringWithUTF8String:params->address ?: ""];
-    NSString *appVer = [NSString stringWithUTF8String:params->app_version ?: "7.1.431.-1"];
-    NSString *gfeVer = [NSString stringWithUTF8String:params->gfe_version ?: "3.23.0.74"];
-    NSString *rtsp = [NSString stringWithUTF8String:params->rtsp_session_url ?: ""];
-    FastDeskMoonlightParams copy = *params;
-    int (*effectiveSubmit)(PDECODE_UNIT) = submit_fn ? submit_fn : ml_dr_submit_decode_unit;
-
-    // Immediately quiet callbacks and interrupt any active wait/handshake;
-    // actual LiStopConnection() runs unconditionally on ml_lifecycle_queue() via g_li_active.
-    atomic_store(&g_running, false);
-    atomic_store(&g_connected, false);
-    LiInterruptConnection();
-
-    dispatch_async(ml_lifecycle_queue(), ^{
-        fd_ml_stop_on_queue();
-        if (atomic_load(&g_session_gen) != myGen) {
-            return;
-        }
-
-        g_view = view;
-        atomic_store(&g_running, true);
-        atomic_store(&g_connected, false);
-        atomic_store(&g_dec_fps, 0.0);
-        atomic_store(&g_dec_frame_ms, 0.0);
-        atomic_store(&g_dec_mbps, 0.0);
-        set_status("正在建立 RTSP 会话...");
-
-        SERVER_INFORMATION sinfo;
-        LiInitializeServerInformation(&sinfo);
-        sinfo.address = addr.UTF8String;
-        sinfo.serverInfoAppVersion = appVer.UTF8String;
-        sinfo.serverInfoGfeVersion = gfeVer.UTF8String;
-        sinfo.rtspSessionUrl = rtsp.UTF8String;
-        sinfo.serverCodecModeSupport = copy.codec_mask;
-
-        STREAM_CONFIGURATION scfg;
-        LiInitializeStreamConfiguration(&scfg);
-        scfg.width = copy.width;
-        scfg.height = copy.height;
-        scfg.fps = copy.fps;
-        scfg.bitrate = copy.bitrate_kbps;
-        // 1024 bytes avoids UDP fragmentation across Tailscale WireGuard 1280 MTU!
-        scfg.packetSize = 1024;
-        scfg.streamingRemotely = STREAM_CFG_AUTO;
-        scfg.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
-        scfg.colorSpace = COLORSPACE_REC_709;
-        scfg.colorRange = COLOR_RANGE_FULL;
-        scfg.encryptionFlags = ENCFLG_NONE;
-        if (copy.chroma444) {
-            scfg.supportedVideoFormats =
-                VIDEO_FORMAT_H265_REXT10_444 |
-                VIDEO_FORMAT_H265_REXT8_444 |
-                VIDEO_FORMAT_H265_MAIN10 |
-                VIDEO_FORMAT_H265 |
-                VIDEO_FORMAT_H264;
-        } else {
-            scfg.supportedVideoFormats =
-                VIDEO_FORMAT_H265_MAIN10 |
-                VIDEO_FORMAT_H265 |
-                VIDEO_FORMAT_H264;
-        }
-        memcpy(scfg.remoteInputAesKey, copy.rikey, 16);
-        uint32_t ivBe = CFSwapInt32HostToBig(copy.rikey_id);
-        memset(scfg.remoteInputAesIv, 0, 16);
-        memcpy(scfg.remoteInputAesIv, &ivBe, 4);
-
-        CONNECTION_LISTENER_CALLBACKS cl;
-        LiInitializeConnectionCallbacks(&cl);
-        atomic_store(&g_override_video_port, copy.local_udp_video_port);
-        atomic_store(&g_override_control_port, copy.local_udp_control_port);
-        atomic_store(&g_override_audio_port, copy.local_udp_audio_port);
-        cl.stageStarting = ml_cl_stage_starting;
-        cl.stageComplete = ml_cl_stage_complete;
-        cl.stageFailed = ml_cl_stage_failed;
-        cl.connectionStarted = ml_cl_connection_started;
-        cl.connectionTerminated = ml_cl_connection_terminated;
-        cl.logMessage = ml_cl_log;
-
-        DECODER_RENDERER_CALLBACKS dr;
-        LiInitializeVideoCallbacks(&dr);
-        dr.setup = ml_dr_setup;
-        dr.cleanup = ml_dr_cleanup;
-        dr.submitDecodeUnit = effectiveSubmit;
-        // Dedicated decoder thread (no CAPABILITY_DIRECT_SUBMIT) so 160 Mbps HVCC conversion
-        // never blocks Moonlight's UDP video receive loop.
-        dr.capabilities = CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
-                          CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC;
-
-        AUDIO_RENDERER_CALLBACKS ar;
-        LiInitializeAudioCallbacks(&ar);
-        ar.init = ml_ar_init;
-        ar.cleanup = ml_ar_cleanup;
-        ar.decodeAndPlaySample = ml_ar_decode_and_play;
-        ar.capabilities = 0;
-
-        int rc = LiStartConnection(&sinfo, &scfg, &cl, &dr, &ar, NULL, 0, NULL, 0);
-        if (rc == 0) {
-            g_li_active = true;
-            // If another start/stop superseded us during RTSP handshake, tear down immediately.
-            if (atomic_load(&g_session_gen) != myGen) {
-                fd_ml_stop_on_queue();
-            }
-        } else {
-            // LiStartConnection's Cleanup label already called LiStopConnection() on error.
-            g_li_active = false;
-            atomic_store(&g_connected, false);
-            atomic_store(&g_running, false);
-        }
-    });
-}
-
-void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params) {
-    fd_ml_start_impl(view, params, ml_dr_submit_decode_unit);
 }
 
 void fd_ml_stop_async(void) {
     atomic_fetch_add(&g_session_gen, 1);
     atomic_store(&g_running, false);
     atomic_store(&g_connected, false);
-    LiInterruptConnection();
     dispatch_async(ml_lifecycle_queue(), ^{
         fd_ml_stop_on_queue();
     });
@@ -1168,14 +1026,12 @@ void fd_ml_stop_async(void) {
 
 void fd_ml_stop_sync(void) {
     if ([NSThread isMainThread]) {
-        // Never block main thread on ml_lifecycle_queue: VideoReceiveThreadProc may dispatch_sync(main).
         fd_ml_stop_async();
         return;
     }
     atomic_fetch_add(&g_session_gen, 1);
     atomic_store(&g_running, false);
     atomic_store(&g_connected, false);
-    LiInterruptConnection();
     dispatch_sync(ml_lifecycle_queue(), ^{
         fd_ml_stop_on_queue();
     });
@@ -1205,9 +1061,6 @@ void fd_core_start(id<FastDeskVideoTarget> view,
     uint64_t myGen = atomic_fetch_add(&g_session_gen, 1) + 1;
     atomic_store(&g_running, false);
     atomic_store(&g_connected, false);
-    if (g_li_active) {
-        LiInterruptConnection();
-    }
     dispatch_sync(ml_lifecycle_queue(), ^{
         fd_ml_stop_on_queue();
         if (atomic_load(&g_session_gen) != myGen) {
@@ -1305,10 +1158,6 @@ void fd_ml_send_mouse_pos(short x, short y, short refW, short refH) {
     FastDeskCoreInputCallback cb = load_core_input_cb();
     if (cb) {
         cb(1, x, y, refW, refH);
-        return;
-    }
-    if (atomic_load(&g_connected)) {
-        LiSendMousePositionEvent(x, y, refW, refH);
     }
 }
 
@@ -1316,10 +1165,6 @@ void fd_ml_send_mouse_rel(short dx, short dy) {
     FastDeskCoreInputCallback cb = load_core_input_cb();
     if (cb) {
         cb(2, dx, dy, 0, 0);
-        return;
-    }
-    if (atomic_load(&g_connected)) {
-        LiSendMouseMoveEvent(dx, dy);
     }
 }
 
@@ -1327,32 +1172,20 @@ void fd_ml_send_mouse_btn(bool pressed, int button) {
     FastDeskCoreInputCallback cb = load_core_input_cb();
     if (cb) {
         cb(3, button, pressed ? 1 : 0, 0, 0);
-        return;
-    }
-    if (atomic_load(&g_connected)) {
-        LiSendMouseButtonEvent(pressed ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
     }
 }
 
 void fd_ml_send_scroll(short v_amount, short h_amount) {
     FastDeskCoreInputCallback cb = load_core_input_cb();
-    if (cb) {
-        if (v_amount != 0 || h_amount != 0) cb(4, v_amount, h_amount, 0, 0);
-        return;
+    if (cb && (v_amount != 0 || h_amount != 0)) {
+        cb(4, v_amount, h_amount, 0, 0);
     }
-    if (!atomic_load(&g_connected)) return;
-    if (v_amount != 0) LiSendHighResScrollEvent(v_amount);
-    if (h_amount != 0) LiSendHighResHScrollEvent(h_amount);
 }
 
 void fd_ml_send_key(short vk, bool down, char mods) {
     FastDeskCoreInputCallback cb = load_core_input_cb();
-    if (cb) {
-        if (vk != 0) cb(5, vk, down ? 1 : 0, (uint8_t)mods, 0);
-        return;
-    }
-    if (atomic_load(&g_connected) && vk != 0) {
-        LiSendKeyboardEvent(vk, down ? KEY_ACTION_DOWN : KEY_ACTION_UP, mods);
+    if (cb && vk != 0) {
+        cb(5, vk, down ? 1 : 0, (uint8_t)mods, 0);
     }
 }
 
@@ -1421,14 +1254,9 @@ void fd_ml_get_stream_state(bool *connected, double *fps, double *frame_ms, doub
     if (rx_ms) *rx_ms = atomic_load(&g_rx_assemble_ms);
     if (loss_pct) *loss_pct = atomic_load(&g_loss_pct);
     uint32_t estRtt = 0, estVar = 0;
-    if (conn) {
-        if (atomic_load(&g_core_active)) {
-            estRtt = atomic_load(&g_core_rtt_ms);
-            estVar = 0;
-        } else if (!LiGetEstimatedRttInfo(&estRtt, &estVar)) {
-            estRtt = 0;
-            estVar = 0;
-        }
+    if (conn && atomic_load(&g_core_active)) {
+        estRtt = atomic_load(&g_core_rtt_ms);
+        estVar = 0;
     }
     if (rtt_ms) *rtt_ms = estRtt;
     if (rtt_var_ms) *rtt_var_ms = estVar;
@@ -1613,7 +1441,6 @@ static _Atomic uint32_t g_probe_vt_fourcc = 0;
 static _Atomic double g_probe_vt_luma = 0.0;
 static VTDecompressionSessionRef g_probe_vt_session = NULL;
 static CMVideoFormatDescriptionRef g_probe_vt_fmt = NULL;
-static FastDeskProbeTarget *g_ml_probe_target = nil;
 static FastDeskProbeTarget *g_core_probe_target = nil;
 
 typedef struct {
@@ -1888,78 +1715,7 @@ void fd_probe_get_metrics(FastDeskProbeMetrics *out) {
     out->vt_luma = atomic_load(&g_probe_vt_luma);
     out->vid_w = atomic_load(&g_vid_w);
     out->vid_h = atomic_load(&g_vid_h);
-    FastDeskProbeTarget *tgt = atomic_load(&g_core_active) ? g_core_probe_target : g_ml_probe_target;
-    out->layer_status = tgt ? (long)tgt.layer.status : -1;
-}
-
-void fd_ml_probe_start_async(const FastDeskMoonlightParams *params) {
-    if (!params) return;
-    fd_ml_stop_sync();
-    probe_cleanup_vt();
-    atomic_store(&g_probe_vt_decoded, 0);
-    atomic_store(&g_probe_vt_luma, 0.0);
-    fd_probe_reset_metrics();
-    g_ml_probe_target = [[FastDeskProbeTarget alloc] init];
-    fd_ml_start_impl(g_ml_probe_target, params, probe_submit_du);
-}
-
-void fd_ml_probe_stop_async(void) {
-    fd_ml_stop_sync();
-    probe_cleanup_vt();
-    g_ml_probe_target = nil;
-}
-
-void fd_ml_probe_send_mouse_rel(int16_t dx, int16_t dy) {
-    if (atomic_load(&g_connected) && !atomic_load(&g_core_active)) {
-        LiSendMouseMoveEvent(dx, dy);
-    }
-}
-
-int fd_ml_probe_session_step(const FastDeskMoonlightParams *params, int seconds, bool keep_running) {
-    if (!params) return -1;
-    static FastDeskProbeTarget *s_target = nil;
-    if (!s_target) {
-        s_target = [[FastDeskProbeTarget alloc] init];
-    }
-    if (!keep_running) {
-        // Caller may invoke step while an earlier stream is still running (hot-restart test).
-    }
-
-    atomic_store(&g_probe_vt_decoded, 0);
-    atomic_store(&g_probe_vt_luma, 0.0);
-    probe_cleanup_vt();
-
-    fd_ml_start_impl(s_target, params, probe_submit_du);
-
-    // Wait up to `seconds` for connection + frames to decode (and at least 1.5s of active streaming).
-    int maxTicks = seconds * 10;
-    for (int i = 0; i < maxTicks; i++) {
-        usleep(100000);
-        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    }
-
-    AVSampleBufferDisplayLayer *layer = s_target.layer;
-    long layerStatus = (long)layer.status;
-    NSString *layerErr = layer.error ? layer.error.localizedDescription : @"none";
-    int vtDecoded = atomic_load(&g_probe_vt_decoded);
-    double vtLuma = atomic_load(&g_probe_vt_luma);
-    fprintf(stderr,
-            "[FastDesk Probe SUMMARY keep=%d] connected=%d codec=%s fps=%.1f mbps=%.1f avsbdl_status=%ld avsbdl_err=%s recreates=%d vt_decoded=%d vt_avg_byte=%.2f\n",
-            keep_running ? 1 : 0, atomic_load(&g_connected), g_codec_label,
-            atomic_load(&g_dec_fps), atomic_load(&g_dec_mbps),
-            layerStatus, layerErr.UTF8String, s_target.recreates, vtDecoded, vtLuma);
-
-    if (!keep_running) {
-        fd_ml_stop_sync();
-        probe_cleanup_vt();
-        s_target = nil;
-    }
-    return (layerStatus != AVQueuedSampleBufferRenderingStatusFailed && vtDecoded > 0) ? vtDecoded : -3;
-}
-
-int fd_ml_probe_live_decode(const FastDeskMoonlightParams *params, int seconds) {
-    fd_ml_stop_sync();
-    return fd_ml_probe_session_step(params, seconds, false);
+    out->layer_status = g_core_probe_target ? (long)g_core_probe_target.layer.status : -1;
 }
 
 // Headless FastDesk Core v1 hardware VideoToolbox decode probe (zero window, zero focus steal).

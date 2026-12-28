@@ -32,7 +32,6 @@ fastdesk-workspace-sync = { path = "../../../crates/workspace-sync" }
 fastdesk-transport = { path = "../../../crates/transport" }
 fastdesk-input-map = { path = "../../../crates/input-map" }
 fastdesk-clipboard = { path = "../../../crates/clipboard" }
-fastdesk-moonlight-client = { path = "../../../crates/moonlight-client" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 fastdesk-render-mac = { path = "../../../crates/render-mac" }

@@ -22,13 +22,6 @@ fn main() {
         .flag_if_supported("/std:c++17");
 
     let mut opus_lib_root: Option<PathBuf> = None;
-    if let Ok(opus_inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_OPUS_INCLUDE") {
-        let p = PathBuf::from(&opus_inc);
-        cap.include(&p).include(p.join("opus"));
-        if let Some(parent) = p.parent() {
-            opus_lib_root = Some(parent.to_path_buf());
-        }
-    }
     if let Ok(opus_root) = std::env::var("OPUS_ROOT_DIR") {
         let root = PathBuf::from(&opus_root);
         let inc = root.join("include");

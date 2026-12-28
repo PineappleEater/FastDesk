@@ -75,24 +75,6 @@ typedef struct {
     char codec_label[64];
 } FastDeskMacStats;
 
-typedef struct {
-    const char *address;
-    const char *app_version;
-    const char *gfe_version;
-    const char *rtsp_session_url;
-    int codec_mask;
-    int width;
-    int height;
-    int fps;
-    int bitrate_kbps;
-    bool chroma444;
-    uint8_t rikey[16];
-    uint32_t rikey_id;
-    uint16_t local_udp_video_port;
-    uint16_t local_udp_control_port;
-    uint16_t local_udp_audio_port;
-} FastDeskMoonlightParams;
-
 @protocol FastDeskVideoTarget <NSObject>
 - (AVSampleBufferDisplayLayer *)videoDisplayLayer;
 - (AVSampleBufferDisplayLayer *)recreateVideoDisplayLayer;
@@ -103,8 +85,7 @@ typedef struct {
 - (void)getMetalPacingStats:(double *)outFps frameMs:(double *)outFrameMs p99Ms:(double *)outP99Ms low1Fps:(double *)outLow1Fps;
 @end
 
-// Implemented in moonlight_engine.m
-void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params);
+// Implemented in core_media_engine.m
 void fd_ml_stop_async(void);
 void fd_ml_stop_sync(void);
 void fd_ml_stop(void);

@@ -1,7 +1,5 @@
 use crate::keymap::{map_win_key, pressed_modifier_release_plan, ALL_MODIFIER_RELEASE_VKS};
-use crate::mf_d3d11::{
-    probe_hevc_444_decoder_available, probe_hevc_decoder_available, D3d11MfDecoder,
-};
+use crate::mf_d3d11::D3d11MfDecoder;
 use crate::state::{compute_video_rect, WinSharedState};
 use crate::wasapi_audio::WasapiOut;
 use fastdesk_core_proto::control::CoreInputEvent;
@@ -9,12 +7,11 @@ use fastdesk_input_map::{
     display::{DisplayShortcutStep, DisplayShortcuts},
     Modifiers,
 };
-use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::OsKind;
 use std::collections::{HashSet, VecDeque};
-use std::ffi::{c_void, CString};
-use std::os::raw::{c_char, c_int, c_short, c_uchar};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::ffi::c_void;
+use std::os::raw::{c_int, c_short};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
@@ -58,51 +55,7 @@ const TIMER_ORB_HIDE_DELAY: usize = 3;
 const ORB_HIDE_DEBOUNCE_MS: u32 = 1400;
 const ORB_SW_HIDE_DELAY_MS: u32 = 210;
 
-#[repr(C)]
-struct FastDeskWinMlParams {
-    address: *const c_char,
-    app_version: *const c_char,
-    gfe_version: *const c_char,
-    rtsp_session_url: *const c_char,
-    codec_mask: c_int,
-    width: c_int,
-    height: c_int,
-    fps: c_int,
-    bitrate_kbps: c_int,
-    chroma444: bool,
-    has_hevc_decoder: bool,
-    has_hevc_444_decoder: bool,
-    rikey: [u8; 16],
-    rikey_id: u32,
-    local_udp_video_port: u16,
-    local_udp_control_port: u16,
-    local_udp_audio_port: u16,
-}
-
-#[repr(C)]
-struct FastDeskWinMlCallbacks {
-    ctx: *mut c_void,
-    on_setup: extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int) -> c_int,
-    on_video: extern "C" fn(*mut c_void, *const u8, usize, u64, bool) -> c_int,
-    on_audio_init: extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, c_int, *const u8),
-    on_audio_pcm: extern "C" fn(*mut c_void, *const i16, c_int),
-    on_audio_cleanup: extern "C" fn(*mut c_void),
-    on_state: extern "C" fn(*mut c_void, bool, c_int),
-}
-
 extern "C" {
-    fn fd_win_ml_start(
-        params: *const FastDeskWinMlParams,
-        cbs: *const FastDeskWinMlCallbacks,
-    ) -> c_int;
-    fn fd_win_ml_interrupt();
-    fn fd_win_ml_stop();
-    fn fd_win_ml_get_rtt(rtt_ms: *mut u32, rtt_var_ms: *mut u32) -> bool;
-    fn LiSendMousePositionEvent(x: c_short, y: c_short, ref_w: c_short, ref_h: c_short) -> c_int;
-    fn LiSendMouseButtonEvent(action: c_char, button: c_int) -> c_int;
-    fn LiSendHighResScrollEvent(scroll_amount: c_short) -> c_int;
-    fn LiSendHighResHScrollEvent(scroll_amount: c_short) -> c_int;
-    fn LiSendKeyboardEvent(vk: c_short, action: c_char, mods: c_char) -> c_int;
     fn fd_win_core_audio_init(sample_rate: c_int, channels: c_int, spf: c_int);
     fn fd_win_core_audio_decode(
         opus_data: *const u8,
@@ -113,29 +66,7 @@ extern "C" {
     fn fd_win_core_audio_cleanup();
 }
 
-static ML_GATE: OnceLock<Mutex<Option<(u64, usize)>>> = OnceLock::new();
-static ML_GEN: AtomicU64 = AtomicU64::new(1);
-static ML_CONNECTED: AtomicBool = AtomicBool::new(false);
 static CORE_ACTIVE: AtomicBool = AtomicBool::new(false);
-static PRIMARY_HOST_OS: AtomicU8 = AtomicU8::new(0);
-
-fn encode_os_kind(os: OsKind) -> u8 {
-    match os {
-        OsKind::Windows => 0,
-        OsKind::MacOS => 1,
-        OsKind::Linux => 2,
-        OsKind::Unknown => 3,
-    }
-}
-
-fn decode_os_kind(raw: u8) -> OsKind {
-    match raw {
-        1 => OsKind::MacOS,
-        2 => OsKind::Linux,
-        3 => OsKind::Unknown,
-        _ => OsKind::Windows,
-    }
-}
 
 type CoreInputFn = Arc<dyn Fn(CoreInputEvent) + Send + Sync>;
 static CORE_INPUT_CB: OnceLock<Mutex<Option<CoreInputFn>>> = OnceLock::new();
@@ -165,116 +96,50 @@ fn dispatch_core_input(ev: CoreInputEvent) -> bool {
 }
 
 unsafe fn send_mouse_abs(x: i16, y: i16, rw: i16, rh: i16) {
-    if dispatch_core_input(CoreInputEvent::MouseMoveAbs {
+    let _ = dispatch_core_input(CoreInputEvent::MouseMoveAbs {
         x,
         y,
         ref_w: rw.max(1) as u16,
         ref_h: rh.max(1) as u16,
-    }) {
-        return;
-    }
-    LiSendMousePositionEvent(x, y, rw, rh);
+    });
 }
 
 unsafe fn send_mouse_btn(down: bool, btn: i32) {
-    if dispatch_core_input(CoreInputEvent::MouseButton {
+    let _ = dispatch_core_input(CoreInputEvent::MouseButton {
         button: btn as u8,
         down,
-    }) {
-        return;
-    }
-    LiSendMouseButtonEvent(if down { 0x07 } else { 0x08 }, btn);
+    });
 }
 
 unsafe fn send_scroll_v(delta: i16) {
-    if dispatch_core_input(CoreInputEvent::MouseScroll {
+    let _ = dispatch_core_input(CoreInputEvent::MouseScroll {
         vertical: delta,
         horizontal: 0,
-    }) {
-        return;
-    }
-    LiSendHighResScrollEvent(delta);
+    });
 }
 
 unsafe fn send_scroll_h(delta: i16) {
-    if dispatch_core_input(CoreInputEvent::MouseScroll {
+    let _ = dispatch_core_input(CoreInputEvent::MouseScroll {
         vertical: 0,
         horizontal: delta,
-    }) {
-        return;
-    }
-    LiSendHighResHScrollEvent(delta);
+    });
 }
 
 unsafe fn send_key(vk: c_short, down: bool, mods: u8) {
-    if dispatch_core_input(CoreInputEvent::Key {
+    let _ = dispatch_core_input(CoreInputEvent::Key {
         vk: vk as u16,
         down,
         mods,
         scancode: 0,
-    }) {
-        return;
-    }
-    LiSendKeyboardEvent(vk, if down { 0x03 } else { 0x04 }, mods as c_uchar as c_char);
-}
-
-fn ml_gate() -> &'static Mutex<Option<(u64, usize)>> {
-    ML_GATE.get_or_init(|| Mutex::new(None))
-}
-
-fn safe_cstring(s: &str) -> CString {
-    CString::new(s).unwrap_or_else(|_| {
-        let clean: String = s.chars().filter(|&c| c != '\0').collect();
-        CString::new(clean).unwrap_or_else(|_| CString::new("").unwrap())
-    })
+    });
 }
 
 pub fn stop_moonlight_sync() {
-    // Advance generation and interrupt any blocked handshake BEFORE acquiring ml_gate
-    ML_GEN.fetch_add(1, Ordering::SeqCst);
-    ML_CONNECTED.store(false, Ordering::SeqCst);
     if CORE_ACTIVE.swap(false, Ordering::SeqCst) {
         if let Ok(mut slot) = core_input_slot().lock() {
             *slot = None;
         }
         unsafe { fd_win_core_audio_cleanup() };
-    }
-    unsafe { fd_win_ml_interrupt() };
-    let mut active = ml_gate().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, raw_ctx)) = active.take() {
-        unsafe {
-            fd_win_ml_stop();
-            if raw_ctx != 0 {
-                drop(Box::from_raw(raw_ctx as *mut StreamPipelineCtx));
-            }
-        }
-    }
-}
-
-fn stop_moonlight_if_gen(session_gen: u64) {
-    if ML_GEN
-        .compare_exchange(
-            session_gen,
-            session_gen.wrapping_add(1),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        )
-        .is_ok()
-    {
-        ML_CONNECTED.store(false, Ordering::SeqCst);
-        unsafe { fd_win_ml_interrupt() };
-    }
-    let mut active = ml_gate().lock().unwrap_or_else(|e| e.into_inner());
-    if matches!(*active, Some((g, _)) if g == session_gen) {
-        if let Some((_, raw_ctx)) = active.take() {
-            ML_CONNECTED.store(false, Ordering::SeqCst);
-            unsafe {
-                fd_win_ml_stop();
-                if raw_ctx != 0 {
-                    drop(Box::from_raw(raw_ctx as *mut StreamPipelineCtx));
-                }
-            }
-        }
     }
 }
 
@@ -381,114 +246,14 @@ pub fn apply_dwm_appearance(hwnd_ptr: *mut c_void, theme_mode: i32) {
 }
 
 pub fn send_special_combo(combo_id: i32) {
-    let core_active = CORE_ACTIVE.load(Ordering::Relaxed);
-    let ml_connected = ML_CONNECTED.load(Ordering::Relaxed);
-    if !core_active && !ml_connected {
+    if !CORE_ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-
-    // In FastDesk Core mode, route directly as structured SpecialCombo so both Windows and macOS
-    // hosts execute their native OS-appropriate action (e.g. Lock Screen / Activity Monitor / Task Manager).
-    if core_active {
-        if (0..=255).contains(&combo_id) {
-            dispatch_core_input(CoreInputEvent::SpecialCombo {
-                combo_id: combo_id as u8,
-            });
-        }
-        return;
+    if (0..=255).contains(&combo_id) {
+        dispatch_core_input(CoreInputEvent::SpecialCombo {
+            combo_id: combo_id as u8,
+        });
     }
-
-    let host_os = decode_os_kind(PRIMARY_HOST_OS.load(Ordering::Relaxed));
-    std::thread::spawn(move || unsafe {
-        let still_connected = || {
-            CORE_ACTIVE.load(Ordering::Relaxed) || ML_CONNECTED.load(Ordering::Relaxed)
-        };
-        if host_os == OsKind::MacOS {
-            match combo_id {
-                // Force Quit Applications on macOS: Cmd+Opt+Esc
-                0 | 1 => {
-                    send_key(0x5B, true, 0x08);
-                    send_key(0xA4, true, 0x0C);
-                    send_key(0x1B, true, 0x0C);
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                    if !still_connected() {
-                        return;
-                    }
-                    send_key(0x1B, false, 0x0C);
-                    send_key(0xA4, false, 0x08);
-                    send_key(0x5B, false, 0);
-                }
-                // Show Desktop on macOS: Cmd+F3
-                2 => {
-                    send_key(0x5B, true, 0x08);
-                    send_key(0x72, true, 0x08);
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                    if !still_connected() {
-                        return;
-                    }
-                    send_key(0x72, false, 0x08);
-                    send_key(0x5B, false, 0);
-                }
-                // Lock Screen on macOS: Ctrl+Cmd+Q
-                3 => {
-                    send_key(0xA2, true, 0x02);
-                    send_key(0x5B, true, 0x0A);
-                    send_key(0x51, true, 0x0A);
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                    if !still_connected() {
-                        return;
-                    }
-                    send_key(0x51, false, 0x0A);
-                    send_key(0x5B, false, 0x02);
-                    send_key(0xA2, false, 0);
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        if combo_id == 0 {
-            send_key(0xA2, true, 0x02);
-            send_key(0xA4, true, 0x06);
-            send_key(0x2E, true, 0x06);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            if !still_connected() {
-                return;
-            }
-            send_key(0x2E, false, 0x06);
-            send_key(0xA4, false, 0x02);
-            send_key(0xA2, false, 0);
-        } else if combo_id == 1 {
-            send_key(0xA2, true, 0x02);
-            send_key(0xA0, true, 0x03);
-            send_key(0x1B, true, 0x03);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            if !still_connected() {
-                return;
-            }
-            send_key(0x1B, false, 0x03);
-            send_key(0xA0, false, 0x02);
-            send_key(0xA2, false, 0);
-        } else if combo_id == 2 {
-            send_key(0x5B, true, 0x08);
-            send_key(0x44, true, 0x08);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            if !still_connected() {
-                return;
-            }
-            send_key(0x44, false, 0x08);
-            send_key(0x5B, false, 0);
-        } else if combo_id == 3 {
-            send_key(0x5B, true, 0x08);
-            send_key(0x4C, true, 0x08);
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            if !still_connected() {
-                return;
-            }
-            send_key(0x4C, false, 0x08);
-            send_key(0x5B, false, 0);
-        }
-    });
 }
 
 struct VideoStatAccum {
@@ -557,148 +322,6 @@ impl VideoStatAccum {
     }
 }
 
-struct StreamPipelineCtx {
-    shared: Arc<Mutex<WinSharedState>>,
-    decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
-    audio: Arc<Mutex<Option<WasapiOut>>>,
-    audio_muted: Arc<AtomicBool>,
-    stats: Mutex<VideoStatAccum>,
-}
-
-extern "C" fn cb_setup(ctx: *mut c_void, fmt: c_int, w: c_int, h: c_int, fps: c_int) -> c_int {
-    if ctx.is_null() {
-        return -1;
-    }
-    let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-    let mut setup_ok = false;
-    if let Ok(mut dec_guard) = st.decoder.lock() {
-        if let Some(ref mut dec) = *dec_guard {
-            setup_ok = dec
-                .configure(
-                    fmt,
-                    w.max(64) as u32,
-                    h.max(64) as u32,
-                    fps.max(1) as u32,
-                    true,
-                )
-                .is_ok();
-        }
-    }
-    if let Ok(mut g) = st.shared.lock() {
-        g.video_w = w.max(64) as u32;
-        g.video_h = h.max(64) as u32;
-        g.codec_label = match fmt {
-            0x0200 => "HEVC 10-bit 4:2:0".into(),
-            0x0400 => "HEVC 8-bit 4:4:4".into(),
-            0x0800 => "HEVC 10-bit 4:4:4".into(),
-            f if (f & 0x0F00) != 0 => "HEVC 8-bit 4:2:0".into(),
-            f if (f & 0xF000) != 0 => "AV1".into(),
-            _ => "H.264".into(),
-        };
-    }
-    if setup_ok { 0 } else { -1 }
-}
-
-extern "C" fn cb_video(
-    ctx: *mut c_void,
-    annexb: *const u8,
-    len: usize,
-    pts_us: u64,
-    _is_idr: bool,
-) -> c_int {
-    if ctx.is_null() || annexb.is_null() || len == 0 {
-        return 0;
-    }
-    let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-    let data = unsafe { std::slice::from_raw_parts(annexb, len) };
-    let mut err = false;
-    let mut resized_to = None;
-    if let Ok(mut dec_guard) = st.decoder.lock() {
-        if let Some(ref mut dec) = *dec_guard {
-            if dec.submit_annexb(data, pts_us).is_err() {
-                err = true;
-            }
-            resized_to = dec.take_size_changed();
-        }
-    }
-    if let Some((dw, dh)) = resized_to {
-        if let Ok(mut g) = st.shared.lock() {
-            g.video_w = dw;
-            g.video_h = dh;
-        }
-    }
-    if let Ok(mut acc) = st.stats.lock() {
-        let live_rtt = if acc.win_start.elapsed().as_secs_f64() >= 0.5
-            && ML_CONNECTED.load(Ordering::Relaxed)
-        {
-            let mut rtt_val = 0u32;
-            let mut rtt_var = 0u32;
-            if unsafe { fd_win_ml_get_rtt(&mut rtt_val, &mut rtt_var) } && rtt_val > 0 {
-                Some(rtt_val)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        acc.record_frame(len, &st.shared, live_rtt);
-    }
-    if err { -1 } else { 0 }
-}
-
-extern "C" fn cb_audio_init(
-    ctx: *mut c_void,
-    sr: c_int,
-    ch: c_int,
-    _streams: c_int,
-    _coupled: c_int,
-    _spf: c_int,
-    _mapping: *const u8,
-) {
-    if ctx.is_null() {
-        return;
-    }
-    let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-    if let Ok(out) = WasapiOut::open(Arc::clone(&st.audio_muted), sr.max(8000) as u32, ch.clamp(1, 2) as u16) {
-        if let Ok(mut g) = st.audio.lock() {
-            *g = Some(out);
-        }
-    }
-}
-
-extern "C" fn cb_audio_pcm(ctx: *mut c_void, pcm: *const i16, total_samples: c_int) {
-    if ctx.is_null() || pcm.is_null() || total_samples <= 0 {
-        return;
-    }
-    let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-    let samples = unsafe { std::slice::from_raw_parts(pcm, total_samples as usize) };
-    if let Ok(guard) = st.audio.lock() {
-        if let Some(ref out) = *guard {
-            out.write_pcm_i16(samples);
-        }
-    }
-}
-
-extern "C" fn cb_audio_cleanup(ctx: *mut c_void) {
-    if ctx.is_null() {
-        return;
-    }
-    let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-    if let Ok(mut guard) = st.audio.lock() {
-        *guard = None;
-    }
-}
-
-extern "C" fn cb_state(ctx: *mut c_void, connected: bool, _err: c_int) {
-    ML_CONNECTED.store(connected, Ordering::SeqCst);
-    if !ctx.is_null() {
-        let st = unsafe { &*(ctx as *const StreamPipelineCtx) };
-        if let Ok(mut g) = st.shared.lock() {
-            g.stream_connected = connected;
-        }
-    }
-}
-
 struct WindowLayoutState {
     saved_placement: WINDOWPLACEMENT,
     saved_normal_rect: RECT,
@@ -718,7 +341,6 @@ struct WindowCtx {
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     orb_hwnd: HWND,
     started_at: Instant,
-    session_gen: Arc<AtomicU64>,
     closing: AtomicBool,
     freed_flag: Arc<AtomicBool>,
     layout: Mutex<WindowLayoutState>,
@@ -731,7 +353,6 @@ pub struct NativeWinHost {
     decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
     audio: Arc<Mutex<Option<WasapiOut>>>,
     core_stats: Arc<Mutex<VideoStatAccum>>,
-    session_gen: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -801,23 +422,13 @@ impl NativeWinHost {
         height: f64,
         orb_ptr: *mut c_void,
         shared: Arc<Mutex<WinSharedState>>,
-        chroma444: bool,
-        launch: Option<&LaunchSessionInfo>,
     ) -> Self {
         let title_owned = title.to_string();
         let orb_addr = orb_ptr as usize;
-        if let Ok(g) = shared.lock() {
-            if !g.is_aux_window {
-                PRIMARY_HOST_OS.store(encode_os_kind(g.host_os), Ordering::Relaxed);
-            }
-        }
         let decoder = Arc::new(Mutex::new(None));
         let audio = Arc::new(Mutex::new(None));
         let dec_clone = Arc::clone(&decoder);
         let shared_wnd = Arc::clone(&shared);
-        let initial_gen = ML_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        let session_gen = Arc::new(AtomicU64::new(initial_gen));
-        let session_gen_wnd = Arc::clone(&session_gen);
         let (tx, rx) = std::sync::mpsc::channel::<usize>();
 
         std::thread::spawn(move || unsafe {
@@ -848,7 +459,6 @@ impl NativeWinHost {
                 decoder: Arc::clone(&dec_clone),
                 orb_hwnd: HWND(orb_addr as *mut c_void),
                 started_at: Instant::now(),
-                session_gen: session_gen_wnd,
                 closing: AtomicBool::new(false),
                 freed_flag: Arc::clone(&ctx_freed),
                 layout: Mutex::new(WindowLayoutState {
@@ -936,25 +546,13 @@ impl NativeWinHost {
         });
 
         let hwnd_raw = rx.recv().unwrap_or(0);
-        let host = Self {
+        Self {
             hwnd_raw,
-            shared: Arc::clone(&shared),
+            shared,
             decoder,
             audio,
             core_stats: Arc::new(Mutex::new(VideoStatAccum::new())),
-            session_gen,
-        };
-        if let Some(l) = launch {
-            start_moonlight_session(
-                l,
-                shared,
-                Arc::clone(&host.decoder),
-                Arc::clone(&host.audio),
-                chroma444,
-                initial_gen,
-            );
         }
-        host
     }
 
     fn hwnd(&self) -> HWND {
@@ -1037,20 +635,6 @@ impl NativeWinHost {
         self.sync_window_mode();
     }
 
-    pub fn restart_moonlight(&self, chroma444: bool, launch: &LaunchSessionInfo) {
-        let next_gen = ML_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        // Shared Arc<AtomicU64> with WindowCtx — zero unsafe GWLP_USERDATA dereference across threads!
-        self.session_gen.store(next_gen, Ordering::SeqCst);
-        start_moonlight_session(
-            launch,
-            Arc::clone(&self.shared),
-            Arc::clone(&self.decoder),
-            Arc::clone(&self.audio),
-            chroma444,
-            next_gen,
-        );
-    }
-
     pub fn update_video_size(&self, width: u32, height: u32) {
         if let Ok(mut dec_g) = self.decoder.lock() {
             if let Some(ref mut dec) = *dec_g {
@@ -1100,14 +684,13 @@ impl NativeWinHost {
         ten_bit: bool,
         input_cb: Arc<dyn Fn(CoreInputEvent) + Send + Sync>,
     ) {
-        let (is_aux, host_os, full_range) = self
+        let (is_aux, full_range) = self
             .shared
             .lock()
-            .map(|g| (g.is_aux_window, g.host_os, g.core_full_range))
-            .unwrap_or((false, OsKind::Windows, true));
+            .map(|g| (g.is_aux_window, g.core_full_range))
+            .unwrap_or((false, true));
         if !is_aux {
             stop_moonlight_sync();
-            PRIMARY_HOST_OS.store(encode_os_kind(host_os), Ordering::Relaxed);
         }
         let vfmt: i32 = if !is_hevc {
             0x0001
@@ -1157,7 +740,6 @@ impl NativeWinHost {
         }
         if !is_aux {
             CORE_ACTIVE.store(true, Ordering::SeqCst);
-            ML_CONNECTED.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1242,7 +824,6 @@ impl Drop for NativeWinHost {
             false
         };
         if !is_aux && CORE_ACTIVE.swap(false, Ordering::SeqCst) {
-            ML_CONNECTED.store(false, Ordering::SeqCst);
             if let Ok(mut slot) = core_input_slot().lock() {
                 *slot = None;
             }
@@ -1251,7 +832,6 @@ impl Drop for NativeWinHost {
             }
             unsafe { fd_win_core_audio_cleanup() };
         }
-        let gen = self.session_gen.load(Ordering::SeqCst);
         if self.hwnd_raw != 0 {
             let hwnd = self.hwnd();
             unsafe {
@@ -1261,124 +841,7 @@ impl Drop for NativeWinHost {
             }
             self.hwnd_raw = 0;
         }
-        if is_aux {
-            return;
-        }
-        // Interrupt Moonlight non-blockingly and finalize on a background OS thread
-        // so Drop never stalls async Tokio workers.
-        if ML_GEN
-            .compare_exchange(
-                gen,
-                gen.wrapping_add(1),
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_ok()
-        {
-            ML_CONNECTED.store(false, Ordering::SeqCst);
-            unsafe {
-                fd_win_ml_interrupt();
-            }
-        }
-        std::thread::spawn(move || stop_moonlight_if_gen(gen));
     }
-}
-
-fn start_moonlight_session(
-    l: &LaunchSessionInfo,
-    shared: Arc<Mutex<WinSharedState>>,
-    decoder: Arc<Mutex<Option<D3d11MfDecoder>>>,
-    audio: Arc<Mutex<Option<WasapiOut>>>,
-    chroma444: bool,
-    expected_gen: u64,
-) {
-    let info = l.clone();
-    std::thread::spawn(move || {
-        unsafe { fd_win_ml_interrupt() };
-        let mut gate = ml_gate().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, prev_ctx)) = gate.take() {
-            ML_CONNECTED.store(false, Ordering::SeqCst);
-            unsafe {
-                fd_win_ml_stop();
-                if prev_ctx != 0 {
-                    drop(Box::from_raw(prev_ctx as *mut StreamPipelineCtx));
-                }
-            }
-        }
-        if ML_GEN.load(Ordering::SeqCst) != expected_gen {
-            return;
-        }
-
-        let has_hevc = probe_hevc_decoder_available();
-        let has_hevc_444 = has_hevc && probe_hevc_444_decoder_available();
-        let c_addr = safe_cstring(info.ip.as_str());
-        let c_app = safe_cstring(info.app_version.as_str());
-        let c_gfe = safe_cstring(info.gfe_version.as_str());
-        let c_rtsp = safe_cstring(info.rtsp_session_url.as_str());
-
-        let params = FastDeskWinMlParams {
-            address: c_addr.as_ptr(),
-            app_version: c_app.as_ptr(),
-            gfe_version: c_gfe.as_ptr(),
-            rtsp_session_url: c_rtsp.as_ptr(),
-            codec_mask: info.codec_mask as c_int,
-            width: info.width as c_int,
-            height: info.height as c_int,
-            fps: info.fps as c_int,
-            bitrate_kbps: info.bitrate_kbps as c_int,
-            chroma444,
-            has_hevc_decoder: has_hevc,
-            has_hevc_444_decoder: has_hevc_444,
-            rikey: info.rikey,
-            rikey_id: info.rikey_id,
-            local_udp_video_port: info.local_udp_video_port,
-            local_udp_control_port: info.local_udp_control_port,
-            local_udp_audio_port: info.local_udp_audio_port,
-        };
-
-        let audio_muted = shared
-            .lock()
-            .map(|g| Arc::clone(&g.audio_muted_flag))
-            .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
-
-        let pipe = Box::into_raw(Box::new(StreamPipelineCtx {
-            shared,
-            decoder,
-            audio,
-            audio_muted,
-            stats: Mutex::new(VideoStatAccum::new()),
-        }));
-        let cbs = FastDeskWinMlCallbacks {
-            ctx: pipe as *mut c_void,
-            on_setup: cb_setup,
-            on_video: cb_video,
-            on_audio_init: cb_audio_init,
-            on_audio_pcm: cb_audio_pcm,
-            on_audio_cleanup: cb_audio_cleanup,
-            on_state: cb_state,
-        };
-
-        let rc = unsafe { fd_win_ml_start(&params, &cbs) };
-        if rc == 0 {
-            if ML_GEN.load(Ordering::SeqCst) != expected_gen {
-                // Window closed while LiStartConnection was handshaking — tear down cleanly
-                ML_CONNECTED.store(false, Ordering::SeqCst);
-                unsafe {
-                    fd_win_ml_stop();
-                    drop(Box::from_raw(pipe));
-                }
-                *gate = None;
-            } else {
-                *gate = Some((expected_gen, pipe as usize));
-            }
-        } else {
-            ML_CONNECTED.store(false, Ordering::SeqCst);
-            unsafe {
-                drop(Box::from_raw(pipe));
-            }
-            *gate = None;
-        }
-    });
 }
 
 fn read_modifiers() -> Modifiers {
@@ -1394,12 +857,10 @@ fn read_modifiers() -> Modifiers {
 }
 
 fn is_session_input_ready(ctx: &WindowCtx) -> bool {
-    let core_active = ctx
-        .shared
+    ctx.shared
         .lock()
         .map(|g| g.core_mode_active.load(Ordering::Relaxed))
-        .unwrap_or(false);
-    core_active || ML_CONNECTED.load(Ordering::Relaxed)
+        .unwrap_or(false)
 }
 
 fn effective_top_inset(fs: bool, orb_hwnd: HWND, scaled_topbar: i32) -> i32 {
@@ -1565,7 +1026,7 @@ unsafe fn sync_mouse_pos(hwnd: HWND, ctx: &WindowCtx, x: i32, y: i32) {
         }
     }
 
-    if !ro && (core_active || ML_CONNECTED.load(Ordering::Relaxed)) {
+    if !ro && core_active {
         let top_inset = effective_top_inset(fs, ctx.orb_hwnd, scaled_topbar);
         let vr = compute_video_rect(
             cw,
@@ -1880,25 +1341,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 };
 
                 let is_aux = ctx.shared.lock().map(|g| g.is_aux_window).unwrap_or(false);
-                let gen = ctx.session_gen.load(Ordering::SeqCst);
                 if is_user_close {
                     if let Some(cb) = hook {
                         std::thread::spawn(move || {
                             if !is_aux {
-                                stop_moonlight_if_gen(gen);
+                                stop_moonlight_sync();
                             }
                             cb();
                         });
-                    } else if let Some((ip, hp)) = cancel_info {
-                        std::thread::spawn(move || {
-                            if !is_aux {
-                                stop_moonlight_if_gen(gen);
-                            }
-                            let _ = cancel_session(&ip, hp);
-                        });
                     } else if !is_aux {
-                        std::thread::spawn(move || stop_moonlight_if_gen(gen));
+                        std::thread::spawn(stop_moonlight_sync);
                     }
+                    let _ = cancel_info;
                 }
                 true
             }

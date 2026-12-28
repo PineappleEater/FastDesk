@@ -3015,7 +3015,6 @@ void *fastdesk_mac_open_stream(const char *title,
                                double width,
                                double height,
                                void *orb_ns_window,
-                               const FastDeskMoonlightParams *ml_params,
                                FastDeskKeyCallback key_cb,
                                FastDeskClosedCallback closed_cb,
                                void *cb_ctx) {
@@ -3033,17 +3032,6 @@ void *fastdesk_mac_open_stream(const char *title,
 
     NSString *nsTitle = (title ? [NSString stringWithUTF8String:title] : nil) ?: @"FastDesk";
     NSWindow *orbWin = (__bridge NSWindow *)orb_ns_window;
-
-    BOOL hasML = (ml_params != NULL);
-    FastDeskMoonlightParams mlCopy = {0};
-    NSString *sAddr = nil, *sAppVer = nil, *sGfeVer = nil, *sRtsp = nil;
-    if (hasML) {
-        mlCopy = *ml_params;
-        sAddr = [NSString stringWithUTF8String:ml_params->address ?: ""] ?: @"";
-        sAppVer = [NSString stringWithUTF8String:ml_params->app_version ?: ""] ?: @"";
-        sGfeVer = [NSString stringWithUTF8String:ml_params->gfe_version ?: ""] ?: @"";
-        sRtsp = [NSString stringWithUTF8String:ml_params->rtsp_session_url ?: ""] ?: @"";
-    }
 
     fd_run_on_main(^{
         if (atomic_load(&ctrl->_closeRequested) || ctrl->_closingAnimated) {
@@ -3163,15 +3151,6 @@ void *fastdesk_mac_open_stream(const char *title,
                     [ctrl schedulePresentationOptionsSync:0.08];
                 }
             }];
-        }
-
-        if (hasML) {
-            FastDeskMoonlightParams p = mlCopy;
-            p.address = sAddr.UTF8String;
-            p.app_version = sAppVer.UTF8String;
-            p.gfe_version = sGfeVer.UTF8String;
-            p.rtsp_session_url = sRtsp.UTF8String;
-            fd_ml_start_async(mv, &p);
         }
     });
     return (__bridge_retained void *)ctrl;
@@ -3503,28 +3482,6 @@ void fastdesk_mac_set_topbar_hover(void *handle, bool hovered) {
 
 void fastdesk_mac_send_special_combo(int combo_id) {
     fd_ml_send_special_combo(combo_id);
-}
-
-void fastdesk_mac_restart_stream(void *handle, const FastDeskMoonlightParams *ml_params) {
-    if (!handle || !ml_params) return;
-    FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
-    FastDeskMoonlightParams mlCopy = *ml_params;
-    NSString *sAddr = [NSString stringWithUTF8String:ml_params->address ?: ""] ?: @"";
-    NSString *sAppVer = [NSString stringWithUTF8String:ml_params->app_version ?: ""] ?: @"";
-    NSString *sGfeVer = [NSString stringWithUTF8String:ml_params->gfe_version ?: ""] ?: @"";
-    NSString *sRtsp = [NSString stringWithUTF8String:ml_params->rtsp_session_url ?: ""] ?: @"";
-    fd_run_on_main(^{
-        if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
-        if (ctrl->_metalView) {
-            atomic_store(&ctrl->_metalView->_chroma444, mlCopy.chroma444);
-            FastDeskMoonlightParams p = mlCopy;
-            p.address = sAddr.UTF8String;
-            p.app_version = sAppVer.UTF8String;
-            p.gfe_version = sGfeVer.UTF8String;
-            p.rtsp_session_url = sRtsp.UTF8String;
-            fd_ml_start_async(ctrl->_metalView, &p);
-        }
-    });
 }
 
 void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {

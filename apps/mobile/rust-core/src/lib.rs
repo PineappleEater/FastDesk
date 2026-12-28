@@ -13,7 +13,9 @@ pub mod device_group;
 pub mod ffi;
 pub mod jni_bridge;
 pub mod lan_mdns;
+#[cfg(feature = "moonlight-fallback")]
 pub mod ml_client;
+#[cfg(feature = "moonlight-fallback")]
 pub mod ml_crypto;
 pub mod rendezvous;
 mod host_clipboard;

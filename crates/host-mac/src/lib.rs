@@ -4,12 +4,6 @@ use fastdesk_core_proto::wire::{
     VideoCodec, VideoFrameMeta, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444,
     VIDEO_FLAG_FULL_RANGE, VIDEO_FLAG_KEYFRAME,
 };
-use fastdesk_host_proto::control::HostInputEvent;
-use fastdesk_host_proto::rtsp::NegotiatedStreamParams;
-use fastdesk_host_proto::video_rtp::MediaRtpSender;
-use fastdesk_host_proto::{
-    HostMediaBackend, NativeHostHandle, SCM_H264, SCM_HEVC, SCM_HEVC_MAIN10, SCM_HEVC_REXT10_444,
-};
 use fastdesk_proto::{DisplayMode, OsKind, RemoteDisplayInfo};
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void};
@@ -20,7 +14,7 @@ use std::sync::{
     Mutex,
 };
 
-pub const DEFAULT_MAC_HOST_PORT: u16 = fastdesk_host_proto::DEFAULT_NATIVE_HOST_PORT;
+pub const DEFAULT_MAC_HOST_PORT: u16 = 37989;
 
 /// Fit requested encode dimensions to the target Mac display's exact aspect ratio (even dimensions,
 /// never upscaling above native pixels, and capped safely to `max_w x max_h` e.g. 3840x2400 HEVC
@@ -114,16 +108,6 @@ impl Default for FdMacDisplayInfo {
 
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn fd_host_mac_capture_start(
-        width: i32,
-        height: i32,
-        fps: i32,
-        bitrate_kbps: i32,
-        codec_mode: i32,
-        video_cb: extern "C" fn(*mut c_void, *const u8, usize, bool, u32, u16),
-        audio_cb: extern "C" fn(*mut c_void, *const u8, usize),
-        ctx: *mut c_void,
-    ) -> *mut c_void;
     fn fd_host_mac_capture_start_ex(
         width: i32,
         height: i32,
@@ -180,7 +164,6 @@ extern "C" {
         ref_w: i32,
         ref_h: i32,
     );
-    fn fd_host_mac_mouse_move_rel(dx: i16, dy: i16);
     fn fd_host_mac_mouse_button(ml_button: u8, down: bool);
     fn fd_host_mac_scroll(vertical: i16, horizontal: i16);
     fn fd_host_mac_key(vk: u16, down: bool, ml_mods: u8);
@@ -190,179 +173,6 @@ extern "C" {
         display: u32, left: *mut f64, top: *mut f64, width: *mut f64, height: *mut f64,
         x: *mut f64, y: *mut f64, cx: *mut f64, cy: *mut f64,
     ) -> i32;
-}
-
-#[cfg(target_os = "macos")]
-struct CaptureHandle {
-    raw: *mut c_void,
-    _media_keepalive: Arc<MediaRtpSender>,
-}
-
-#[cfg(target_os = "macos")]
-unsafe impl Send for CaptureHandle {}
-#[cfg(target_os = "macos")]
-unsafe impl Sync for CaptureHandle {}
-
-#[cfg(target_os = "macos")]
-impl Drop for CaptureHandle {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe { fd_host_mac_capture_stop(self.raw) };
-            self.raw = std::ptr::null_mut();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn on_encoded_video_frame(
-    ctx: *mut c_void,
-    data: *const u8,
-    len: usize,
-    is_idr: bool,
-    pts_90khz: u32,
-    encode_tenths_ms: u16,
-) {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return;
-    }
-    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    sender.send_video_frame(slice, is_idr, pts_90khz, encode_tenths_ms);
-}
-
-#[cfg(target_os = "macos")]
-extern "C" fn on_encoded_audio_frame(ctx: *mut c_void, data: *const u8, len: usize) {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return;
-    }
-    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    sender.send_audio_opus_frame(slice);
-}
-
-struct MacMediaBackend {
-    codec_mask: u32,
-    #[cfg(target_os = "macos")]
-    capture_slot: Mutex<Option<CaptureHandle>>,
-}
-
-impl MacMediaBackend {
-    fn new() -> Self {
-        #[cfg(target_os = "macos")]
-        let supports_444 = unsafe { fd_host_mac_probe_hevc444() };
-        #[cfg(not(target_os = "macos"))]
-        let supports_444 = false;
-
-        let codec_mask = SCM_H264
-            | SCM_HEVC
-            | SCM_HEVC_MAIN10
-            | if supports_444 { SCM_HEVC_REXT10_444 } else { 0 };
-        Self {
-            codec_mask,
-            #[cfg(target_os = "macos")]
-            capture_slot: Mutex::new(None),
-        }
-    }
-}
-
-impl HostMediaBackend for MacMediaBackend {
-    fn codec_mask(&self) -> u32 {
-        self.codec_mask
-    }
-
-    fn check_ready(&self) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        if !unsafe { fd_host_mac_has_screen_permission() } {
-            return Err(
-                "目标 Mac 尚未授予「屏幕录制」权限，请在 Mac 上打开系统设置 → 隐私与安全性 → 屏幕录制，勾选 FastDesk 并重启应用"
-                    .into(),
-            );
-        }
-        Ok(())
-    }
-
-    fn start_stream(&self, params: NegotiatedStreamParams, media_tx: Arc<MediaRtpSender>) {
-        #[cfg(target_os = "macos")]
-        {
-            // Take & drop any previous CaptureHandle outside the lock to prevent AB-BA deadlock
-            // with force_idr() invoked from in-flight encoder callbacks.
-            let old = self
-                .capture_slot
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            drop(old);
-            let ctx_ptr = Arc::as_ptr(&media_tx) as *mut c_void;
-            let raw = unsafe {
-                fd_host_mac_capture_start(
-                    params.width as i32,
-                    params.height as i32,
-                    params.fps as i32,
-                    params.bitrate_kbps as i32,
-                    params.codec_mode,
-                    on_encoded_video_frame,
-                    on_encoded_audio_frame,
-                    ctx_ptr,
-                )
-            };
-            if !raw.is_null() {
-                let mut g = self.capture_slot.lock().unwrap_or_else(|e| e.into_inner());
-                *g = Some(CaptureHandle {
-                    raw,
-                    _media_keepalive: media_tx,
-                });
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (params, media_tx);
-        }
-    }
-
-    fn force_idr(&self) {
-        #[cfg(target_os = "macos")]
-        if let Ok(g) = self.capture_slot.lock() {
-            if let Some(ref h) = *g {
-                unsafe { fd_host_mac_capture_force_idr(h.raw) };
-            }
-        }
-    }
-
-    fn stop_stream(&self) {
-        #[cfg(target_os = "macos")]
-        {
-            let old = self.capture_slot.lock().ok().and_then(|mut g| g.take());
-            drop(old);
-        }
-    }
-
-    fn inject_input(&self, event: HostInputEvent) {
-        #[cfg(target_os = "macos")]
-        unsafe {
-            match event {
-                HostInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                    fd_host_mac_mouse_move_abs(x, y, ref_w, ref_h);
-                }
-                HostInputEvent::MouseMoveRel { dx, dy } => {
-                    fd_host_mac_mouse_move_rel(dx, dy);
-                }
-                HostInputEvent::MouseButton { ml_button, down } => {
-                    fd_host_mac_mouse_button(ml_button, down);
-                }
-                HostInputEvent::Scroll { vertical, horizontal } => {
-                    fd_host_mac_scroll(vertical, horizontal);
-                }
-                HostInputEvent::Key { vk, down, ml_mods } => {
-                    fd_host_mac_key(vk, down, ml_mods);
-                }
-                HostInputEvent::Reset => {
-                    fd_host_mac_reset_input();
-                }
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = event;
-    }
 }
 
 pub fn has_screen_recording_permission() -> bool {
@@ -384,40 +194,6 @@ pub fn has_accessibility_permission() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         true
-    }
-}
-
-pub struct MacHostHandle(NativeHostHandle);
-
-impl MacHostHandle {
-    pub fn start(hostname: String, base_port: u16) -> Result<Self, String> {
-        Self::start_with_pin_token(hostname, base_port, None)
-    }
-
-    pub fn start_with_pin_token(
-        hostname: String,
-        base_port: u16,
-        pin_token: Option<String>,
-    ) -> Result<Self, String> {
-        let backend = Arc::new(MacMediaBackend::new());
-        Ok(Self(NativeHostHandle::start_with_pin_token(
-            hostname,
-            base_port,
-            pin_token,
-            backend,
-        )?))
-    }
-
-    pub fn approve_pin(&self, pin: &str) {
-        self.0.approve_pin(pin);
-    }
-
-    pub fn media_port(&self) -> u16 {
-        self.0.media_port()
-    }
-
-    pub fn codec_mask(&self) -> u32 {
-        self.0.codec_mask()
     }
 }
 

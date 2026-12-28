@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 const MAX_QUEUED_PACKETS: usize = 12;
 const MAX_PACKET_AGE: Duration = Duration::from_millis(80);
+#[cfg(feature = "moonlight-fallback")]
 pub(crate) const MAX_MOONLIGHT_OPUS_BYTES: usize = 1400;
+#[cfg(feature = "moonlight-fallback")]
 const MAX_OPUS_FRAME_BYTES: usize = 1275;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -13,7 +15,9 @@ pub(crate) enum AudioState {
     #[default]
     Inactive,
     Core,
+    #[cfg(feature = "moonlight-fallback")]
     StartingMoonlight,
+    #[cfg(feature = "moonlight-fallback")]
     Moonlight,
 }
 
@@ -32,15 +36,27 @@ impl AudioQueueState {
         self.mode = mode;
         self.packets.clear();
         self.last_packet = None;
-        if matches!(mode, AudioState::Core | AudioState::Moonlight) {
+        if Self::is_active_mode(mode) {
             self.playback_generation += 1;
         }
     }
 
+    fn is_active_mode(mode: AudioState) -> bool {
+        match mode {
+            AudioState::Core => true,
+            #[cfg(feature = "moonlight-fallback")]
+            AudioState::Moonlight => true,
+            AudioState::Inactive => false,
+            #[cfg(feature = "moonlight-fallback")]
+            AudioState::StartingMoonlight => false,
+        }
+    }
+
     fn generation(&self) -> u64 {
-        match self.mode {
-            AudioState::Core | AudioState::Moonlight => self.playback_generation,
-            AudioState::Inactive | AudioState::StartingMoonlight => 0,
+        if Self::is_active_mode(self.mode) {
+            self.playback_generation
+        } else {
+            0
         }
     }
 }
@@ -61,10 +77,12 @@ impl AudioQueue {
         self.ready.notify_all();
     }
 
+    #[cfg(feature = "moonlight-fallback")]
     pub fn fallback_to_moonlight(&self, generation: u64) {
         self.transition(generation, AudioState::Core, AudioState::StartingMoonlight);
     }
 
+    #[cfg(feature = "moonlight-fallback")]
     pub fn start_moonlight(&self, generation: u64) {
         self.transition(
             generation,
@@ -147,10 +165,12 @@ impl AudioQueue {
 /// may emit mono-coded TOC frames (`s = 0`) for silence or mono segments, which
 /// stereo Opus decoders decode into stereo PCM.
 /// The consumer still validates the encoded frames while decoding.
+#[cfg(feature = "moonlight-fallback")]
 pub(crate) fn is_moonlight_stereo_opus(packet: &[u8], samples_per_packet: usize) -> bool {
     opus_packet_layout(packet) == Some(samples_per_packet)
 }
 
+#[cfg(feature = "moonlight-fallback")]
 fn opus_packet_layout(packet: &[u8]) -> Option<usize> {
     let (&toc, mut frames) = packet.split_first()?;
     if packet.len() > MAX_MOONLIGHT_OPUS_BYTES {
@@ -226,6 +246,27 @@ mod tests {
     }
 
     #[test]
+    fn core_audio_generation_isolates_sessions_and_drops_stale_packets() {
+        let queue = AudioQueue::default();
+        queue.reset(10, AudioState::Core);
+        let gen1 = queue.generation();
+        assert_ne!(gen1, 0);
+        queue.push(10, AudioState::Core, packet(1));
+        assert_eq!(queue.poll(gen1, Duration::ZERO), Some(packet(1)));
+
+        queue.reset(11, AudioState::Core);
+        let gen2 = queue.generation();
+        assert_ne!(gen1, gen2);
+        queue.push(10, AudioState::Core, packet(2));
+        queue.push(11, AudioState::Core, packet(3));
+        assert_eq!(queue.poll(gen1, Duration::ZERO), None);
+        assert_eq!(queue.poll(gen2, Duration::ZERO), Some(packet(3)));
+        queue.stop(11, AudioState::Core);
+        assert_eq!(queue.generation(), 0);
+    }
+
+    #[cfg(feature = "moonlight-fallback")]
+    #[test]
     fn validates_opus_stereo_and_mono_toc_framing_and_negotiated_duration() {
         let five_ms_packets: &[&[u8]] = &[
             &[0xec, 0x5a],                      // One 5 ms stereo-coded frame
@@ -246,6 +287,7 @@ mod tests {
         assert!(is_moonlight_stereo_opus(&[0xf8, 0x5a], 960)); // 20 ms mono-coded
     }
 
+    #[cfg(feature = "moonlight-fallback")]
     #[test]
     fn rejects_malformed_and_oversized_opus() {
         let invalid_packets: &[&[u8]] = &[
@@ -271,6 +313,7 @@ mod tests {
         assert!(!is_moonlight_stereo_opus(&oversized_cbr, 240));
     }
 
+    #[cfg(feature = "moonlight-fallback")]
     #[test]
     fn same_session_fallback_restarts_playback_and_rejects_old_core_audio() {
         let queue = AudioQueue::default();
@@ -296,6 +339,7 @@ mod tests {
         assert_eq!(queue.poll(moonlight_playback, Duration::ZERO), None);
     }
 
+    #[cfg(feature = "moonlight-fallback")]
     #[test]
     fn late_moonlight_callbacks_cannot_reopen_or_write_to_another_session() {
         let queue = AudioQueue::default();

@@ -6,7 +6,7 @@ FastDesk is structured around a **dual-plane design** that keeps real-time GPU v
 
 | Plane | Responsibility | Implementation |
 | --- | --- | --- |
-| **Media Data Plane** | Low-latency 120Hz HEVC/H.264 video, Opus audio, and coalesced mouse/keyboard events | **Default (`FastDesk Core`, `fastdesk-core/1`)**: single authenticated `iroh` QUIC connection carrying interleaved-FEC video datagrams, Opus audio, and binary input streams between native hosts (`DXGI → NVENC/MF` on Windows, `ScreenCaptureKit → VideoToolbox` on macOS) and zero-copy native GPU decoders (`AVSampleBufferDisplayLayer` on macOS, `MediaFoundation D3D11VA` on Windows), including independent auxiliary windows for simultaneous multi-monitor viewing. iOS and Android also try Core first. Desktop and mobile clients use `moonlight-common-c` (RTP/ENet/FEC) for Apollo/Sunshine compatibility. Video frames never enter WebView or JS. |
+| **Media Data Plane** | Low-latency 120Hz HEVC/H.264 video, Opus audio, and coalesced mouse/keyboard events | **Unified (`FastDesk Core`, `fastdesk-core/1`)**: single authenticated `iroh` QUIC connection carrying interleaved-FEC video datagrams, Opus audio, and binary input streams between native hosts (`DXGI → NVENC/MF` on Windows, `ScreenCaptureKit → VideoToolbox` on macOS) and zero-copy native GPU decoders (`AVSampleBufferDisplayLayer` on macOS, `MediaFoundation D3D11VA` on Windows, `AVSampleBufferDisplayLayer` on iOS/iPadOS, `MediaCodec` on Android), including independent auxiliary windows for simultaneous multi-monitor viewing. Video frames never enter WebView or JS. |
 | **Control & Workspace Plane** | Device discovery, pairing, virtual display, privacy screen, DPI, clipboard, file transfer, self-updater | `Tauri v2` + React console & transparent child overlay topbar (`apps/desktop`) communicating with a windowless Rust `Sidecar` HTTP daemon (`crates/sidecar`, `:27995`) over local LAN or `iroh` QUIC BiStreams. |
 
 ## 2. Native Rendering & Overlay Shell
@@ -66,7 +66,6 @@ The windowless background `fastdesk-sidecar` daemon exposes a local HTTP/1.1 Axu
 - `crates/input-map` — 2×2 cross-OS shortcut matrix (`Cmd ↔ Ctrl`, terminal `Ctrl` passthrough, local `Cmd+Q/H/Tab` guards)
 - `crates/clipboard` — Cross-device clipboard history and deduplicated sync
 - `crates/sidecar` — Background host control daemon (`:27995`)
-- `crates/moonlight-sys` & `crates/moonlight-client` — `moonlight-common-c` FFI and HTTPS/RTSP session negotiation
 - `crates/core-proto` — FastDesk Core v1 single-QUIC framing, interleaved XOR-FEC, jitter-aware ABR, `LocalDecoderCaps` negotiation, and concurrent primary + auxiliary display sessions
 - `crates/host-win` & `crates/host-mac` — Native Windows (`DXGI → NVENC/MF`, single-pass packed 24-bit RGB + 3-slot `STAGING` DMA for hybrid Optimus laptops, `SudoVDA` single 120Hz Super Screen + `WDA_EXCLUDEFROMCAPTURE` privacy curtain + `QueryDisplayConfig` per-display ON/OFF toggles + `~0.7 s` Session 0 Win11 unlock) and macOS (`ScreenCaptureKit → VideoToolbox` + `CGGetActiveDisplayList`) host backends
 - `crates/render-mac` & `crates/render-win` — Platform-native primary (`MacStreamHandle` / `WinStreamHandle`) and independent auxiliary (`MacAuxStreamHandle` / `WinAuxStreamHandle`) GPU streaming windows
@@ -76,5 +75,5 @@ The windowless background `fastdesk-sidecar` daemon exposes a local HTTP/1.1 Axu
 
 ## 6. Host Mode Status
 
-- **Windows Host (`FastDesk Core` + Optional Apollo Fallback)**: `fastdesk-sidecar` runs as a Session 0 service (`FastDeskService`) with a Session 1 capture helper, natively driving `DXGI Desktop Duplication → NVENC / MediaFoundation` (zero-copy `same_gpu` on Super Screen and packed 24-bit RGB + 3-slot `STAGING` DMA on hybrid laptops), `SudoVDA` Super Screen, `<5 ms` `WDA_EXCLUDEFROMCAPTURE` privacy blackout curtain, per-display ON/OFF toggles, multi-monitor Tab/dual-window capture, and `~0.7 s` encrypted lock-screen unlock.
+- **Windows Host (`FastDesk Core`)**: `fastdesk-sidecar` runs as a Session 0 service (`FastDeskService`) with a Session 1 capture helper, natively driving `DXGI Desktop Duplication → NVENC / MediaFoundation` (zero-copy `same_gpu` on Super Screen and packed 24-bit RGB + 3-slot `STAGING` DMA on hybrid laptops), `SudoVDA` Super Screen, `<5 ms` `WDA_EXCLUDEFROMCAPTURE` privacy blackout curtain, per-display ON/OFF toggles, multi-monitor Tab/dual-window capture, and `~0.7 s` encrypted lock-screen unlock.
 - **macOS Host (`FastDesk Core` In-Process)**: `FastDesk.app` runs `MacCoreBackend` (`ScreenCaptureKit → VideoToolbox` + `CGEventPost`) directly inside the signed app bundle so macOS Screen Recording & Accessibility TCC permissions apply cleanly without external Sunshine installation.

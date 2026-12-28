@@ -1,6 +1,6 @@
 name: FastDeskMobile
 options:
-  bundleIdPrefix: com.fastdesk
+  bundleIdPrefix: io.github.pineappleater
   deploymentTarget:
     iOS: "16.0"
   xcodeVersion: "16.0"
@@ -56,9 +56,12 @@ targets:
       - path: FastDeskMobile/Assets.xcassets
       - path: FastDeskMobile/PrivacyInfo.xcprivacy
         buildPhase: resources
+      - path: FastDeskMobile/Resources
+        buildPhase: resources
     settings:
       base:
         # XcodeGen generates a new plist when given an info block. Use the tracked file.
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.pineappleater.fastdesk
         INFOPLIST_FILE: FastDeskMobile/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         DEVELOPMENT_ASSET_PATHS: ""

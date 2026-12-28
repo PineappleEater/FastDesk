@@ -3,17 +3,12 @@ use fastdesk_input_map::{
     display::{DisplayShortcutStep, DisplayShortcuts},
     KeyAction, Modifiers, ShortcutMapper,
 };
-use fastdesk_moonlight_client::{cancel_session, LaunchSessionInfo};
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex, OnceLock, RwLock,
 };
-
-// Ensure static moonlight-common-c crate is linked
-#[allow(unused_imports)]
-use fastdesk_moonlight_sys::MOONLIGHT_LINKED;
 
 #[repr(C)]
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -87,25 +82,6 @@ impl Default for FastDeskMacStats {
     }
 }
 
-#[repr(C)]
-struct FastDeskMoonlightParams {
-    address: *const c_char,
-    app_version: *const c_char,
-    gfe_version: *const c_char,
-    rtsp_session_url: *const c_char,
-    codec_mask: i32,
-    width: i32,
-    height: i32,
-    fps: i32,
-    bitrate_kbps: i32,
-    chroma444: bool,
-    rikey: [u8; 16],
-    rikey_id: u32,
-    local_udp_video_port: u16,
-    local_udp_control_port: u16,
-    local_udp_audio_port: u16,
-}
-
 #[cfg(target_os = "macos")]
 extern "C" {
     fn fastdesk_mac_open_stream(
@@ -113,7 +89,6 @@ extern "C" {
         width: f64,
         height: f64,
         orb_ns_window: *mut c_void,
-        ml_params: *const FastDeskMoonlightParams,
         key_cb: extern "C" fn(
             *mut c_void,
             *const c_char,
@@ -170,7 +145,6 @@ extern "C" {
     fn fastdesk_mac_set_topbar_hover(handle: *mut c_void, hovered: bool);
     fn fastdesk_mac_set_mouse_mode(handle: *mut c_void, locked_relative: bool);
     fn fastdesk_mac_send_special_combo(combo_id: i32);
-    fn fastdesk_mac_restart_stream(handle: *mut c_void, ml_params: *const FastDeskMoonlightParams);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
     fn fastdesk_mac_stop_moonlight_sync();
     fn fastdesk_mac_set_hud_meta(
@@ -565,13 +539,9 @@ extern "C" fn on_native_closed(ctx: *mut c_void) {
         (None, None)
     };
     if let Some(cb) = hook {
-        // Backend teardown handles cancel_session BEFORE dropping TunnelBridge
         std::thread::spawn(move || cb());
-    } else if let Some((ip, https_port)) = cancel_target {
-        std::thread::spawn(move || {
-            let _ = cancel_session(&ip, https_port);
-        });
     }
+    let _ = cancel_target;
 }
 
 extern "C" fn on_native_orb_state(ctx: *mut c_void, is_fullscreen: bool, bar_visible: bool) {
@@ -659,19 +629,15 @@ impl MacStreamHandle {
         relay_region: String,
         target_fps: u32,
         target_bitrate_kbps: u32,
-        launch: Option<&LaunchSessionInfo>,
     ) -> Self {
         let init_badge = hud_transport_badge("", &link_mode, "");
         let init_is_relay = link_mode == "relay";
-        let (host_ip, https_port) = launch
-            .map(|l| (l.ip.clone(), l.https_port))
-            .unwrap_or_default();
 
         let cb_holder = Arc::new(CallbackContext {
             state: Mutex::new(SharedCallbackState {
                 host_name,
-                host_ip,
-                https_port,
+                host_ip: String::new(),
+                https_port: 0,
                 keymap_mode,
                 mouse_mode,
                 privacy_screen,
@@ -687,7 +653,7 @@ impl MacStreamHandle {
                 } else {
                     DisplayMode::VirtualExtended
                 },
-                stream_engine: "apollo".into(),
+                stream_engine: "core".into(),
                 chroma444,
                 show_hud: true,
                 audio_muted: false,
@@ -713,53 +679,16 @@ impl MacStreamHandle {
         let cb_state_ptr = Arc::into_raw(Arc::clone(&cb_holder));
         let c_title = safe_cstring(title);
 
-        let raw = if let Some(l) = launch {
-            let c_addr = safe_cstring(l.ip.as_str());
-            let c_app = safe_cstring(l.app_version.as_str());
-            let c_gfe = safe_cstring(l.gfe_version.as_str());
-            let c_rtsp = safe_cstring(l.rtsp_session_url.as_str());
-            let ml_params = FastDeskMoonlightParams {
-                address: c_addr.as_ptr(),
-                app_version: c_app.as_ptr(),
-                gfe_version: c_gfe.as_ptr(),
-                rtsp_session_url: c_rtsp.as_ptr(),
-                codec_mask: l.codec_mask as i32,
-                width: l.width as i32,
-                height: l.height as i32,
-                fps: l.fps as i32,
-                bitrate_kbps: l.bitrate_kbps as i32,
-                chroma444,
-                rikey: l.rikey,
-                rikey_id: l.rikey_id,
-                local_udp_video_port: l.local_udp_video_port,
-                local_udp_control_port: l.local_udp_control_port,
-                local_udp_audio_port: l.local_udp_audio_port,
-            };
-            unsafe {
-                fastdesk_mac_open_stream(
-                    c_title.as_ptr(),
-                    width,
-                    height,
-                    orb_ns_window,
-                    &ml_params,
-                    on_native_key,
-                    on_native_closed,
-                    cb_state_ptr as *mut c_void,
-                )
-            }
-        } else {
-            unsafe {
-                fastdesk_mac_open_stream(
-                    c_title.as_ptr(),
-                    width,
-                    height,
-                    orb_ns_window,
-                    std::ptr::null(),
-                    on_native_key,
-                    on_native_closed,
-                    cb_state_ptr as *mut c_void,
-                )
-            }
+        let raw = unsafe {
+            fastdesk_mac_open_stream(
+                c_title.as_ptr(),
+                width,
+                height,
+                orb_ns_window,
+                on_native_key,
+                on_native_closed,
+                cb_state_ptr as *mut c_void,
+            )
         };
 
         unsafe {
@@ -917,64 +846,6 @@ impl MacStreamHandle {
         #[cfg(target_os = "macos")]
         unsafe {
             fastdesk_mac_set_topbar_hover(self.raw, hovered);
-        }
-    }
-
-    pub fn restart_stream(
-        &self,
-        virtual_display: bool,
-        chroma444: bool,
-        target_fps: u32,
-        target_bitrate_kbps: u32,
-        l: &LaunchSessionInfo,
-    ) {
-        let (keep_rtt, keep_badge, keep_relay) = if let Ok(mut g) = self.cb_holder.state.lock() {
-            g.host_ip = l.ip.clone();
-            g.https_port = l.https_port;
-            g.virtual_display = virtual_display;
-            g.chroma444 = chroma444;
-            g.target_fps = target_fps;
-            g.target_bitrate_kbps = target_bitrate_kbps;
-            let badge = hud_transport_badge(&g.active_route_kind, &g.link_mode, &g.active_route_label);
-            let is_relay = g.link_mode == "relay" || g.active_route_kind == "p2p_relay";
-            (g.active_rtt_ms.unwrap_or(0), badge, is_relay)
-        } else {
-            (0, String::new(), false)
-        };
-        #[cfg(target_os = "macos")]
-        {
-            let c_addr = safe_cstring(l.ip.as_str());
-            let c_app = safe_cstring(l.app_version.as_str());
-            let c_gfe = safe_cstring(l.gfe_version.as_str());
-            let c_rtsp = safe_cstring(l.rtsp_session_url.as_str());
-            let ml_params = FastDeskMoonlightParams {
-                address: c_addr.as_ptr(),
-                app_version: c_app.as_ptr(),
-                gfe_version: c_gfe.as_ptr(),
-                rtsp_session_url: c_rtsp.as_ptr(),
-                codec_mask: l.codec_mask as i32,
-                width: l.width as i32,
-                height: l.height as i32,
-                fps: l.fps as i32,
-                bitrate_kbps: l.bitrate_kbps as i32,
-                chroma444,
-                rikey: l.rikey,
-                rikey_id: l.rikey_id,
-                local_udp_video_port: l.local_udp_video_port,
-                local_udp_control_port: l.local_udp_control_port,
-                local_udp_audio_port: l.local_udp_audio_port,
-            };
-            unsafe {
-                let c_badge = safe_cstring(&keep_badge);
-                fastdesk_mac_set_hud_meta(
-                    self.raw,
-                    c_badge.as_ptr(),
-                    target_bitrate_kbps,
-                    keep_rtt,
-                    keep_relay,
-                );
-                fastdesk_mac_restart_stream(self.raw, &ml_params);
-            }
         }
     }
 
@@ -1587,12 +1458,7 @@ impl Drop for MacStreamHandle {
         if let Ok(mut slot) = core_input_slot().write() {
             *slot = None;
         }
-        let cancel_target = self.take_cancel_on_close();
-        if let Some((ip, https_port)) = cancel_target {
-            std::thread::spawn(move || {
-                let _ = cancel_session(&ip, https_port);
-            });
-        }
+        let _ = self.take_cancel_on_close();
         #[cfg(target_os = "macos")]
         if !self.raw.is_null() {
             let raw = self.raw;
@@ -1616,7 +1482,6 @@ impl Drop for MacStreamHandle {
 #[cfg(all(test, target_os = "macos"))]
 mod live_decode_tests {
     use super::*;
-    use fastdesk_moonlight_client::launch_desktop_session;
 
     #[repr(C)]
     #[derive(Debug, Default, Clone, Copy)]
@@ -1639,252 +1504,9 @@ mod live_decode_tests {
     }
 
     extern "C" {
-        fn fd_ml_probe_live_decode(params: *const FastDeskMoonlightParams, seconds: i32) -> i32;
-        fn fd_ml_probe_session_step(
-            params: *const FastDeskMoonlightParams,
-            seconds: i32,
-            keep_running: bool,
-        ) -> i32;
         fn fd_probe_reset_metrics();
         fn fd_probe_request_png(path: *const std::os::raw::c_char);
         fn fd_probe_get_metrics(out: *mut FastDeskProbeMetrics);
-        fn fd_ml_probe_start_async(params: *const FastDeskMoonlightParams);
-        fn fd_ml_probe_stop_async();
-        fn fd_ml_probe_send_mouse_rel(dx: i16, dy: i16);
-    }
-
-    struct OwnedProbeParams {
-        _addr: CString,
-        _app: CString,
-        _gfe: CString,
-        _rtsp: CString,
-        raw: FastDeskMoonlightParams,
-    }
-
-    fn build_probe_params(l: &LaunchSessionInfo, chroma444: bool) -> OwnedProbeParams {
-        let _addr = CString::new(l.ip.as_str()).unwrap();
-        let _app = CString::new(l.app_version.as_str()).unwrap();
-        let _gfe = CString::new(l.gfe_version.as_str()).unwrap();
-        let _rtsp = CString::new(l.rtsp_session_url.as_str()).unwrap();
-        let raw = FastDeskMoonlightParams {
-            address: _addr.as_ptr(),
-            app_version: _app.as_ptr(),
-            gfe_version: _gfe.as_ptr(),
-            rtsp_session_url: _rtsp.as_ptr(),
-            codec_mask: l.codec_mask as i32,
-            width: l.width as i32,
-            height: l.height as i32,
-            fps: l.fps as i32,
-            bitrate_kbps: l.bitrate_kbps as i32,
-            chroma444,
-            rikey: l.rikey,
-            rikey_id: l.rikey_id,
-            local_udp_video_port: l.local_udp_video_port,
-            local_udp_control_port: l.local_udp_control_port,
-            local_udp_audio_port: l.local_udp_audio_port,
-        };
-        OwnedProbeParams {
-            _addr,
-            _app,
-            _gfe,
-            _rtsp,
-            raw,
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn verify_live_video_decode_host() {
-        let ip = std::env::var("FASTDESK_TEST_HOST_IP")
-            .expect("Set FASTDESK_TEST_HOST_IP to run live decode test");
-        let port = 37989u16;
-        let bitrate: u32 = std::env::var("FASTDESK_TEST_BITRATE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(80000);
-        let secs: i32 = std::env::var("FASTDESK_TEST_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4);
-        let w: u32 = std::env::var("FASTDESK_TEST_W")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(2560);
-        let h: u32 = std::env::var("FASTDESK_TEST_H")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1600);
-        let chroma444: bool = std::env::var("FASTDESK_TEST_444")
-            .map(|v| v != "0")
-            .unwrap_or(true);
-        let l = launch_desktop_session(&ip, port, w, h, 120, bitrate, true)
-            .expect("launch_desktop_session failed");
-        println!(
-            "Launched live session: rtsp={} codec_mask=0x{:x} bitrate={bitrate} {w}x{h} chroma444={chroma444}",
-            l.rtsp_session_url, l.codec_mask
-        );
-        let p = build_probe_params(&l, chroma444);
-        let decoded = unsafe { fd_ml_probe_live_decode(&p.raw, secs) };
-        let _ = cancel_session(&l.ip, l.https_port);
-        assert!(
-            decoded > 0,
-            "Live HEVC decode failed (rc={decoded})"
-        );
-    }
-
-    #[test]
-    #[ignore]
-    fn verify_live_p2p_video_decode_host() {
-        use fastdesk_moonlight_client::launch_desktop_session_with_https;
-        use fastdesk_p2p::crypto::derive_workspace_keys;
-        use fastdesk_p2p::tunnel::{NodeOptions, P2pNode, TunnelBridge, TunnelDialMode};
-        use fastdesk_proto::WorkspaceConfig;
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let cfg_path = std::path::PathBuf::from(std::env::var("HOME").unwrap())
-            .join("Library/Application Support/FastDesk/workspace.json");
-        let raw_cfg = std::fs::read_to_string(&cfg_path).expect("read workspace.json");
-        let cfg: WorkspaceConfig = serde_json::from_str(&raw_cfg).expect("parse workspace.json");
-        let peer = cfg.known_peers.first().expect("no known_peer").clone();
-        let keys = derive_workspace_keys(&cfg.passphrase).unwrap();
-
-        let w: u32 = std::env::var("FASTDESK_TEST_W")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3024);
-        let h: u32 = std::env::var("FASTDESK_TEST_H")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1964);
-        let bitrate: u32 = std::env::var("FASTDESK_TEST_BITRATE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(160000);
-        let secs: i32 = std::env::var("FASTDESK_TEST_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(3);
-        let mode = if std::env::var("FASTDESK_TEST_RELAY").ok().as_deref() == Some("1") {
-            TunnelDialMode::RelayOnly
-        } else {
-            TunnelDialMode::DirectPreferred
-        };
-
-        let (_node, bridge, l) = rt.block_on(async {
-            let node = P2pNode::bind(NodeOptions {
-                relay_url: Some(cfg.relay_url.clone()).filter(|s| !s.is_empty()),
-                direct_only: cfg.direct_only,
-                key_path: None,
-                ephemeral_key: false,
-                insecure_relay_tls: false,
-                invite_code: Some(cfg.invite_code.clone()).filter(|s| !s.is_empty()),
-            })
-            .await
-            .expect("bind P2pNode");
-            let br = TunnelBridge::connect_with_mode(
-                &node,
-                &peer.endpoint_id,
-                &peer.direct_addrs,
-                peer.relay_url.as_deref().or(Some(cfg.relay_url.as_str())),
-                &keys.auth_key,
-                peer.media_port,
-                peer.sidecar_port,
-                mode,
-            )
-            .await
-            .expect("TunnelBridge::connect");
-            let st = br.path_status();
-            println!(
-                "[P2P VIDEO TEST] bridge local={} media={} https={} rtsp={} path_rtt={:?} is_relay={} remote={:?}",
-                br.local_ip,
-                br.local_tcp_port(peer.media_port),
-                br.local_tcp_port(peer.media_port.saturating_sub(5)),
-                br.local_tcp_port(peer.media_port.saturating_add(21)),
-                st.rtt_ms,
-                st.is_relay,
-                st.remote_addr
-            );
-            let local_ip = br.local_ip.clone();
-            let local_mport = br.local_tcp_port(peer.media_port);
-            let local_https = br.local_tcp_port(peer.media_port.saturating_sub(5));
-            let mut l = tokio::task::spawn_blocking(move || {
-                launch_desktop_session_with_https(
-                    &local_ip,
-                    local_mport,
-                    Some(local_https),
-                    w,
-                    h,
-                    120,
-                    bitrate,
-                    true,
-                )
-            })
-            .await
-            .unwrap()
-            .expect("launch via P2P bridge");
-            let remote_rtsp = peer.media_port.saturating_add(21);
-            let local_rtsp = br.ensure_tcp_port(remote_rtsp).await.unwrap();
-            l.rtsp_session_url = format!("rtsp://{}:{local_rtsp}/489847083", br.local_ip);
-            (node, br, l)
-        });
-
-        println!(
-            "[P2P VIDEO TEST] Launched: rtsp={} codec_mask=0x{:x} bitrate={bitrate} {w}x{h}",
-            l.rtsp_session_url, l.codec_mask
-        );
-        let p = build_probe_params(&l, true);
-        let decoded = unsafe { fd_ml_probe_live_decode(&p.raw, secs) };
-        let _ = cancel_session(&l.ip, l.https_port);
-        rt.block_on(async {
-            bridge.close().await;
-        });
-        assert!(
-            decoded > 0,
-            "Live P2P tunnel video decode failed (rc={decoded})"
-        );
-    }
-
-    #[test]
-    #[ignore]
-    fn verify_live_reconfigure_restart_host() {
-        let ip = std::env::var("FASTDESK_TEST_HOST_IP")
-            .expect("Set FASTDESK_TEST_HOST_IP to run live reconfigure test");
-        let port = 37989u16;
-        let bitrate: u32 = std::env::var("FASTDESK_TEST_BITRATE")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(80000);
-        let secs: i32 = std::env::var("FASTDESK_TEST_SECS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(4);
-
-        // Phase 1: Start 2560x1600@120 and keep it actively receiving/decoding
-        stop_moonlight_sync();
-        let _ = cancel_session(&ip, port.saturating_sub(5));
-        let l1 = launch_desktop_session(&ip, port, 2560, 1600, 120, bitrate, true)
-            .expect("phase 1 launch_desktop_session failed");
-        let p1 = build_probe_params(&l1, true);
-        let d1 = unsafe { fd_ml_probe_session_step(&p1.raw, secs, true) };
-        assert!(d1 > 0, "phase 1 decode failed (rc={d1})");
-
-        // Phase 2: Hot-replace active stream WITHOUT calling stop first (reproduces crash fix)
-        let _ = cancel_session(&l1.ip, l1.https_port);
-        let l2 = launch_desktop_session(&ip, port, 1920, 1080, 60, bitrate.min(40000), true)
-            .expect("phase 2 launch_desktop_session failed");
-        let p2 = build_probe_params(&l2, true);
-        let d2 = unsafe { fd_ml_probe_session_step(&p2.raw, secs, false) };
-        let _ = cancel_session(&l2.ip, l2.https_port);
-        assert!(d2 > 0, "phase 2 hot-restart decode failed (rc={d2})");
-
-        // Phase 3: Clean stop -> fresh relaunch at 2560x1600@120
-        stop_moonlight_sync();
-        let l3 = launch_desktop_session(&ip, port, 2560, 1600, 120, bitrate, true)
-            .expect("phase 3 launch_desktop_session failed");
-        let p3 = build_probe_params(&l3, true);
-        let d3 = unsafe { fd_ml_probe_live_decode(&p3.raw, secs) };
-        let _ = cancel_session(&l3.ip, l3.https_port);
-        assert!(d3 > 0, "phase 3 clean relaunch decode failed (rc={d3})");
     }
 
     #[test]
@@ -2366,160 +1988,6 @@ mod live_decode_tests {
             dec_task.abort();
             unsafe { fd_core_probe_stop() };
             drop(dialed);
-            node.endpoint.close().await;
-        });
-    }
-
-    #[test]
-    #[ignore]
-    fn verify_ab_apollo_120hz() {
-        use fastdesk_moonlight_client::{
-            cancel_session, fetch_server_info_with_https, launch_desktop_session_with_https,
-        };
-        use fastdesk_p2p::crypto::derive_workspace_keys;
-        use fastdesk_p2p::tunnel::{NodeOptions, P2pNode, TunnelBridge, TunnelDialMode};
-        use std::time::{Duration, Instant};
-
-        let w = env_u32("FASTDESK_AB_W", 2560);
-        let h = env_u32("FASTDESK_AB_H", 1600);
-        let fps = env_u32("FASTDESK_AB_FPS", 120);
-        let br_kbps = env_u32("FASTDESK_AB_BITRATE_KBPS", 80_000);
-        let dur_s = env_u32("FASTDESK_AB_DURATION_S", 5) as u64;
-        let virtual_display = std::env::var("FASTDESK_AB_VIRTUAL").ok().as_deref() == Some("1");
-        let run_cursor = std::env::var("FASTDESK_AB_CURSOR").ok().as_deref() == Some("1");
-        let tag = std::env::var("FASTDESK_AB_TAG").unwrap_or_else(|_| "apollo_motion".into());
-        let out_png = std::env::var("FASTDESK_AB_PNG").ok();
-
-        let (cfg, peer) = load_ab_workspace_and_peer();
-        let keys = derive_workspace_keys(&cfg.passphrase).unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-
-        rt.block_on(async {
-            let node = P2pNode::bind(NodeOptions {
-                relay_url: Some(cfg.relay_url.clone()).filter(|s| !s.is_empty()),
-                direct_only: cfg.direct_only,
-                key_path: None,
-                ephemeral_key: false,
-                insecure_relay_tls: false,
-                invite_code: Some(cfg.invite_code.clone()).filter(|s| !s.is_empty()),
-            })
-            .await
-            .expect("bind P2pNode");
-            let relay_opt = peer
-                .relay_url
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| (!cfg.relay_url.trim().is_empty()).then_some(cfg.relay_url.trim()));
-
-            let t_conn = Instant::now();
-            let bridge = TunnelBridge::connect_with_mode(
-                &node,
-                &peer.endpoint_id,
-                &peer.direct_addrs,
-                relay_opt,
-                &keys.auth_key,
-                peer.media_port,
-                peer.sidecar_port,
-                TunnelDialMode::DirectPreferred,
-            )
-            .await
-            .expect("connect TunnelBridge to Apollo");
-
-            let local_ip = bridge.local_ip.clone();
-            let http_port = bridge.local_tcp_port(peer.media_port);
-            let https_port = bridge.local_tcp_port(peer.media_port.saturating_sub(5));
-            let (udp_vid, udp_ctrl, udp_aud) = bridge.local_media_udp_ports();
-
-            let local_ip_c = local_ip.clone();
-            let mut launch = tokio::task::spawn_blocking(move || {
-                let info = fetch_server_info_with_https(&local_ip_c, http_port, Some(https_port))?;
-                if !info.paired {
-                    return Err("Apollo host is not paired on this Mac client".to_string());
-                }
-                let mut l = launch_desktop_session_with_https(
-                    &local_ip_c,
-                    http_port,
-                    Some(https_port),
-                    w,
-                    h,
-                    fps,
-                    br_kbps,
-                    virtual_display,
-                )?;
-                l.local_udp_video_port = udp_vid;
-                l.local_udp_control_port = udp_ctrl;
-                l.local_udp_audio_port = udp_aud;
-                Ok::<_, String>(l)
-            })
-            .await
-            .unwrap()
-            .expect("launch Apollo session");
-
-            // Rewrite RTSP URL port through the local TunnelBridge ephemeral TCP forwarder
-            if let Some(port_start) = launch.rtsp_session_url.rfind(':') {
-                let after = &launch.rtsp_session_url[port_start + 1..];
-                let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-                if let Ok(remote_rtsp) = digits.parse::<u16>() {
-                    if let Ok(local_rtsp) = bridge.ensure_tcp_port(remote_rtsp).await {
-                        let rest = &after[digits.len()..];
-                        launch.rtsp_session_url = format!(
-                            "{}:{local_rtsp}{rest}",
-                            &launch.rtsp_session_url[..port_start]
-                        );
-                    }
-                }
-            }
-
-            let owned = build_probe_params(&launch, true);
-            unsafe { fd_ml_probe_start_async(&owned.raw) };
-
-            // Wait for first decoded frame to measure true time-to-first-frame
-            let first_deadline = Instant::now() + Duration::from_secs(10);
-            let mut m = FastDeskProbeMetrics::default();
-            while Instant::now() < first_deadline {
-                unsafe { fd_probe_get_metrics(&mut m) };
-                if m.vt_decoded >= 3 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            let connect_ms = t_conn.elapsed().as_millis();
-            assert!(m.vt_decoded >= 1, "Apollo failed to decode any video frame within 10s");
-
-            // 1.0s warmup so ABR/encoder stabilizes before the A/B measurement window
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            unsafe { fd_probe_reset_metrics() };
-            if !run_cursor {
-                tokio::time::sleep(Duration::from_secs(dur_s)).await;
-            } else {
-                // Smooth 120Hz cursor sweep on static desktop
-                let steps = (dur_s * 120) as i32;
-                let t0 = Instant::now();
-                for i in 0..steps {
-                    let dx: i16 = if (i / 20) % 2 == 0 { 6 } else { -6 };
-                    let dy: i16 = if (i / 40) % 2 == 0 { 3 } else { -3 };
-                    unsafe { fd_ml_probe_send_mouse_rel(dx, dy) };
-                    let target = t0 + Duration::from_micros(((i + 1) as u64) * 8333);
-                    if let Some(rem) = target.checked_duration_since(Instant::now()) {
-                        tokio::time::sleep(rem).await;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-
-            unsafe { fd_probe_get_metrics(&mut m) };
-            print_ab_metrics(&tag, connect_ms, None, &m);
-            // Capture verification PNG AFTER reading metrics so disk PNG encoding never inflates max_gap_ms!
-            if out_png.is_some() {
-                request_png_if_set(out_png.as_deref());
-                tokio::time::sleep(Duration::from_millis(800)).await;
-            }
-
-            unsafe { fd_ml_probe_stop_async() };
-            let cancel_https = launch.https_port;
-            let cancel_ip = local_ip.clone();
-            let _ = tokio::task::spawn_blocking(move || cancel_session(&cancel_ip, cancel_https)).await;
-            bridge.close().await;
             node.endpoint.close().await;
         });
     }

@@ -226,8 +226,8 @@ FastDesk checks the encoders and decoders of both devices when a session starts.
 | macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |
 | macOS client, Intel | Automatic fallback | Drops to HEVC 4:2:0 or H.264 based on `VTIsHardwareDecodeSupported`. |
 | Windows client, x64 | Verified on NVIDIA and Intel | `D3D11VA → DXGI SwapChain` zero-copy. 10-bit 4:4:4 (`DXGI_FORMAT_Y410`) where the GPU supports it: 1.0 ms per frame on an RTX 5090, 4.7 ms on an Intel Core Ultra iGPU. Falls back to `P010` 4:2:0 or H.264. |
-| iOS and iPadOS clients | Verified on iPhone | Shared Rust core, `AVSampleBufferDisplayLayer`. Apollo/Moonlight hosts are supported as a fallback. |
-| Android client | Tested in emulators, not yet on a phone | Shared Rust core, `MediaCodec`. Apollo/Moonlight hosts are supported as a fallback. |
+| iOS and iPadOS clients | Verified on iPhone | Shared FastDesk Core Rust engine, `AVSampleBufferDisplayLayer`. |
+| Android client | Tested in emulators, not yet on a phone | Shared FastDesk Core Rust engine, `MediaCodec`. |
 | Linux | Relay only | `fastdesk-server` relay and discovery binary for `x86_64`. |
 
 </details>
@@ -299,16 +299,15 @@ At startup, or with `--print-uri`, the server prints a `fastdesk://relay?data=..
 
 ### Prerequisites
 
-- Rust `1.91+` (`rustup`), Node.js `20+`, CMake `3.20+`, Git
-- **macOS:** `brew install openssl@3 opus`
-- **Windows:** Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`) and Opus from `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`)
+- Rust `1.91+` (`rustup`), Node.js `20+`, Git
+- **macOS:** `brew install opus`
+- **Windows:** Visual Studio Build Tools (MSVC x64) and Opus from `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`)
 
 ### Desktop
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # fetches the pinned third_party/moonlight-common-c revision
 
 # Frontend
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -346,8 +345,7 @@ Bug reports, hardware test results and pull requests are welcome. Please read [C
 
 ## Acknowledgements
 
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c): low-latency streaming stack used for the Apollo/Moonlight fallback
-- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver) and [Sunshine](https://github.com/LizardByte/Sunshine): virtual display driver and compatible hosts (GPL-3.0)
+- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver): Windows virtual display driver (GPL-3.0)
 - [iroh](https://github.com/n0-computer/iroh): direct-first QUIC networking and NAT traversal
 - [Tauri](https://tauri.app): cross-platform shell for the console and toolbar
 - Pictures: [Rainbow Mountain in Zhangye National Geopark](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg) by Raul-David Serban, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), cropped; [Veloren](https://veloren.net) game scene by the Veloren community, GPL-3.0

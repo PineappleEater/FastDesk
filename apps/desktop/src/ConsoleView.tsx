@@ -810,7 +810,6 @@ export default function ConsoleView({
   const latencyBadgeTimer = useRef<number | null>(null);
   const refreshSeqRef = useRef(0);
   const lastConnectSeqRef = useRef(0);
-  const pairSeqRef = useRef(0);
   const probeSeqRef = useRef(0);
   const receivedErrorStageRef = useRef(false);
 
@@ -818,29 +817,6 @@ export default function ConsoleView({
   const [toast, setToast] = useState("");
   const [renderedToast, setRenderedToast] = useState("");
   const [connecting, setConnecting] = useState(false);
-  const [pairModal, setPairModal] = useState<{
-    dev: PeerDevice;
-    pin: string;
-    webUrl: string;
-    status: string;
-  } | null>(null);
-  const [renderedPairModal, setRenderedPairModal] = useState<{
-    dev: PeerDevice;
-    pin: string;
-    webUrl: string;
-    status: string;
-  } | null>(null);
-
-  useEffect(() => {
-    if (pairModal) {
-      setRenderedPairModal(pairModal);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setRenderedPairModal(null);
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [pairModal]);
 
   useEffect(() => {
     if (toast) {
@@ -2356,56 +2332,17 @@ export default function ConsoleView({
       }
     } catch (e) {
       const err = String(e);
-      if (err.includes("NOT_PAIRED")) {
-        setProbeVisible(false);
-        try {
-          const myPairSeq = ++pairSeqRef.current;
-          const pin = await invoke<string>("generate_pair_pin");
-          if (myPairSeq !== pairSeqRef.current) return;
-          const webUrl =
-            isShortHostIp(dev.ip) && dev.media_port !== 37989
-              ? `https://${dev.ip}:${dev.media_port + 1}/pin`
-              : "";
-          setPairModal({
-            dev,
-            pin,
-            webUrl,
-            status: tr("等待被控端完成配对...", "Waiting for host pairing..."),
-          });
-          invoke<string>("pair_host", {
-            ip: dev.ip,
-            mediaPort: dev.media_port,
-            pin,
-          })
-            .then(async () => {
-              if (myPairSeq !== pairSeqRef.current) return;
-              setPairModal(null);
-              showToast(tr("配对成功，正在进入桌面...", "Paired; opening desktop..."));
-              setConnecting(false);
-              await launchDesktop(dev);
-            })
-            .catch((pe) => {
-              if (myPairSeq !== pairSeqRef.current) return;
-              setPairModal((cur) =>
-                cur ? { ...cur, status: tr(`配对失败：${String(pe)}`, `Pairing failed: ${String(pe)}`) } : null
-              );
-            });
-        } catch (pinErr) {
-          showToast(tr(`生成配对码失败: ${String(pinErr)}`, `Failed to generate PIN: ${String(pinErr)}`));
-        }
-      } else {
-        if (!receivedErrorStageRef.current) {
-          const elapsed = Math.round(performance.now() - connectStarted.current);
-          setConnectionEvents(events => {
-            const prev = events.at(-1);
-            return prev ? addStage(events, { ...prev, milestone: "failed", status: "error",
-              elapsed_ms: elapsed, protocol_line: err }) : events;
-          });
-          setProbeVisible(true);
-        }
-        if (/离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(err)) {
-          refreshDevicesRef.current(true).catch(() => {});
-        }
+      if (!receivedErrorStageRef.current) {
+        const elapsed = Math.round(performance.now() - connectStarted.current);
+        setConnectionEvents(events => {
+          const prev = events.at(-1);
+          return prev ? addStage(events, { ...prev, milestone: "failed", status: "error",
+            elapsed_ms: elapsed, protocol_line: err }) : events;
+        });
+        setProbeVisible(true);
+      }
+      if (/离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(err)) {
+        refreshDevicesRef.current(true).catch(() => {});
       }
     } finally {
       setConnecting(false);
@@ -3964,7 +3901,6 @@ export default function ConsoleView({
                             {connectProbe?.status === "error" ? (() => {
                               const errLine =
                                 connectProbe.protocol_line || tr("连接远端桌面失败", "Failed to connect remote desktop");
-                              const isCertMismatch = errLine.includes("CERT_PIN_MISMATCH");
                               const isPeerUnreachable =
                                 !currentDevice.online ||
                                 /离线|超时|unreachable|timeout|拒绝连接|Connection refused|未找到|不可达/i.test(
@@ -3972,41 +3908,15 @@ export default function ConsoleView({
                                 );
                               return (
                                 <div className="fd-c-error-box">
-                                  <p className="fd-c-error-text">
-                                    {errLine.replace(/^CERT_PIN_MISMATCH:\s*/, "")}
-                                  </p>
+                                  <p className="fd-c-error-text">{errLine}</p>
                                   <div className="fd-c-error-actions">
-                                    {isCertMismatch ? (
-                                      <button
-                                        className="fd-btn-sm primary"
-                                        onClick={async () => {
-                                          try {
-                                            await invoke("reset_peer_pinned_cert", {
-                                              ip: currentDevice.ip,
-                                              mediaPort: currentDevice.media_port,
-                                              extraIps: (currentDevice.routes || [])
-                                                .map((r) => r.target)
-                                                .filter(Boolean),
-                                            });
-                                            setProbeVisible(false);
-                                            showToast(tr("已清除旧证书指纹，正在重新连接配对...", "Cleared pinned cert, reconnecting..."));
-                                            await launchDesktop(currentDevice);
-                                          } catch (e) {
-                                            showToast(tr(`重置证书失败: ${String(e)}`, `Reset cert failed: ${String(e)}`));
-                                          }
-                                        }}
-                                      >
-                                        {tr("重置信任并重新配对", "Reset Trust & Re-Pair")}
-                                      </button>
-                                    ) : (
-                                      <button
-                                        className="fd-btn-sm primary"
-                                        onClick={() => launchDesktop(currentDevice)}
-                                      >
-                                        {tr("重试连接", "Retry")}
-                                      </button>
-                                    )}
-                                    {!isCertMismatch && !isPeerUnreachable && (
+                                    <button
+                                      className="fd-btn-sm primary"
+                                      onClick={() => launchDesktop(currentDevice)}
+                                    >
+                                      {tr("重试连接", "Retry")}
+                                    </button>
+                                    {!isPeerUnreachable && (
                                       <button
                                         className="fd-btn-sm"
                                         onClick={() => {
@@ -4019,17 +3929,15 @@ export default function ConsoleView({
                                         <span>{tr("使用文件传输", "File Transfer")}</span>
                                       </button>
                                     )}
-                                    {!isCertMismatch && (
-                                      <button
-                                        className="fd-btn-sm"
-                                        onClick={() => {
-                                          setProbeVisible(false);
-                                          openSettings("network");
-                                        }}
-                                      >
-                                        <span>{tr("检查网络设置", "Network Settings")}</span>
-                                      </button>
-                                    )}
+                                    <button
+                                      className="fd-btn-sm"
+                                      onClick={() => {
+                                        setProbeVisible(false);
+                                        openSettings("network");
+                                      }}
+                                    >
+                                      <span>{tr("检查网络设置", "Network Settings")}</span>
+                                    </button>
                                     <button
                                       className="fd-btn-sm"
                                       onClick={() => setProbeVisible(false)}
@@ -6150,23 +6058,6 @@ export default function ConsoleView({
                       <details className="fd-advanced-details">
                         <summary>{tr("高级", "Advanced")}</summary>
                         <div className="fd-advanced-body">
-                          <div className="fd-advanced-inline-row">
-                            <div className="fd-settings-copy">
-                              <span style={{ fontSize: "var(--fs-md)" }}>{tr("兼容模式 (Apollo)", "Compatibility Mode (Apollo)")}</span>
-                              <HelpTip label={tr("兼容模式说明", "Compatibility mode help")}>
-                                {tr("改用旧版连接方式，仅用于排查问题", "Uses the older connection method; for troubleshooting only")}
-                              </HelpTip>
-                            </div>
-                            <button
-                              className={`fd-switch ${wsConfig.use_apollo_fallback ? "on" : ""}`}
-                              onClick={() =>
-                                patchWorkspaceToggle({
-                                  use_apollo_fallback: !wsConfig.use_apollo_fallback,
-                                })
-                              }
-                            />
-                          </div>
-
                           {!hostStatus?.vpn_active && (
                             <div className="fd-advanced-inline-row">
                               <div className="fd-settings-copy">
@@ -7079,53 +6970,6 @@ export default function ConsoleView({
                   <Trash2 size={12.5} />
                   <span>{deletingDevice ? tr("删除中...", "Deleting...") : tr("确认删除", "Delete")}</span>
                 </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Fallback Pairing Modal (only if target host runs without Sidecar) */}
-        {renderedPairModal && (
-          <div className={`fd-modal-mask ${pairModal ? "" : "closing"}`}>
-            <div className="fd-modal">
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <strong style={{ fontSize: "var(--fs-md)" }}>
-                  {tr("首次配对", "Pair")} {getDeviceDisplayName(renderedPairModal.dev)}
-                </strong>
-                <button
-                  className="fd-btn-sm"
-                  onClick={() => {
-                    pairSeqRef.current += 1;
-                    setPairModal(null);
-                  }}
-                >
-                  {tr("取消", "Cancel")}
-                </button>
-              </div>
-              <div style={{ fontSize: "var(--fs-md)", color: "var(--text-2)" }}>
-                {tr(
-                  "请在远端确认配对码",
-                  "Confirm this 4-digit PIN on the remote computer to authorize:"
-                )}{" "}
-                {!renderedPairModal.webUrl && <HelpTip label={tr("配对说明", "Pairing help")}>
-                  {tr("也可以粘贴另一台设备的连接码。", "You can also paste the other device’s pairing link.")}
-                </HelpTip>}
-              </div>
-              <div className="fd-pin-code fd-mono">{renderedPairModal.pin}</div>
-              {renderedPairModal.webUrl ? (
-                <button
-                  className="fd-btn-sm"
-                  style={{ justifyContent: "center" }}
-                  onClick={() =>
-                    invoke("open_external_url", { url: renderedPairModal.webUrl }).catch(() => {})
-                  }
-                >
-                  <ExternalLink size={12} />
-                  <span>{tr("打开远端配对页", "Open Pairing Page")} ({renderedPairModal.webUrl})</span>
-                </button>
-              ) : null}
-              <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-3)" }}>
-                {renderedPairModal.status}
               </div>
             </div>
           </div>

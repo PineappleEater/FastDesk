@@ -201,6 +201,7 @@ struct SharedState {
     cfg_path: PathBuf,
     http: reqwest::Client,
     engine_managed: bool,
+    core_host_ready: Arc<AtomicBool>,
     host_paused: Arc<AtomicBool>,
     host_ctrl_tx: tokio::sync::watch::Sender<bool>,
     p2p_cfg_tx: tokio::sync::watch::Sender<SidecarP2pConfig>,
@@ -216,10 +217,6 @@ struct SharedState {
     commands: exec::Jobs,
     typed: Mutex<std::collections::VecDeque<String>>,
     self_update: Arc<self_update::SelfUpdateManager>,
-    #[cfg(target_os = "macos")]
-    mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
-    #[cfg(target_os = "windows")]
-    win_host: Option<Arc<fastdesk_host_win::WinHostHandle>>,
 }
 
 async fn engine_login(st: &SharedState) -> Result<String, String> {
@@ -714,36 +711,13 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
     let paused = st.host_paused.load(Ordering::Relaxed);
     let (media_ready, media_engine, active_media_port, managed) = if paused {
         (false, "paused", NATIVE_HOST_PORT, st.engine_managed)
+    } else if st.core_host_ready.load(Ordering::Relaxed) {
+        (true, "fastdesk-core", NATIVE_HOST_PORT, true)
     } else {
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(ref h) = st.mac_host {
-                (true, "fastdesk-host", h.media_port(), true)
-            } else {
-                let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                    .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
-                (r, e, p, r && e == "fastdesk-host")
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(ref h) = st.win_host {
-                (true, "fastdesk-host", h.media_port(), true)
-            } else {
-                let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                    .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
-                (r, e, p, st.engine_managed || (r && e == "fastdesk-host"))
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                .await
-                .unwrap_or((false, "none", NATIVE_HOST_PORT));
-            (r, e, p, r && e == "fastdesk-host")
-        }
+        let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
+            .await
+            .unwrap_or((false, "none", NATIVE_HOST_PORT));
+        (r, e, p, st.engine_managed || (r && e == "fastdesk-host"))
     };
     #[cfg(target_os = "macos")]
     let (screen_recording_granted, accessibility_granted) = (
@@ -1198,24 +1172,6 @@ async fn auto_pair(
     Json(req): Json<AutoPairReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    #[cfg(target_os = "macos")]
-    if let Some(ref host) = st.mac_host {
-        host.approve_pin(&req.pin);
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
-            "device_name": req.device_name,
-        })));
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(ref host) = st.win_host {
-        host.approve_pin(&req.pin);
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
-            "device_name": req.device_name,
-        })));
-    }
     if st.engine_managed {
         let payload = json!({
             "pin": req.pin.trim(),
@@ -1300,19 +1256,10 @@ async fn grant_full_perm(
     Json(req): Json<GrantPermReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    #[cfg(target_os = "macos")]
-    if st.mac_host.is_some() {
+    if st.core_host_ready.load(Ordering::Relaxed) {
         return Ok(Json(json!({
             "ok": true,
-            "engine": "fastdesk-host",
-            "perm": NATIVE_FULL_PERM
-        })));
-    }
-    #[cfg(target_os = "windows")]
-    if st.win_host.is_some() {
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
+            "engine": "fastdesk-core",
             "perm": NATIVE_FULL_PERM
         })));
     }
@@ -3967,38 +3914,6 @@ async fn async_main() {
         .build()
         .expect("build reqwest client");
 
-    #[cfg(target_os = "macos")]
-    let mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>> = {
-        // On macOS, fastdesk-desktop owns :37989 in-process (TCC single-identity).
-        // Only start embedded host inside sidecar if :37989 is not already active.
-        let existing = detect_local_media_backend();
-        if existing.0 {
-            println!(
-                "FastDesk Native host already listening ({}:{}), skipping sidecar-embedded fastdesk-host-mac",
-                existing.1, existing.2
-            );
-            None
-        } else {
-            let host_port = fastdesk_host_mac::DEFAULT_MAC_HOST_PORT;
-            match fastdesk_host_mac::MacHostHandle::start(local_hostname(), host_port) {
-                Ok(h) => {
-                    println!(
-                        "FastDesk Native macOS Host active on :{} (HTTPS :{}, RTSP :{}, codecs=0x{:x})",
-                        h.media_port(),
-                        h.media_port().saturating_sub(5),
-                        h.media_port().saturating_add(21),
-                        h.codec_mask(),
-                    );
-                    Some(Arc::new(h))
-                }
-                Err(e) => {
-                    eprintln!("FastDesk Native macOS Host failed to start on :{host_port}: {e}");
-                    None
-                }
-            }
-        }
-    };
-
     let initial_paused = host_paused_flag_path(&path).is_file();
     let host_paused = Arc::new(AtomicBool::new(initial_paused));
     let (host_ctrl_tx, host_ctrl_rx) = tokio::sync::watch::channel(!initial_paused);
@@ -4009,7 +3924,7 @@ async fn async_main() {
     let engine_child_pid: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
 
     #[cfg(target_os = "windows")]
-    let (win_host, engine_managed): (Option<Arc<fastdesk_host_win::WinHostHandle>>, bool) = {
+    let engine_managed: bool = {
         if let Some(engine_exe) = embedded_engine::find_engine_exe() {
             match embedded_engine::prepare_and_start(
                 engine_exe,
@@ -4020,7 +3935,6 @@ async fn async_main() {
             ) {
                 Ok(()) => {
                     if !initial_paused {
-                        // Wait briefly for the headless embedded engine to bind :37989
                         for _ in 0..20 {
                             if detect_local_media_backend().0 {
                                 break;
@@ -4028,42 +3942,15 @@ async fn async_main() {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                         }
                     }
-                    (None, true)
+                    true
                 }
                 Err(e) => {
-                    eprintln!("Embedded streaming engine failed to prepare ({e}); falling back to built-in host-win");
-                    let host_port = fastdesk_host_win::DEFAULT_WIN_HOST_PORT;
-                    let h = fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port).ok().map(Arc::new);
-                    (h, false)
+                    eprintln!("Embedded streaming engine failed to prepare ({e}); continuing with FastDesk Core");
+                    false
                 }
             }
         } else {
-            let existing = detect_local_media_backend();
-            if existing.0 {
-                println!(
-                    "FastDesk Native host already listening ({}:{}), reusing existing instance",
-                    existing.1, existing.2
-                );
-                (None, false)
-            } else {
-                let host_port = fastdesk_host_win::DEFAULT_WIN_HOST_PORT;
-                match fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port) {
-                    Ok(h) => {
-                        println!(
-                            "FastDesk Native Windows Host active on :{} (HTTPS :{}, RTSP :{}, codecs=0x{:x})",
-                            h.media_port(),
-                            h.media_port().saturating_sub(5),
-                            h.media_port().saturating_add(21),
-                            h.codec_mask(),
-                        );
-                        (Some(Arc::new(h)), false)
-                    }
-                    Err(e) => {
-                        eprintln!("FastDesk Native Windows Host failed to start on :{host_port}: {e}");
-                        (None, false)
-                    }
-                }
-            }
+            false
         }
     };
     #[cfg(not(target_os = "windows"))]
@@ -4071,11 +3958,13 @@ async fn async_main() {
 
     let init_p2p_cfg = SidecarP2pConfig::from_sidecar_config(&cfg);
     let (p2p_cfg_tx, p2p_cfg_rx) = tokio::sync::watch::channel(init_p2p_cfg);
+    let core_host_ready = Arc::new(AtomicBool::new(false));
     let state = Arc::new(SharedState {
         cfg,
         cfg_path: path.clone(),
         http,
         engine_managed,
+        core_host_ready: Arc::clone(&core_host_ready),
         host_paused: Arc::clone(&host_paused),
         host_ctrl_tx,
         p2p_cfg_tx,
@@ -4091,14 +3980,11 @@ async fn async_main() {
         typed: Mutex::default(),
         terminals: terminal::TerminalManager::new(),
         self_update: Arc::new(self_update::SelfUpdateManager::new()),
-        #[cfg(target_os = "macos")]
-        mac_host,
-        #[cfg(target_os = "windows")]
-        win_host,
     });
 
     tokio::spawn(run_sidecar_zk_p2p(
         listen_addr.port(),
+        Arc::clone(&core_host_ready),
         Arc::clone(&host_paused),
         host_ctrl_rx,
         p2p_cfg_rx,
@@ -4117,6 +4003,7 @@ async fn async_main() {
 
 async fn run_sidecar_zk_p2p(
     sidecar_port: u16,
+    core_host_ready: Arc<AtomicBool>,
     host_paused: Arc<AtomicBool>,
     mut host_ctrl_rx: tokio::sync::watch::Receiver<bool>,
     mut p2p_cfg_rx: tokio::sync::watch::Receiver<SidecarP2pConfig>,
@@ -4246,6 +4133,21 @@ async fn run_sidecar_zk_p2p(
             srv.set_enabled(!host_paused.load(Ordering::Relaxed));
             Some(srv)
         };
+
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let core_server_available = core_server.is_some();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let core_server_available = false;
+        core_host_ready.store(
+            core_server_available && !host_paused.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+        let (media_ready, media_engine, active_media_port) =
+            if core_host_ready.load(Ordering::Relaxed) {
+                (true, "fastdesk-core", NATIVE_HOST_PORT)
+            } else {
+                (media_ready, media_engine, active_media_port)
+            };
 
         let core_dispatcher: Arc<Mutex<Option<CoreConnDispatcher>>> = {
             #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -4412,6 +4314,7 @@ async fn run_sidecar_zk_p2p(
             if host_paused.load(Ordering::Relaxed) {
                 if !was_paused {
                     was_paused = true;
+                    core_host_ready.store(false, Ordering::Relaxed);
                     *slot.lock().await = None;
                     *punch_ctx.lock().unwrap() = None;
                     #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -4445,11 +4348,15 @@ async fn run_sidecar_zk_p2p(
             }
             let resumed_now = was_paused;
             was_paused = false;
+            core_host_ready.store(core_server_available, Ordering::Relaxed);
 
-            let (cur_ready, cur_engine, cur_port) =
+            let (cur_ready, cur_engine, cur_port) = if core_server_available {
+                (true, "fastdesk-core", NATIVE_HOST_PORT)
+            } else {
                 tokio::task::spawn_blocking(detect_local_media_backend)
                     .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
+                    .unwrap_or((false, "none", NATIVE_HOST_PORT))
+            };
             let cur_macs =
                 tokio::task::spawn_blocking(fastdesk_p2p::wol::collect_local_mac_addrs)
                     .await
@@ -4534,6 +4441,7 @@ async fn run_sidecar_zk_p2p(
             }
         }
 
+        core_host_ready.store(false, Ordering::Relaxed);
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         if let Some(ref srv) = core_server {
             srv.set_enabled(false);
@@ -4618,6 +4526,7 @@ mod tests {
             cfg_path,
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
             engine_managed: false,
+            core_host_ready: Arc::new(AtomicBool::new(false)),
             host_paused: Arc::new(AtomicBool::new(false)),
             host_ctrl_tx: tx,
             p2p_cfg_tx,
@@ -4633,11 +4542,31 @@ mod tests {
             typed: Mutex::default(),
             terminals: terminal::TerminalManager::new(),
             self_update: Arc::new(self_update::SelfUpdateManager::new()),
-            #[cfg(target_os = "macos")]
-            mac_host: None,
-            #[cfg(target_os = "windows")]
-            win_host: None,
         })
+    }
+
+    #[tokio::test]
+    async fn health_reports_fastdesk_core_ready_without_legacy_host_port() {
+        let state = test_shared_state("core-ready-test-token");
+        state.core_host_ready.store(true, Ordering::Relaxed);
+        let Json(body) = health(State(Arc::clone(&state))).await;
+        assert_eq!(body.get("media_ready").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            body.get("media_engine").and_then(|v| v.as_str()),
+            Some("fastdesk-core")
+        );
+        assert_eq!(body.get("host_managed").and_then(|v| v.as_bool()), Some(true));
+
+        state.host_paused.store(true, Ordering::Relaxed);
+        let Json(paused_body) = health(State(Arc::clone(&state))).await;
+        assert_eq!(
+            paused_body.get("media_ready").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            paused_body.get("media_engine").and_then(|v| v.as_str()),
+            Some("paused")
+        );
     }
 
     #[test]

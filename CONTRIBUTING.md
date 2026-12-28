@@ -16,14 +16,12 @@ FastDesk/
 │   ├── input-map/      # 2x2 cross-OS shortcut matrix and mouse mode state machine
 │   ├── clipboard/      # Cross-device text & image clipboard synchronization
 │   ├── sidecar/        # Background host REST daemon (:27995) for virtual display, privacy, DPI, files
-│   ├── moonlight-sys/  # C/CMake FFI bindings to moonlight-common-c
-│   ├── moonlight-client/ # HTTPS pairing, server capability negotiation, RTSP launch
 │   ├── render-mac/     # Native macOS NSWindow + VideoToolbox -> AVSampleBufferDisplayLayer
 │   ├── render-win/     # Native Windows Win32 + Media Foundation D3D11VA -> DXGI SwapChain
 │   └── relay-server/   # Optional self-hosted blinded rendezvous + iroh relay binary
 ├── installers/         # macOS DMG packager, Windows Inno Setup + host bootstrap, server config templates
 ├── skills/fastdesk-relay-setup/  # One-command SSH deployment script for Linux blind relay
-├── scripts/            # Local dependency bootstrap (`setup-deps.sh`) and incremental release helpers
+├── scripts/            # Release helpers, signing checks, and manifest tools
 ├── probes/             # Standalone hardware encode/decode benchmarks (VideoToolbox, NVENC)
 ├── web/site/           # Website and documentation (fastdesk.pages.dev)
 └── docs/               # Architecture specification and hardware benchmark reports
@@ -31,31 +29,23 @@ FastDesk/
 
 ## Prerequisites
 
-- **All desktop platforms**: Rust (`1.91+`, stable), Node.js (`20+`), CMake (`3.20+`), Git.
-- **macOS**: Xcode Command Line Tools + Homebrew `openssl@3` and `opus` (required for all macOS builds via `crates/moonlight-sys/build.rs`):
+- **All desktop platforms**: Rust (`1.91+`, stable), Node.js (`20+`), Git.
+- **macOS**: Xcode Command Line Tools + Homebrew `opus`:
   ```bash
-  brew install openssl@3 opus cmake
+  brew install opus
   ```
-- **Windows**: Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`), and `opus` via `vcpkg` (`vcpkg install opus:x64-windows-static-md`, exported as `OPUS_ROOT_DIR`).
+- **Windows**: Visual Studio Build Tools (MSVC x64) and `opus` via `vcpkg` (`vcpkg install opus:x64-windows-static-md`, exported as `OPUS_ROOT_DIR`).
 - **Mobile (`apps/mobile/`)**:
   - **iOS**: Xcode 26+, XcodeGen, and `rustup target add aarch64-apple-ios`.
   - **Android**: Android SDK 35, NDK, JDK 17, Gradle 8.10.2 and `cargo-ndk`. See the [mobile guide](apps/mobile/README.md) for the Rust targets and packaging checks.
 
 ## Local Development
 
-1. Clone the repository and fetch the pinned `third_party/moonlight-common-c` revision (`f007641bd148a0d2f3b611178f4f606facb9156b`):
+1. Clone the repository:
    ```bash
    git clone https://github.com/PineappleEater/FastDesk.git
    cd FastDesk
-   bash scripts/setup-deps.sh
-   # Or manually pin the verified commit (upstream HEAD removed logMessage and added libexpat):
-   # git init third_party/moonlight-common-c && \
-   #   git -C third_party/moonlight-common-c remote add origin https://github.com/moonlight-stream/moonlight-common-c.git && \
-   #   git -C third_party/moonlight-common-c fetch --depth 1 origin f007641bd148a0d2f3b611178f4f606facb9156b && \
-   #   git -C third_party/moonlight-common-c checkout FETCH_HEAD && \
-   #   git -C third_party/moonlight-common-c submodule update --init --recursive --depth 1
    ```
-   When reusing a shared `third_party/` checkout, replace the setup command with `bash scripts/setup-deps.sh --check`. It checks the revision and submodules without modifying the shared checkout.
 2. Build the desktop frontend (or run `npm run dev` during UI work):
    ```bash
    (cd apps/desktop && npm ci && npm run build)

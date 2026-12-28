@@ -226,8 +226,8 @@ codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-des
 | macOS 主控端，Apple Silicon | 已验证 | `VideoToolbox → AVSampleBufferDisplayLayer`，120 Hz HEVC 10-bit 4:4:4，支持第二窗口。 |
 | macOS 主控端，Intel | 自动降级 | 根据 `VTIsHardwareDecodeSupported` 改用 HEVC 4:2:0 或 H.264。 |
 | Windows 主控端，x64 | NVIDIA 与 Intel 已验证 | `D3D11VA → DXGI SwapChain` 零拷贝。显卡支持时使用 10-bit 4:4:4（`DXGI_FORMAT_Y410`）：RTX 5090 每帧 1.0 ms，Intel Core Ultra 核显每帧 4.7 ms。不支持时改用 `P010` 4:2:0 或 H.264。 |
-| iOS 与 iPadOS 客户端 | 已在 iPhone 上验证 | 共用 Rust 核心，使用 `AVSampleBufferDisplayLayer`。也可以连接 Apollo/Moonlight 被控端。 |
-| Android 客户端 | 已在模拟器上测试，尚未在真机上测试 | 共用 Rust 核心，使用 `MediaCodec`。也可以连接 Apollo/Moonlight 被控端。 |
+| iOS 与 iPadOS 客户端 | 已在 iPhone 上验证 | 共用 FastDesk Core 自研 Rust 内核，使用 `AVSampleBufferDisplayLayer`。 |
+| Android 客户端 | 已在模拟器上测试，尚未在真机上测试 | 共用 FastDesk Core 自研 Rust 内核，使用 `MediaCodec`。 |
 | Linux | 仅中继 | 提供 `x86_64` 的 `fastdesk-server` 中继与设备发现程序。 |
 
 </details>
@@ -299,16 +299,15 @@ chmod +x fastdesk-server-linux-x64
 
 ### 依赖
 
-- Rust `1.91+`（`rustup`）、Node.js `20+`、CMake `3.20+`、Git
-- **macOS：** `brew install openssl@3 opus`
-- **Windows：** Visual Studio Build Tools（MSVC x64）、OpenSSL Win64（`OPENSSL_ROOT_DIR`），以及用 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）
+- Rust `1.91+`（`rustup`）、Node.js `20+`、Git
+- **macOS：** `brew install opus`
+- **Windows：** Visual Studio Build Tools（MSVC x64），以及用 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）
 
 ### 桌面端
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # 拉取固定版本的 third_party/moonlight-common-c
 
 # 前端
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -346,8 +345,7 @@ iOS（`xcodegen`）和 Android（`cargo-ndk`）的构建步骤见 [CONTRIBUTING.
 
 ## 致谢
 
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)：低延迟串流协议栈，用于 Apollo/Moonlight 兼容模式
-- [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示驱动）与 [Sunshine](https://github.com/LizardByte/Sunshine)：虚拟显示驱动与兼容被控端（GPL-3.0）
+- [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示驱动）：Windows 虚拟显示驱动（GPL-3.0）
 - [iroh](https://github.com/n0-computer/iroh)：直连优先的 QUIC 网络与 NAT 穿透
 - [Tauri](https://tauri.app)：控制台和顶栏使用的跨平台框架
 - 图片：[张掖国家地质公园彩虹山](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg)，作者 Raul-David Serban，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)，有裁切；[Veloren](https://veloren.net) 游戏画面，作者 Veloren 社区，GPL-3.0

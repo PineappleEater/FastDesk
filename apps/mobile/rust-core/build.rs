@@ -3,9 +3,24 @@ use std::fs;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_MOONLIGHT_FALLBACK");
     println!("cargo:rerun-if-env-changed=MOONLIGHT_COMMON_C_DIR");
     println!("cargo:rerun-if-changed=csrc/ml_bridge.c");
     println!("cargo:rerun-if-changed=csrc/oblas_portable.c");
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let is_windows = target_os == "windows";
+
+    if env::var_os("CARGO_FEATURE_MOONLIGHT_FALLBACK").is_none() {
+        if is_windows {
+            println!("cargo:rustc-link-lib=ws2_32");
+            println!("cargo:rustc-link-lib=winmm");
+        } else if target_os == "android" {
+            println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
+        }
+        return;
+    }
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let ml_dir = env::var("MOONLIGHT_COMMON_C_DIR")
@@ -22,10 +37,6 @@ fn main() {
             ml_dir.display()
         );
     }
-
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    let is_windows = target_os == "windows";
 
     let mut build = cc::Build::new();
     build

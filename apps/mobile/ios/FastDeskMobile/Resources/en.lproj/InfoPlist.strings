@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "Scan FastDesk workspace pairing QR codes to join your encrypted workspace.";
+"NSMicrophoneUsageDescription" = "Stream your voice end-to-end to the remote computer's virtual microphone when Remote Microphone is turned on.";
+"NSLocalNetworkUsageDescription" = "Discover FastDesk hosts on your local network and connect directly over LAN.";
+"NSPhotoLibraryUsageDescription" = "Choose photos or screenshots from your library to transfer directly to your remote computer.";

@@ -910,23 +910,6 @@ fun StreamScreen(
             requested.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH).copy(fps = plan.compatibleFps)
         } else requested
         compatibleFps = plan.compatibleFps
-        val moonlightFallback = StreamStartRequestDto(
-            host_ip = "127.0.0.1",
-            media_http_port = tunnel.local_media_http_port,
-            media_https_port = tunnel.local_media_https_port,
-            rtsp_port = tunnel.local_rtsp_port,
-            sidecar_base_url = tunnel.sidecarBaseUrl(),
-            trust_token = config.trustToken,
-            device_name = Build.MODEL.ifBlank { "FastDesk Android" },
-            storage_dir = context.filesDir.absolutePath,
-            width = video.width,
-            height = video.height,
-            fps = video.fps,
-            bitrate_kbps = minOf(video.bitrateKbps(NetworkChangeNotifications.mobileData), 60_000),
-            chroma444 = video.chroma444,
-            virtual_display = useVirtualDisplay,
-            wire_format = 1
-        )
         fun savedPassword() = if (tunnel.link_mode == "guest" || !peer.isWindows()) null
             else SecurePasswordStore.getPassword(context, peerKey)?.ifEmpty { null }
         val effectiveRelay = peer.relay_url.trim().ifEmpty {
@@ -959,7 +942,7 @@ fun StreamScreen(
             wire_format = 1,
             network = NetworkChangeNotifications.kind,
             line = StreamLine.saved(prefs, peerKey).wire,
-            fallback_moonlight = if (tunnel.link_mode == "guest") null else moonlightFallback
+            fallback_moonlight = null
         )
         // Each attempt owns its decoder reader. Never silently switch protocols after an
         // established Core session drops.

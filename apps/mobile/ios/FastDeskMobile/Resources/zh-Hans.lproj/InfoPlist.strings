@@ -1,0 +1,4 @@
+"NSCameraUsageDescription" = "用于扫描 FastDesk 端到端加密工作区配对二维码";
+"NSMicrophoneUsageDescription" = "用于在开启远程麦克风时将你的声音端到端传输至远端电脑的虚拟麦克风";
+"NSLocalNetworkUsageDescription" = "用于在局域网与校园网内发现并直连 FastDesk 受控主机";
+"NSPhotoLibraryUsageDescription" = "用于选择相册图片或截图并点对点传至你的远端电脑";

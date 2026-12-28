@@ -1,19 +1,14 @@
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::control::DesktopState;
 use fastdesk_core_proto::control::{CoreInputEvent, HostCapabilities, StreamSpec};
-use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend, PointerSpot};
+#[cfg(target_os = "windows")]
+use fastdesk_core_proto::session::PointerSpot;
+use fastdesk_core_proto::session::{CoreEncoderSession, CoreFrameSink, CoreMediaBackend};
 use fastdesk_core_proto::wire::VideoCodec;
 #[cfg(target_os = "windows")]
 use fastdesk_core_proto::wire::{
     VideoFrameMeta, VIDEO_FLAG_BIT_DEPTH_10, VIDEO_FLAG_CHROMA_444, VIDEO_FLAG_FULL_RANGE,
     VIDEO_FLAG_KEYFRAME,
-};
-use fastdesk_host_proto::control::HostInputEvent;
-use fastdesk_host_proto::rtsp::NegotiatedStreamParams;
-use fastdesk_host_proto::video_rtp::MediaRtpSender;
-use fastdesk_host_proto::{
-    HostMediaBackend, NativeHostHandle, SCM_H264, SCM_HEVC, SCM_HEVC_MAIN10, SCM_HEVC_REXT10_444,
-    SCM_HEVC_REXT8_444,
 };
 #[cfg(target_os = "windows")]
 use fastdesk_proto::DisplayMode;
@@ -23,11 +18,16 @@ use std::ffi::c_void;
 use std::ffi::{c_char, CString};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 #[cfg(target_os = "windows")]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-pub const DEFAULT_WIN_HOST_PORT: u16 = fastdesk_host_proto::DEFAULT_NATIVE_HOST_PORT;
+pub const DEFAULT_WIN_HOST_PORT: u16 = 37989;
+
+const SCM_H264: u32 = 0x0000_0001;
+const SCM_HEVC: u32 = 0x0000_0100;
+const SCM_HEVC_MAIN10: u32 = 0x0000_0200;
+const SCM_HEVC_REXT8_444: u32 = 0x0008_0000;
+const SCM_HEVC_REXT10_444: u32 = 0x0010_0000;
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -394,183 +394,6 @@ pub fn schedule_delete_on_reboot(path: &std::path::Path) -> bool {
     {
         let _ = path;
         false
-    }
-}
-
-#[cfg(target_os = "windows")]
-struct CaptureHandle {
-    raw: *mut c_void,
-    _media_keepalive: Arc<MediaRtpSender>,
-}
-
-#[cfg(target_os = "windows")]
-unsafe impl Send for CaptureHandle {}
-#[cfg(target_os = "windows")]
-unsafe impl Sync for CaptureHandle {}
-
-#[cfg(target_os = "windows")]
-impl Drop for CaptureHandle {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe { fd_host_win_capture_stop(self.raw) };
-            self.raw = std::ptr::null_mut();
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-extern "C" fn on_encoded_video_frame(
-    ctx: *mut c_void,
-    data: *const u8,
-    len: usize,
-    is_idr: bool,
-    pts_90khz: u32,
-    encode_tenths_ms: u16,
-) {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return;
-    }
-    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    sender.send_video_frame(slice, is_idr, pts_90khz, encode_tenths_ms);
-}
-
-#[cfg(target_os = "windows")]
-extern "C" fn on_encoded_audio_frame(ctx: *mut c_void, data: *const u8, len: usize) {
-    if ctx.is_null() || data.is_null() || len == 0 {
-        return;
-    }
-    let sender = unsafe { &*(ctx as *const MediaRtpSender) };
-    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-    sender.send_audio_opus_frame(slice);
-}
-
-struct WinMediaBackend {
-    codec_mask: u32,
-    #[cfg(target_os = "windows")]
-    capture_slot: Mutex<Option<CaptureHandle>>,
-}
-
-impl WinMediaBackend {
-    fn new() -> Self {
-        #[cfg(target_os = "windows")]
-        let probed = unsafe { fd_host_win_probe_codecs() };
-        #[cfg(not(target_os = "windows"))]
-        let probed = 0u32;
-
-        let valid_mask = SCM_H264
-            | SCM_HEVC
-            | SCM_HEVC_MAIN10
-            | SCM_HEVC_REXT8_444
-            | SCM_HEVC_REXT10_444;
-        let codec_mask = SCM_H264 | (probed & valid_mask);
-        Self {
-            codec_mask,
-            #[cfg(target_os = "windows")]
-            capture_slot: Mutex::new(None),
-        }
-    }
-}
-
-impl HostMediaBackend for WinMediaBackend {
-    fn codec_mask(&self) -> u32 {
-        self.codec_mask
-    }
-
-    fn start_stream(&self, params: NegotiatedStreamParams, media_tx: Arc<MediaRtpSender>) {
-        #[cfg(target_os = "windows")]
-        {
-            let mut g = self.capture_slot.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = g.take();
-            let ctx_ptr = Arc::as_ptr(&media_tx) as *mut c_void;
-            let raw = unsafe {
-                fd_host_win_capture_start(
-                    params.width as i32,
-                    params.height as i32,
-                    params.fps as i32,
-                    params.bitrate_kbps as i32,
-                    params.codec_mode,
-                    on_encoded_video_frame,
-                    on_encoded_audio_frame,
-                    ctx_ptr,
-                )
-            };
-            if !raw.is_null() {
-                *g = Some(CaptureHandle {
-                    raw,
-                    _media_keepalive: media_tx,
-                });
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (params, media_tx);
-        }
-    }
-
-    fn force_idr(&self) {
-        #[cfg(target_os = "windows")]
-        if let Ok(g) = self.capture_slot.lock() {
-            if let Some(ref h) = *g {
-                unsafe { fd_host_win_capture_force_idr(h.raw) };
-            }
-        }
-    }
-
-    fn stop_stream(&self) {
-        #[cfg(target_os = "windows")]
-        if let Ok(mut g) = self.capture_slot.lock() {
-            let _ = g.take();
-        }
-    }
-
-    fn inject_input(&self, event: HostInputEvent) {
-        #[cfg(target_os = "windows")]
-        unsafe {
-            match event {
-                HostInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                    fd_host_win_mouse_move_abs(x, y, ref_w, ref_h);
-                }
-                HostInputEvent::MouseMoveRel { dx, dy } => {
-                    fd_host_win_mouse_move_rel(dx, dy);
-                }
-                HostInputEvent::MouseButton { ml_button, down } => {
-                    fd_host_win_mouse_button(ml_button, down);
-                }
-                HostInputEvent::Scroll { vertical, horizontal } => {
-                    fd_host_win_scroll(vertical, horizontal);
-                }
-                HostInputEvent::Key { vk, down, ml_mods } => {
-                    fd_host_win_key(vk, down, ml_mods);
-                }
-                HostInputEvent::Reset => {
-                    fd_host_win_reset_input();
-                }
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = event;
-    }
-}
-
-pub struct WinHostHandle(NativeHostHandle);
-
-impl WinHostHandle {
-    pub fn start(hostname: String, base_port: u16) -> Result<Self, String> {
-        let backend = Arc::new(WinMediaBackend::new());
-        Ok(Self(NativeHostHandle::start(hostname, base_port, backend)?))
-    }
-
-    pub fn approve_pin(&self, pin: &str) {
-        self.0.approve_pin(pin);
-    }
-
-    pub fn media_port(&self) -> u16 {
-        self.0.media_port()
-    }
-
-    pub fn codec_mask(&self) -> u32 {
-        self.0.codec_mask()
     }
 }
 

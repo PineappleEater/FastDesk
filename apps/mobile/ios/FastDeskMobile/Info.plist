@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>FastDesk</string>
     <key>CFBundleExecutable</key>
@@ -40,13 +40,13 @@
         <string>_fastdesk._udp</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>用于扫描 FastDesk 端到端加密工作区配对二维码</string>
+    <string>Scan FastDesk workspace pairing QR codes to join your encrypted workspace.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>用于在开启远程麦克风时将你的声音端到端传输至远端电脑的虚拟麦克风</string>
+    <string>Stream your voice end-to-end to the remote computer's virtual microphone when Remote Microphone is turned on.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>用于在局域网与校园网内发现并直连 FastDesk 受控主机</string>
+    <string>Discover FastDesk hosts on your local network and connect directly over LAN.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>用于选择相册图片或截图并点对点传至你的远端电脑</string>
+    <string>Choose photos or screenshots from your library to transfer directly to your remote computer.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

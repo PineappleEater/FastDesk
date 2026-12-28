@@ -1,6 +1,3 @@
-#[cfg(target_os = "windows")]
-use fastdesk_moonlight_sys as _;
-
 #[cfg(any(target_os = "windows", test))]
 mod glass;
 #[cfg(target_os = "windows")]
@@ -15,7 +12,6 @@ mod wasapi_audio;
 mod win32_native;
 
 use fastdesk_core_proto::control::{CoreInputEvent, LocalDecoderCaps};
-use fastdesk_moonlight_client::LaunchSessionInfo;
 use fastdesk_proto::{DisplayMode, KeymapMode, MouseMode, OsKind, StreamTelemetry};
 use state::WinSharedState;
 use std::ffi::c_void;
@@ -76,18 +72,13 @@ impl WinStreamHandle {
         relay_region: String,
         target_fps: u32,
         target_bitrate_kbps: u32,
-        launch: Option<&LaunchSessionInfo>,
     ) -> Self {
-        let (host_ip, https_port, vw, vh) = launch
-            .map(|l| (l.ip.clone(), l.https_port, l.width, l.height))
-            .unwrap_or_else(|| (String::new(), 0, 2560, 1600));
-
         let shared = Arc::new(Mutex::new(WinSharedState {
             active: true,
             stream_connected: false,
             host_name,
-            host_ip,
-            https_port,
+            host_ip: String::new(),
+            https_port: 0,
             host_os,
             keymap_mode,
             mouse_mode,
@@ -104,7 +95,7 @@ impl WinStreamHandle {
             } else {
                 DisplayMode::VirtualExtended
             },
-            stream_engine: "apollo".into(),
+            stream_engine: "core".into(),
             chroma444,
             codec_label: String::new(),
             show_hud: true,
@@ -129,8 +120,8 @@ impl WinStreamHandle {
             fps_1pct_low: 0.0,
             bitrate_mbps: 0.0,
             last_video_frame_at: None,
-            video_w: vw,
-            video_h: vh,
+            video_w: 2560,
+            video_h: 1600,
             mouse_inside: false,
             mouse_norm_x: 0.0,
             mouse_norm_y: 0.0,
@@ -163,8 +154,6 @@ impl WinStreamHandle {
             height,
             orb_hwnd,
             Arc::clone(&shared),
-            chroma444,
-            launch,
         );
         #[cfg(not(target_os = "windows"))]
         let _ = (title, width, height, orb_hwnd);
@@ -279,28 +268,6 @@ impl WinStreamHandle {
         self.native.set_topbar_hover(hovered);
         #[cfg(not(target_os = "windows"))]
         let _ = hovered;
-    }
-
-    pub fn restart_stream(
-        &self,
-        virtual_display: bool,
-        chroma444: bool,
-        target_fps: u32,
-        target_bitrate_kbps: u32,
-        launch: &LaunchSessionInfo,
-    ) {
-        if let Ok(mut g) = self.state.lock() {
-            g.host_ip = launch.ip.clone();
-            g.https_port = launch.https_port;
-            g.virtual_display = virtual_display;
-            g.chroma444 = chroma444;
-            g.target_fps = target_fps;
-            g.target_bitrate_kbps = target_bitrate_kbps;
-            g.video_w = launch.width;
-            g.video_h = launch.height;
-        }
-        #[cfg(target_os = "windows")]
-        self.native.restart_moonlight(chroma444, launch);
     }
 
     pub fn set_route_info(
@@ -612,7 +579,6 @@ impl WinAuxStreamHandle {
             "p2p-direct".into(),
             fps,
             24_000,
-            None,
         );
         if let Ok(mut g) = handle.state.lock() {
             g.is_aux_window = true;

@@ -5,15 +5,33 @@ export type PlatformKind = "mac" | "windows" | "android" | "ios";
 const RELEASES = "https://github.com/PineappleEater/FastDesk/releases/latest/download";
 export const REPO = "https://github.com/PineappleEater/FastDesk";
 
+// Set to the real Apple TestFlight Public Link (`https://testflight.apple.com/join/<code>`)
+// once Beta App Review approves external testing. Leave empty until live so the site never
+// publishes a broken or fabricated URL.
+const RAW_TESTFLIGHT_URL = (import.meta.env.VITE_IOS_TESTFLIGHT_URL ?? "").trim();
+export const IOS_TESTFLIGHT_URL = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9_-]+$/.test(RAW_TESTFLIGHT_URL)
+  ? RAW_TESTFLIGHT_URL
+  : "";
+
 export interface DownloadItem {
   id: PlatformKind;
   url: string;
   file: string;
   name: string;
   button: Record<Lang, string>;
+  actionLabel?: Record<Lang, string>;
+  external?: boolean;
+  pending?: boolean;
+  secondary?: {
+    url: string;
+    label: Record<Lang, string>;
+  };
   needs: Record<Lang, string>;
   note: Record<Lang, string>;
 }
+
+const IOS_IPA_URL = `${RELEASES}/FastDesk-iOS.ipa`;
+const IOS_TESTFLIGHT_LIVE = IOS_TESTFLIGHT_URL.length > 0;
 
 export const DOWNLOADS: DownloadItem[] = [
   {
@@ -42,15 +60,33 @@ export const DOWNLOADS: DownloadItem[] = [
   },
   {
     id: "ios",
-    url: `${RELEASES}/FastDesk-iOS.ipa`,
-    file: "IPA",
+    url: IOS_TESTFLIGHT_LIVE ? IOS_TESTFLIGHT_URL : "/#downloads",
+    file: "TestFlight",
     name: "iPhone / iPad",
-    button: { zh: "下载 iPhone / iPad 版", en: "Download for iPhone and iPad" },
-    needs: { zh: "iOS 或 iPadOS 16 及以上", en: "iOS or iPadOS 16 or later" },
-    note: {
-      zh: "尚未上架 App Store，请通过 AltStore、SideStore 或 Sideloadly 使用 Apple ID 安装。",
-      en: "Not on the App Store yet. Install with AltStore, SideStore or Sideloadly and your Apple ID.",
+    button: IOS_TESTFLIGHT_LIVE
+      ? { zh: "通过 TestFlight 下载 iPhone / iPad 版", en: "Get on TestFlight for iPhone and iPad" }
+      : { zh: "查看 iPhone / iPad 下载方式", en: "See iPhone and iPad download options" },
+    actionLabel: IOS_TESTFLIGHT_LIVE
+      ? { zh: "前往 TestFlight", en: "Open TestFlight" }
+      : { zh: "TestFlight 待开放", en: "TestFlight soon" },
+    external: IOS_TESTFLIGHT_LIVE,
+    pending: !IOS_TESTFLIGHT_LIVE,
+    secondary: {
+      url: IOS_IPA_URL,
+      label: IOS_TESTFLIGHT_LIVE
+        ? { zh: "或下载未签名 IPA", en: "Or download unsigned IPA" }
+        : { zh: "下载未签名 IPA", en: "Download unsigned IPA" },
     },
+    needs: { zh: "iOS 或 iPadOS 16 及以上", en: "iOS or iPadOS 16 or later" },
+    note: IOS_TESTFLIGHT_LIVE
+      ? {
+          zh: "通过 Apple TestFlight 公开测试直接安装，无需侧载。",
+          en: "Install directly via Apple TestFlight public beta, no sideloading required.",
+        }
+      : {
+          zh: "TestFlight 公开测试链接待审核开放；开放前可先下载未签名 IPA，通过 AltStore、SideStore 或 Sideloadly 安装。",
+          en: "Public TestFlight link is pending review. Until it opens, install the unsigned IPA with AltStore, SideStore or Sideloadly.",
+        },
   },
   {
     id: "android",
