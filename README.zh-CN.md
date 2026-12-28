@@ -226,8 +226,8 @@ codex mcp add fastdesk -- /Applications/FastDesk.app/Contents/MacOS/fastdesk-des
 | macOS 主控端，Apple Silicon | 已验证 | `VideoToolbox → AVSampleBufferDisplayLayer`，120 Hz HEVC 10-bit 4:4:4，支持第二窗口。 |
 | macOS 主控端，Intel | 自动降级 | 根据 `VTIsHardwareDecodeSupported` 改用 HEVC 4:2:0 或 H.264。 |
 | Windows 主控端，x64 | NVIDIA 与 Intel 已验证 | `D3D11VA → DXGI SwapChain` 零拷贝。显卡支持时使用 10-bit 4:4:4（`DXGI_FORMAT_Y410`）：RTX 5090 每帧 1.0 ms，Intel Core Ultra 核显每帧 4.7 ms。不支持时改用 `P010` 4:2:0 或 H.264。 |
-| iOS 与 iPadOS 客户端 | 已在 iPhone 上验证 | 共用 Rust 核心，使用 `AVSampleBufferDisplayLayer`。也可以连接 Apollo/Moonlight 被控端。 |
-| Android 客户端 | 已在模拟器上测试，尚未在真机上测试 | 共用 Rust 核心，使用 `MediaCodec`。也可以连接 Apollo/Moonlight 被控端。 |
+| iOS 与 iPadOS 客户端 | 已在 iPhone 上验证 | 共用 FastDesk Core 自研 Rust 内核，使用 `AVSampleBufferDisplayLayer`。 |
+| Android 客户端 | 已在模拟器上测试，尚未在真机上测试 | 共用 FastDesk Core 自研 Rust 内核，使用 `MediaCodec`。 |
 | Linux | 仅中继 | 提供 `x86_64` 的 `fastdesk-server` 中继与设备发现程序。 |
 
 </details>

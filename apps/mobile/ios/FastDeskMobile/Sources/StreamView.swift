@@ -2468,23 +2468,6 @@ struct StreamView: View {
         trace.beginStream()
         let supportsHEVC = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         if !supportsHEVC { options.chroma444 = false }
-        let fallbackMoonlight = automatic || tunnel.link_mode == "guest" ? nil : StreamStartRequestModel(
-            host_ip: "127.0.0.1",
-            media_http_port: tunnel.local_media_http_port,
-            media_https_port: tunnel.local_media_https_port,
-            rtsp_port: tunnel.local_rtsp_port,
-            sidecar_base_url: tunnel.sidecarBaseURL,
-            trust_token: config.trustToken,
-            device_name: UIDevice.current.name,
-            storage_dir: RustCoreBridge.identityStorageDir,
-            width: UInt32(options.resolutionWidth),
-            height: UInt32(options.resolutionHeight),
-            fps: UInt32(options.fps),
-            bitrate_kbps: min(options.preset.bitrateKbps(on: link.kind), 60_000),
-            chroma444: options.chroma444,
-            virtual_display: options.displayMode.usesVirtualDisplay,
-            wire_format: UInt8(FD_WIRE_HVCC_AVCC)
-        )
 
         let effectiveRelay: String? = {
             let cfgRelay = config.relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2528,7 +2511,7 @@ struct StreamView: View {
             automatic: automatic,
             network: link.kind,
             line: StreamLine.saved(for: peer.id).rawValue,
-            fallback_moonlight: fallbackMoonlight
+            fallback_moonlight: nil
         )
 
         inputSession.canvas?.resetVideoDecoder(keepPicture: automatic)
@@ -2538,18 +2521,10 @@ struct StreamView: View {
             ownsStream = true
             return true
         } catch {
-            guard let fallbackMoonlight else {
-                streamStartError = mobileActionLabel("重新连接失败: \(error.localizedDescription)", "Could not reconnect: \(error.localizedDescription)")
-                return false
-            }
-            do {
-                streamGeneration = try RustCoreBridge.startStream(fallbackMoonlight)
-                ownsStream = true
-                return true
-            } catch {
-                streamStartError = mobileActionLabel("画面没有启动：\(error.localizedDescription)", "Could not start the picture: \(error.localizedDescription)")
-                return false
-            }
+            streamStartError = automatic
+                ? mobileActionLabel("重新连接失败: \(error.localizedDescription)", "Could not reconnect: \(error.localizedDescription)")
+                : mobileActionLabel("画面没有启动：\(error.localizedDescription)", "Could not start the picture: \(error.localizedDescription)")
+            return false
         }
     }
 

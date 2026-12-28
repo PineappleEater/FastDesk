@@ -4,19 +4,22 @@ This document summarizes the local build/packaging configuration for official Ap
 
 ---
 
-## 1. Feature Parity: App Store Build vs. GitHub Open-Source Build
+## 1. Unified FastDesk Core Architecture (No Moonlight Fallback on Mobile)
 
-| Capability | GitHub Open-Source IPA (`default`) | App Store / TestFlight Build (`--no-default-features`) |
-|---|---|---|
-| FastDesk Core native QUIC streaming (up to 144 fps, HEVC/H.264, 4:4:4 10-bit, 200 Mbps LAN) | Included | Included |
-| Direct Touch, Trackpad, Full Trackpad, 3-finger Windows/Mac gestures | Included | Included |
-| Remote Microphone takeover, File Transfer, Terminal, Clipboard Sync, WoL, Unlock, Virtual/Multi-Display | Included | Included |
-| Legacy Moonlight / Apollo / Sunshine fallback (`third_party/moonlight-common-c`, GPLv3) | Included | **Excluded at compile time** |
+| Capability | GitHub Open-Source IPA (`default = []`) | TestFlight / App Store Build (`default = []`) | Android APK (`default = []`) |
+|---|---|---|---|
+| FastDesk Core native QUIC streaming (up to 144 fps, HEVC/H.264, 4:4:4 10-bit, 200 Mbps LAN) | Included | Included | Included |
+| FastDesk Core retries, direct/relay fallback, line switching, keepalive & ABR | Included | Included | Included |
+| Direct Touch, Trackpad, Full Trackpad, 3-finger Windows/Mac gestures | Included | Included | Included |
+| Remote Microphone takeover, File Transfer, Terminal, Clipboard Sync, WoL, Unlock, Virtual/Multi-Display | Included | Included | Included |
+| Legacy Moonlight / Apollo fallback (`third_party/moonlight-common-c`) | **Disabled by default** | **Disabled by default** | **Disabled by default** |
 
-Why excluded in App Store builds:
-- `third_party/moonlight-common-c` is third-party GPL-3.0 code whose copyright belongs to the Moonlight project. Compiling `apps/mobile/rust-core` with `--no-default-features` strips `moonlight-common-c`, `enet`, `nanors`, and `csrc/ml_bridge.c` completely from `libfastdesk_mobile_core.a` (verified with `nm -gU` for zero `LiStartConnection` symbols), while preserving the C/JNI ABI.
-- If an App Store build attempts to fall back to a non-Core legacy host, it surfaces a clear bilingual prompt asking the user to update FastDesk on the computer.
-- For FastDesk's own code (`GPL-3.0-only`), the copyright holder may also document an App Store distribution exception in `LICENSE` prior to App Store launch.
+Why unified on FastDesk Core:
+- All mobile builds (GitHub Releases IPA, TestFlight / App Store `.xcarchive`, Android APK, and mobile CI) now use the exact same `default = []` pure-Core configuration in `apps/mobile/rust-core`, with zero `third_party/moonlight-common-c` cloned, compiled, or linked (verified with `nm -gU` for zero `LiStartConnection` symbols), and zero unused Moonlight crypto crates (`aes`, `aes-gcm`, `pem`, `rcgen`, `rsa`, `rustls`, `tokio-rustls`, `x509-parser` moved to optional `moonlight-fallback`).
+- All FastDesk Core native transport behavior (direct/relay route fallback, line switching, retries, reconnects, ABR, compatible-video retry) is preserved unchanged.
+- The `moonlight-fallback` feature gate remains recoverable in git (`--features moonlight-fallback`) rather than irreversibly deleting code mid-release.
+- **Stage B follow-up (Desktop & Host)**: macOS/Windows desktop clients and `fastdesk-sidecar` (`crates/moonlight-sys`, `crates/moonlight-client`, `crates/host-proto`, `crates/render-mac/objc/moonlight_engine.m`, `crates/render-win`, `crates/host-mac`, `crates/host-win`, `apps/desktop`) still compile `moonlight-common-c` and expose legacy `:37989` / `use_apollo_fallback`. Removing Moonlight from Desktop & Host requires splitting macOS Core media/input hooks out of `moonlight_engine.m`, updating `sidecar` `/v1/health` away from `mac_host`/`win_host`, and compiling/testing Windows-only `render-win` + `host-win` on Windows — tracked as a dedicated cross-platform PR.
+- **FastDesk own license**: FastDesk root `LICENSE` is still `GPL-3.0-only` without a Section 7 App Store Distribution Exception; review and adopt a Section 7 exception (or license update) for FastDesk itself before public App Store / TestFlight distribution.
 
 ---
 
@@ -63,7 +66,7 @@ Why excluded in App Store builds:
 - `apps/mobile/ios/project.yml`, `.github/workflows/release.yml`, `apps/mobile/ios/verify_bundle.py`: synced to the registered iOS App ID **`io.github.pineappleater.fastdesk`** (verified in `verify_bundle.py`).
 - `apps/mobile/ios/FastDeskMobile/Resources/{en,zh-Hans}.lproj/InfoPlist.strings`: bilingual permission prompts for Camera, Microphone, Local Network, and Photos.
 - `apps/mobile/ios/verify_bundle.py`: verifies `CFBundleIdentifier`, `Info.plist` keys (including `NSMicrophoneUsageDescription` and `ITSAppUsesNonExemptEncryption`), `PrivacyInfo.xcprivacy`, and both `en.lproj` / `zh-Hans.lproj` `InfoPlist.strings`.
-- `.github/workflows/release.yml`: rebuilds `fastdesk-mobile-core` with `--no-default-features` and enforces zero `LiStartConnection` symbols before `xcodebuild archive`, while keeping the unsigned open-source IPA on GitHub Releases unchanged.
+- `.github/workflows/ci.yml` & `.github/workflows/release.yml`: remove `Clone moonlight-common-c` (`setup-deps.sh`) from all mobile CI & Release jobs (`mobile-rust-core`, `mobile-ios-build`, `mobile-android-build`, `android-apk`, `ios-ipa`), enforce zero `LiStartConnection` symbols on the single unified `libfastdesk_mobile_core.a` shared by GitHub IPA and TestFlight/App Store, align `BUNDLE_ID` to `io.github.pineappleater.fastdesk`, and pin `destination=export` + `signingCertificate=Apple Distribution` in `ExportOptions.plist`.
 - `web/site/src/i18n.ts`: updated Privacy Policy date to `2026-12-28` and added Microphone and Photos permission disclosures (ZH + EN). **Deploy `web/site` before submitting to App Store / TestFlight Beta App Review** so `https://fastdesk.pages.dev/privacy` reflects the updated policy.
 - `web/site/src/downloads.ts` + `Home.tsx` + `Navbar.tsx` + `home.css`: prepared the direct TestFlight download entry (`IOS_TESTFLIGHT_URL` / `VITE_IOS_TESTFLIGHT_URL`). While empty, the site honestly displays "TestFlight pending / TestFlight 待开放" alongside the working unsigned IPA fallback; once the real `https://testflight.apple.com/join/<code>` link is filled in, Hero, Navbar (on iOS/iPadOS), and Downloads all jump directly to TestFlight while keeping the unsigned IPA link as a secondary option.
 
@@ -76,7 +79,7 @@ Why excluded in App Store builds:
    - Currently no `.entitlements` file is required for initial TestFlight/App Store builds (no App Groups, Keychain Sharing, Push Notifications, Background Modes, Associated Domains, iCloud, or IAP in source).
    - **Optional future entitlement (`com.apple.developer.networking.multicast`)**: `apps/mobile/rust-core/src/lan_mdns.rs` uses raw UDP multicast via `mdns-sd` and `wol.rs` sends raw UDP broadcast Wake-on-LAN packets. On iOS 14+, `NSBonjourServices` alone does not permit raw POSIX multicast/broadcast sockets in App Store builds. Core connectivity (Rendezvous discovery, LAN unicast `direct_addrs`, and relayed WoL) still works without it; apply for Apple's Multicast Networking entitlement in parallel after launching TestFlight if direct offline LAN mDNS/WoL is needed.
 3. **Certificates & Profile (for Team `8K2958578F` — Verified Locally)**:
-   - **Apple Distribution** certificate (`Apple Distribution: xuange liang (8K2958578F)`) and matching App Store Connect profile **`FastDesk App Store`** (UUID `fd3e4524-ce61-439d-9e6d-d95b8ac5d9c9`, bound to `8K2958578F.io.github.pineappleater.fastdesk`) verified locally via `xcodebuild archive` + `xcodebuild -exportArchive` (`--no-default-features`, 0 GPLv3 symbols, `codesign --verify --deep --strict` + `verify_bundle.py` passed).
+   - **Apple Distribution** certificate (`Apple Distribution: xuange liang (8K2958578F)`) and matching App Store Connect profile **`FastDesk App Store`** (UUID `fd3e4524-ce61-439d-9e6d-d95b8ac5d9c9`, bound to `8K2958578F.io.github.pineappleater.fastdesk`) verified locally via `xcodebuild archive` + `xcodebuild -exportArchive` using the unified Core-only `default = []` build (0 Moonlight symbols, `codesign --verify --deep --strict`, `verify_bundle.py`, and all 4 iOS Swift unit test suites passed).
    - For GitHub Actions CI auto-upload, export an encrypted `.p12` from the Apple Distribution identity and upload Secrets (`IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_BASE64`).
 4. **App Store Connect New App Record**:
    - **Primary Language**: `English (U.S.)` (matches `CFBundleDevelopmentRegion = en` and `MobileActionLabel.swift` fallback to English for all non-Chinese locales), plus add `Chinese (Simplified)` localization.

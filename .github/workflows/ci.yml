@@ -138,8 +138,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Clone moonlight-common-c
-        run: bash scripts/setup-deps.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -154,8 +152,6 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Clone moonlight-common-c
-        run: bash scripts/setup-deps.sh
       - name: Install XcodeGen
         run: brew install xcodegen
       - uses: dtolnay/rust-toolchain@stable
@@ -171,6 +167,10 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-ios
           rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
+          if nm -gU target/aarch64-apple-ios/release/libfastdesk_mobile_core.a 2>/dev/null | grep -q "LiStartConnection"; then
+            echo "ERROR: mobile iOS staticlib unexpectedly contains Moonlight symbols!" >&2
+            exit 1
+          fi
       - name: Build unsigned iOS app & verify static linkage
         working-directory: apps/mobile/ios
         run: |
@@ -196,8 +196,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Clone moonlight-common-c
-        run: bash scripts/setup-deps.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android

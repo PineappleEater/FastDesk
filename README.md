@@ -226,8 +226,8 @@ FastDesk checks the encoders and decoders of both devices when a session starts.
 | macOS client, Apple Silicon | Verified | `VideoToolbox → AVSampleBufferDisplayLayer`, 120 Hz HEVC 10-bit 4:4:4, second window. |
 | macOS client, Intel | Automatic fallback | Drops to HEVC 4:2:0 or H.264 based on `VTIsHardwareDecodeSupported`. |
 | Windows client, x64 | Verified on NVIDIA and Intel | `D3D11VA → DXGI SwapChain` zero-copy. 10-bit 4:4:4 (`DXGI_FORMAT_Y410`) where the GPU supports it: 1.0 ms per frame on an RTX 5090, 4.7 ms on an Intel Core Ultra iGPU. Falls back to `P010` 4:2:0 or H.264. |
-| iOS and iPadOS clients | Verified on iPhone | Shared Rust core, `AVSampleBufferDisplayLayer`. Apollo/Moonlight hosts are supported as a fallback. |
-| Android client | Tested in emulators, not yet on a phone | Shared Rust core, `MediaCodec`. Apollo/Moonlight hosts are supported as a fallback. |
+| iOS and iPadOS clients | Verified on iPhone | Shared FastDesk Core Rust engine, `AVSampleBufferDisplayLayer`. |
+| Android client | Tested in emulators, not yet on a phone | Shared FastDesk Core Rust engine, `MediaCodec`. |
 | Linux | Relay only | `fastdesk-server` relay and discovery binary for `x86_64`. |
 
 </details>
