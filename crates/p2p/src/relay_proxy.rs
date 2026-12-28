@@ -418,6 +418,198 @@ async fn handle_proxy_client(
 }
 
 /// Start a local authenticated HTTP CONNECT proxy that routes outbound TCP through `nic`.
+///
+/// Note: for plain `http://` probes, `PhysicalBypassProxy` forces `Connection: close` so each
+/// request would pay a fresh TCP 3-way handshake. Use [`probe_http_path_via_physical_nic`] to
+/// measure plain `http://` keep-alive latency directly over `nic` (apples-to-apples with
+/// keep-alive system proxies and the live WebSocket relay tunnel).
+async fn read_http_response_status(
+    stream: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    timeout: Duration,
+) -> Option<(u16, bool)> {
+    let mut tmp = [0u8; 1024];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > 16 * 1024 {
+            return None;
+        }
+        let n = tokio::time::timeout(timeout, stream.read(&mut tmp))
+            .await
+            .ok()?
+            .ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next()?;
+    let status: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
+    let mut content_len: usize = 0;
+    let mut server_closed = false;
+    let mut chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                if let Ok(n) = v.trim().parse::<usize>() {
+                    content_len = n;
+                }
+            } else if k.trim().eq_ignore_ascii_case("connection")
+                && v.to_ascii_lowercase().contains("close")
+            {
+                server_closed = true;
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
+        }
+    }
+
+    buf.drain(..head_end);
+    if status == 204 || status == 304 {
+        content_len = 0;
+    }
+    if chunked {
+        server_closed = true;
+    } else if content_len > 0 {
+        while buf.len() < content_len {
+            let n = tokio::time::timeout(timeout, stream.read(&mut tmp))
+                .await
+                .ok()?
+                .ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        buf.drain(..content_len);
+    }
+
+    Some((status, !server_closed))
+}
+
+async fn probe_http_keepalive_stream(
+    mut stream: TcpStream,
+    host_header: &str,
+    path: &str,
+    connect_ms: u32,
+) -> Option<u32> {
+    let timeout = Duration::from_millis(2200);
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: keep-alive\r\n\r\n"
+    );
+    let mut buf = Vec::with_capacity(512);
+
+    let t_first = std::time::Instant::now();
+    tokio::time::timeout(timeout, stream.write_all(req.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+    let (status, keep_alive) = read_http_response_status(&mut stream, &mut buf, timeout).await?;
+    if status >= 500 || status == 404 || status == 405 {
+        return None;
+    }
+    let first_req_ms = (t_first.elapsed().as_millis() as u32).max(1);
+    let cold_ms = connect_ms.saturating_add(first_req_ms).max(1);
+
+    let mut warm_samples: Vec<u32> = Vec::with_capacity(3);
+    if keep_alive {
+        for _ in 0..3 {
+            let tw = std::time::Instant::now();
+            if tokio::time::timeout(timeout, stream.write_all(req.as_bytes()))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .is_none()
+            {
+                break;
+            }
+            let Some((st, ka)) =
+                read_http_response_status(&mut stream, &mut buf, timeout).await
+            else {
+                break;
+            };
+            if st >= 500 || st == 404 || st == 405 {
+                break;
+            }
+            warm_samples.push((tw.elapsed().as_millis() as u32).max(1));
+            if !ka {
+                break;
+            }
+        }
+    }
+
+    let warm_ms = if warm_samples.is_empty() {
+        first_req_ms
+    } else {
+        warm_samples.sort_unstable();
+        warm_samples[warm_samples.len() / 2]
+    };
+    Some(warm_ms.saturating_add(cold_ms / 4).max(1))
+}
+
+/// Measure plain `http://` relay latency directly over `nic` using a single persistent
+/// HTTP/1.1 keep-alive TCP socket (1 cold + median of 3 warm requests).
+pub async fn probe_http_path_via_physical_nic(url: &Url, nic: &PhysicalNic) -> Option<u32> {
+    if !url.scheme().eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let host = url.host_str()?.trim().trim_matches(['[', ']']);
+    let port = url.port_or_known_default().unwrap_or(80);
+    let host_header = if port == 80 {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    let base_path = url.path().trim_end_matches('/');
+    let probe_204_path = format!("{base_path}/generate_204");
+
+    // Dial strictly via physical NIC (never falling back to VPN default route inside the probe)
+    let mut v4_targets: Vec<Ipv4Addr> = Vec::new();
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if let IpAddr::V4(v4) = ip {
+            if !v4.is_loopback() && !is_fake_or_unusable_v4(v4) {
+                v4_targets.push(v4);
+            }
+        }
+    } else {
+        let h_owned = host.to_string();
+        let nic_c = nic.clone();
+        if let Ok(real_v4) =
+            tokio::task::spawn_blocking(move || resolve_a_via_physical_nic(&h_owned, &nic_c)).await
+        {
+            v4_targets = real_v4;
+        }
+    }
+
+    let target_v4 = *v4_targets.first()?;
+    let nic_c = nic.clone();
+    let t_conn = std::time::Instant::now();
+    let std_stream = tokio::task::spawn_blocking(move || {
+        connect_v4_via_physical_nic(
+            SocketAddrV4::new(target_v4, port),
+            &nic_c,
+            Duration::from_millis(1600),
+        )
+    })
+    .await
+    .ok()?
+    .ok()?;
+    std_stream.set_nonblocking(true).ok()?;
+    let stream = TcpStream::from_std(std_stream).ok()?;
+    let _ = stream.set_nodelay(true);
+    let connect_ms = (t_conn.elapsed().as_millis() as u32).max(1);
+
+    probe_http_keepalive_stream(stream, &host_header, &probe_204_path, connect_ms).await
+}
+
+/// Start a local authenticated HTTP CONNECT proxy that routes outbound TCP through `nic`.
 pub async fn start_physical_bypass_proxy(nic: PhysicalNic) -> Option<PhysicalBypassProxy> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -765,5 +957,48 @@ mod tests {
             "http://127.0.0.1:8443/"
         );
         assert!(parse_windows_proxy_server("socks=127.0.0.1:1080").is_none());
+    }
+
+    #[tokio::test]
+    async fn http_keepalive_probe_reuses_single_tcp_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let reqs = Arc::new(AtomicUsize::new(0));
+        let acc_c = Arc::clone(&accepts);
+        let req_c = Arc::clone(&reqs);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                acc_c.fetch_add(1, Ordering::SeqCst);
+                let rc = Arc::clone(&req_c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    loop {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                rc.fetch_add(1, Ordering::SeqCst);
+                                let _ = s
+                                    .write_all(
+                                        b"HTTP/1.1 204 No Content\r\nConnection: keep-alive\r\n\r\n",
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let score = probe_http_keepalive_stream(stream, "127.0.0.1", "/generate_204", 5).await;
+        srv.abort();
+        assert!(score.is_some());
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(reqs.load(Ordering::SeqCst), 4);
     }
 }

@@ -27,4 +27,23 @@ class MobileVersionTest {
         assertTrue(runCatching { AndroidRelease("0.3.19", Long.MAX_VALUE, hash) }.isFailure)
         assertTrue(runCatching { AndroidRelease("0.3.19", 100, "invalid") }.isFailure)
     }
+
+    @Test fun parsesManifestReleaseNotesByLanguage() {
+        val hash = "a".repeat(64)
+        val manifest = """
+            {
+              "version": "0.3.29",
+              "notes": "Fallback notes",
+              "notes_by_lang": { "zh": "中文更新说明", "en": "English release notes" },
+              "assets": [
+                { "name": "FastDesk-Android-universal.apk", "size": 24000000, "sha256": "$hash" }
+              ]
+            }
+        """.trimIndent()
+        val parsed = parseAndroidManifest(manifest)
+        assertTrue(parsed.version == "0.3.29")
+        assertTrue(parsed.bytes == 24000000L)
+        assertTrue(parsed.localizedNotes(true) == "中文更新说明")
+        assertTrue(parsed.localizedNotes(false) == "English release notes")
+    }
 }

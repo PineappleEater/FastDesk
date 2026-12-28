@@ -706,7 +706,31 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
         query_foreground_info(fg_before, sizeof(fg_before));
 
         if (attempt == 1) {
+            // After waking a sleeping display from Modern Standby / DPMS off, LockApp often
+            // takes 400-600ms before taking foreground ("none" -> CoreWindow). Wait briefly
+            // for a real lock-screen window to appear so our first Space key is not lost into
+            // a null foreground (which previously forced a 3.4s attempt-1 timeout + retry).
+            if (strcmp(fg_before, "none") == 0) {
+                ULONGLONG fg_wait0 = GetTickCount64();
+                for (int w = 0; w < 28; w++) {
+                    Sleep(25);
+                    if (!is_session_locked_fast()) {
+                        unlock_diag_log("unlocked while waiting for foreground (%llums)", GetTickCount64() - t0);
+                        args->result = true;
+                        return 0;
+                    }
+                    sync_input_desktop();
+                    query_foreground_info(fg_before, sizeof(fg_before));
+                    if (strcmp(fg_before, "none") != 0) {
+                        unlock_diag_log("foreground %s ready %llums after display wake", fg_before, GetTickCount64() - fg_wait0);
+                        break;
+                    }
+                }
+            }
+
             bool was_cred = fg_looks_like_credential_ui();
+            bool started_without_fg = (strcmp(fg_before, "none") == 0);
+            bool resent_curtain_key = false;
             // Always send Space once:
             //  - If LockApp curtain is down: raises curtain and opens the PIN box.
             //  - If a stale "提供 PIN / PIN 不正确 [确定]" dialog is focused: clicks [确定] to return to the PIN box.
@@ -717,7 +741,8 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
             if (!was_cred) {
                 ULONGLONG wait0 = GetTickCount64();
                 char fg_seen[96] = "";
-                for (int w = 0; w < 28; w++) {
+                int max_wait_ticks = 28;
+                for (int w = 0; w < max_wait_ticks; w++) {
                     Sleep(25);
                     char fg_now[96];
                     query_foreground_info(fg_now, sizeof(fg_now));
@@ -733,6 +758,17 @@ static DWORD WINAPI unlock_worker_thread(LPVOID param) {
                     sync_input_desktop();
                     if (fg_looks_like_credential_ui()) {
                         break;
+                    }
+                    // If LockApp only became foreground AFTER our initial Space key, re-send Space once
+                    // so the curtain actually lifts into the credential box on attempt 1.
+                    if (started_without_fg && !resent_curtain_key && strcmp(fg_now, "none") != 0) {
+                        resent_curtain_key = true;
+                        send_key_raw(VK_SPACE, true);
+                        Sleep(18);
+                        send_key_raw(VK_SPACE, false);
+                        if (max_wait_ticks < w + 20) {
+                            max_wait_ticks = w + 20;
+                        }
                     }
                 }
                 // Give Windows 11 XAML PasswordBox enough time to complete its slide-in focus handoff

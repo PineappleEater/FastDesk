@@ -146,6 +146,9 @@ struct DeviceListView: View {
                           detail: isRefreshing && peers.isEmpty ? mobileActionLabel("正在查找设备…", "Looking for devices…")
                               : mobileActionLabel("\(onlinePeers.count) 台在线", "\(onlinePeers.count) online"))
                 ToolbarItem(placement: .topBarTrailing) {
+                    UpdateAction()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { devices.presented = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel(mobileActionLabel("添加设备", "Add a device"))
                 }

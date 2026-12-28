@@ -9,7 +9,11 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
@@ -34,12 +38,21 @@ internal fun isNewerMobileVersion(current: String, candidate: String): Boolean {
     return false
 }
 
-internal data class AndroidRelease(val version: String, val bytes: Long, val sha256: String) {
+internal data class AndroidRelease(
+    val version: String,
+    val bytes: Long,
+    val sha256: String,
+    val notesZh: String = "",
+    val notesEn: String = ""
+) {
     val url = "$RELEASES/download/v$version/$APK"
     init {
         require(isNewerMobileVersion("0.0.0", version))
         require(bytes in 1..MAX_BYTES && sha256.matches(Regex("[a-f0-9]{64}")))
     }
+
+    fun localizedNotes(isZh: Boolean): String =
+        (if (isZh) notesZh.ifBlank { notesEn } else notesEn.ifBlank { notesZh }).trim()
 }
 
 private inline fun <T> fetch(url: String, block: (HttpsURLConnection) -> T): T {
@@ -56,6 +69,25 @@ private inline fun <T> fetch(url: String, block: (HttpsURLConnection) -> T): T {
     }
 }
 
+internal fun parseAndroidManifest(text: String): AndroidRelease {
+    val manifest = Json.parseToJsonElement(text).jsonObject
+    val assets = manifest.getValue("assets").jsonArray
+    val apk = assets.map { it.jsonObject }.single { it.getValue("name").jsonPrimitive.content == APK }
+    val byLang = manifest["notes_by_lang"]?.jsonObject
+    val notesZh = byLang?.get("zh")?.jsonPrimitive?.content?.trim().orEmpty()
+    val notesEn = byLang?.get("en")?.jsonPrimitive?.content?.trim().orEmpty().ifBlank {
+        manifest["notes"]?.jsonPrimitive?.content?.trim().orEmpty()
+    }
+    // Derive the URL from a validated tag. Never follow an arbitrary link supplied in the manifest.
+    return AndroidRelease(
+        version = manifest.getValue("version").jsonPrimitive.content,
+        bytes = apk.getValue("size").jsonPrimitive.long,
+        sha256 = apk.getValue("sha256").jsonPrimitive.content,
+        notesZh = notesZh,
+        notesEn = notesEn
+    )
+}
+
 internal fun checkRelease(): AndroidRelease = fetch("$RELEASES/latest/download/latest.json") { conn ->
     val text = conn.inputStream.bufferedReader().use { reader ->
         val buffer = CharArray(65537)
@@ -68,11 +100,7 @@ internal fun checkRelease(): AndroidRelease = fetch("$RELEASES/latest/download/l
         require(count < buffer.size)
         String(buffer, 0, count)
     }
-    val manifest = JSONObject(text)
-    val assets = manifest.getJSONArray("assets")
-    val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.single { it.getString("name") == APK }
-    // Derive the URL from a validated tag. Never follow an arbitrary link supplied in the manifest.
-    AndroidRelease(manifest.getString("version"), apk.getLong("size"), apk.getString("sha256"))
+    parseAndroidManifest(text)
 }
 
 @Suppress("DEPRECATION")
@@ -93,6 +121,7 @@ private fun verifyIdentity(context: Context, file: File, release: AndroidRelease
 
 internal suspend fun downloadUpdate(context: Context, release: AndroidRelease, progress: (Int) -> Unit): File {
     val directory = File(context.cacheDir, "verified-updates").apply { mkdirs() }
+    directory.listFiles()?.filter { it.name.startsWith("update-") }?.forEach { it.delete() }
     val part = File.createTempFile("update-", ".apk", directory)
     val digest = MessageDigest.getInstance("SHA-256")
     var total = 0L
@@ -126,6 +155,7 @@ internal suspend fun downloadUpdate(context: Context, release: AndroidRelease, p
         verifyIdentity(context, part, release)
         currentCoroutineContext().ensureActive()
         val apk = File(directory, "FastDesk.apk")
+        if (apk.exists()) apk.delete()
         check(part.renameTo(apk))
         return apk
     } finally {

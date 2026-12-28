@@ -80,6 +80,11 @@ import { DeviceGroupPanel, type Group } from "./DeviceGroupPanel";
 import { AgentSettings } from "./AgentSettings";
 import { ReleaseNotes } from "./ReleaseNotes";
 import { JoinRequestDialog } from "./JoinRequestDialog";
+import {
+  MacPermissionModal,
+  type MacPermKind,
+  type MacPermModalMode,
+} from "./components/MacPermissionModal";
 import { PortForwardPanel, activeCount, type ForwardView } from "./PortForwardPanel";
 import LiquidTabs from "./components/LiquidTabs";
 import FastDeskLogo from "./components/FastDeskLogo";
@@ -960,6 +965,18 @@ export default function ConsoleView({
   const [showPassphrase, setShowPassphrase] = useState(false);
   const [keyStrength, setKeyStrength] = useState<PassphraseStrength | null>(null);
   const [hostStatus, setHostStatus] = useState<LocalHostStatus | null>(null);
+  const [permModalOpen, setPermModalOpen] = useState(false);
+  const [permModalMode, setPermModalMode] = useState<MacPermModalMode>("guide");
+  const [permOpenedKinds, setPermOpenedKinds] = useState<{
+    screen: boolean;
+    accessibility: boolean;
+  }>({ screen: false, accessibility: false });
+  const hostStatusRef = useRef<LocalHostStatus | null>(null);
+  hostStatusRef.current = hostStatus;
+  const permOpenedRef = useRef(permOpenedKinds);
+  permOpenedRef.current = permOpenedKinds;
+  const prevMacPermsRef = useRef<{ screen: boolean; accessibility: boolean } | null>(null);
+  const permRelaunchCheckedRef = useRef(false);
 
   // Self-Update state
   const [appVer, setAppVer] = useState<AppVersionInfo | null>(null);
@@ -969,6 +986,13 @@ export default function ConsoleView({
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
+  const updateCheckingRef = useRef(false);
+  const updateInstallingRef = useRef(false);
+  const lastUpdateCheckOkAtRef = useRef(0);
+  const lastUpdateCheckFailAtRef = useRef(0);
+  const checkAppUpdateRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
+  updateCheckingRef.current = updateChecking;
+  updateInstallingRef.current = updateInstalling;
 
   // Last session only. The record is kept in memory for fast connections.
   const [connectionEvents, setConnectionEvents] = useState<ConnectStageEvent[]>([]);
@@ -1105,11 +1129,14 @@ export default function ConsoleView({
   }
 
   async function checkAppUpdate(manual = false) {
-    if (updateChecking || updateInstalling) return;
+    if (updateCheckingRef.current || updateInstallingRef.current) return;
+    updateCheckingRef.current = true;
     setUpdateChecking(true);
     setUpdateError("");
     try {
       const res = await invoke<AppUpdateInfo>("check_app_update");
+      lastUpdateCheckOkAtRef.current = Date.now();
+      lastUpdateCheckFailAtRef.current = 0;
       setUpdateInfo(res);
       setLastCheckedTime(new Date().toLocaleTimeString([], { hour12: false }));
       if (manual) {
@@ -1120,15 +1147,18 @@ export default function ConsoleView({
         }
       }
     } catch (e) {
+      lastUpdateCheckFailAtRef.current = Date.now();
       const errMsg = String(e);
       setUpdateError(errMsg);
       if (manual) {
         showToast(tr(`检查更新失败: ${errMsg}`, `Update check failed: ${errMsg}`));
       }
     } finally {
+      updateCheckingRef.current = false;
       setUpdateChecking(false);
     }
   }
+  checkAppUpdateRef.current = checkAppUpdate;
 
   async function handleInstallUpdate() {
     if (updateInstalling) return;
@@ -1413,6 +1443,9 @@ export default function ConsoleView({
     }
   }
 
+  const MAC_PERM_RELAUNCH_STORAGE_KEY = "fastdesk_mac_perm_relaunch_ts";
+  const MAC_PERM_RELAUNCH_TTL_MS = 180_000;
+
   async function refreshLocalHostStatus() {
     try {
       const hs = await invoke<LocalHostStatus>("get_local_host_status");
@@ -1420,6 +1453,37 @@ export default function ConsoleView({
     } catch {
       // ignore outside tauri
     }
+  }
+
+  function handleOpenSystemPermission(kind: MacPermKind) {
+    const nextOpened = {
+      screen: permOpenedRef.current.screen || kind === "screen",
+      accessibility: permOpenedRef.current.accessibility || kind === "accessibility",
+    };
+    permOpenedRef.current = nextOpened;
+    setPermOpenedKinds(nextOpened);
+    const hs = hostStatusRef.current;
+    const screenReady = Boolean(hs?.screen_recording_granted) || nextOpened.screen;
+    const accReady = Boolean(hs?.accessibility_granted) || nextOpened.accessibility;
+    setPermModalMode(screenReady && accReady ? "restart" : "guide");
+    setPermModalOpen(true);
+    invoke("open_system_permission", { kind }).catch(() => {});
+  }
+
+  function handlePermissionRelaunch() {
+    try {
+      localStorage.setItem(MAC_PERM_RELAUNCH_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
+    invoke("relaunch_app").catch((e) => {
+      try {
+        localStorage.removeItem(MAC_PERM_RELAUNCH_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      showToast(tr(`重启失败: ${String(e)}`, `Relaunch failed: ${String(e)}`));
+    });
   }
 
   useEffect(() => {
@@ -1638,9 +1702,31 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    const UPDATE_REFRESH_MS = 2 * 60 * 60 * 1000;
+    const UPDATE_RETRY_MS = 2 * 60 * 1000;
+    const maybeCheckUpdate = () => {
+      if (updateCheckingRef.current || updateInstallingRef.current) return;
+      const now = Date.now();
+      if (lastUpdateCheckOkAtRef.current > 0) {
+        if (now - lastUpdateCheckOkAtRef.current >= UPDATE_REFRESH_MS) {
+          void checkAppUpdateRef.current(false);
+        }
+      } else if (now - lastUpdateCheckFailAtRef.current >= UPDATE_RETRY_MS) {
+        void checkAppUpdateRef.current(false);
+      }
+    };
+
     const bgCheckTimer = setTimeout(() => {
-      checkAppUpdate(false);
+      void checkAppUpdateRef.current(false);
     }, 2200);
+    const bgRetryTimer = setTimeout(() => {
+      if (lastUpdateCheckOkAtRef.current === 0) {
+        void checkAppUpdateRef.current(false);
+      }
+    }, 60_000);
+    const periodicUpdateTimer = window.setInterval(() => {
+      maybeCheckUpdate();
+    }, UPDATE_REFRESH_MS);
 
     const t = setInterval(async () => {
       try {
@@ -1666,7 +1752,27 @@ export default function ConsoleView({
     }, 8000);
 
     const onFocusRefresh = () => {
-      if (document.hidden || connectingRef.current || telemetryActiveRef.current) return;
+      if (document.hidden) return;
+      const hs = hostStatusRef.current;
+      if (
+        hs?.os === "macos" &&
+        (hs.screen_recording_granted === false || hs.accessibility_granted === false)
+      ) {
+        void refreshLocalHostStatus();
+        const screenReady = Boolean(hs.screen_recording_granted) || permOpenedRef.current.screen;
+        const accReady =
+          Boolean(hs.accessibility_granted) || permOpenedRef.current.accessibility;
+        if (
+          (permOpenedRef.current.screen || permOpenedRef.current.accessibility) &&
+          screenReady &&
+          accReady
+        ) {
+          setPermModalMode("restart");
+          setPermModalOpen(true);
+        }
+      }
+      if (connectingRef.current || telemetryActiveRef.current) return;
+      maybeCheckUpdate();
       const now = Date.now();
       if (now - lastAutoRefreshTsRef.current < 3000) return;
       lastAutoRefreshTsRef.current = now;
@@ -1679,6 +1785,7 @@ export default function ConsoleView({
     };
     const onOnlineRefresh = () => {
       if (connectingRef.current) return;
+      maybeCheckUpdate();
       lastAutoRefreshTsRef.current = Date.now();
       refreshDevicesRef.current(true, true).catch(() => {});
       refreshLocalHostStatus();
@@ -1690,10 +1797,12 @@ export default function ConsoleView({
     return () => {
       clearInterval(t);
       window.clearInterval(idlePeerRefresh);
+      window.clearInterval(periodicUpdateTimer);
       window.removeEventListener("focus", onFocusRefresh);
       document.removeEventListener("visibilitychange", onVisibilityRefresh);
       window.removeEventListener("online", onOnlineRefresh);
       clearTimeout(bgCheckTimer);
+      clearTimeout(bgRetryTimer);
       if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
       if (latencyBadgeTimer.current) window.clearTimeout(latencyBadgeTimer.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -1715,6 +1824,75 @@ export default function ConsoleView({
       .then(setKeyStrength)
       .catch(() => {});
   }, [wsConfig.passphrase]);
+
+  useEffect(() => {
+    if (hostStatus?.os !== "macos") return;
+    if (
+      typeof hostStatus.screen_recording_granted !== "boolean" ||
+      typeof hostStatus.accessibility_granted !== "boolean"
+    ) {
+      return;
+    }
+    const screen = hostStatus.screen_recording_granted;
+    const accessibility = hostStatus.accessibility_granted;
+
+    if (!permRelaunchCheckedRef.current) {
+      permRelaunchCheckedRef.current = true;
+      try {
+        const raw = localStorage.getItem(MAC_PERM_RELAUNCH_STORAGE_KEY);
+        if (raw) {
+          localStorage.removeItem(MAC_PERM_RELAUNCH_STORAGE_KEY);
+          const ts = Number(raw);
+          if (Number.isFinite(ts) && Date.now() - ts <= MAC_PERM_RELAUNCH_TTL_MS) {
+            setPermModalMode(screen && accessibility ? "done" : "retry");
+            setPermModalOpen(true);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    const prev = prevMacPermsRef.current;
+    prevMacPermsRef.current = { screen, accessibility };
+    if (!prev) return;
+
+    const screenImproved = !prev.screen && screen;
+    const accImproved = !prev.accessibility && accessibility;
+    if (screen && accessibility && (screenImproved || accImproved)) {
+      setPermModalMode("done");
+      setPermModalOpen(true);
+    } else if ((screenImproved || accImproved) && (!screen || !accessibility)) {
+      setPermModalMode("restart");
+      setPermModalOpen(true);
+    }
+  }, [
+    hostStatus?.os,
+    hostStatus?.screen_recording_granted,
+    hostStatus?.accessibility_granted,
+  ]);
+
+  useEffect(() => {
+    if (hostStatus?.os !== "macos") return;
+    const missing =
+      hostStatus.screen_recording_granted === false ||
+      hostStatus.accessibility_granted === false;
+    if (!missing) return;
+    if (!permModalOpen && !permOpenedKinds.screen && !permOpenedKinds.accessibility) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void refreshLocalHostStatus();
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [
+    hostStatus?.os,
+    hostStatus?.screen_recording_granted,
+    hostStatus?.accessibility_granted,
+    permModalOpen,
+    permOpenedKinds.screen,
+    permOpenedKinds.accessibility,
+  ]);
 
   useEffect(() => {
     if (!wsConfig.host_mode_enabled) return;
@@ -3533,15 +3711,11 @@ export default function ConsoleView({
                                   {tr("屏幕录制（传输画面）", "Screen Recording (Stream video)")}
                                 </span>
                                 {hostStatus.screen_recording_granted ? (
-                                  <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
+                                  <span className="fd-perm-ok">{tr("已完成", "Done")}</span>
                                 ) : (
                                   <button
                                     className="fd-btn-sm"
-                                    onClick={() =>
-                                      invoke("open_system_permission", {
-                                        kind: "screen",
-                                      }).catch(() => {})
-                                    }
+                                    onClick={() => handleOpenSystemPermission("screen")}
                                   >
                                     {tr("前往开启", "Enable")}
                                   </button>
@@ -3557,15 +3731,11 @@ export default function ConsoleView({
                                   {tr("辅助功能（远程键鼠控制）", "Accessibility (Mouse & keyboard)")}
                                 </span>
                                 {hostStatus.accessibility_granted ? (
-                                  <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
+                                  <span className="fd-perm-ok">{tr("已完成", "Done")}</span>
                                 ) : (
                                   <button
                                     className="fd-btn-sm"
-                                    onClick={() =>
-                                      invoke("open_system_permission", {
-                                        kind: "accessibility",
-                                      }).catch(() => {})
-                                    }
+                                    onClick={() => handleOpenSystemPermission("accessibility")}
                                   >
                                     {tr("前往开启", "Enable")}
                                   </button>
@@ -3582,11 +3752,7 @@ export default function ConsoleView({
                               <button
                                 className="fd-btn-primary"
                                 style={{ height: 27, padding: "0 10px", fontSize: "var(--fs-sm)", flexShrink: 0 }}
-                                onClick={() =>
-                                  invoke("relaunch_app").catch((e) =>
-                                    showToast(tr(`重启失败: ${String(e)}`, `Relaunch failed: ${String(e)}`))
-                                  )
-                                }
+                                onClick={() => handlePermissionRelaunch()}
                               >
                                 <RefreshCw size={11.5} />
                                 <span>{tr("重启 FastDesk", "Restart FastDesk")}</span>
@@ -3694,6 +3860,7 @@ export default function ConsoleView({
                       >
                         <ArrowUpCircle size={14.5} strokeWidth={1.7} />
                         <span>{tr("检查更新", "Updates")}</span>
+                        {updateInfo?.update_available && <span className="fd-update-dot-inline" />}
                       </button>
                     </div>
                   </section>
@@ -3768,7 +3935,11 @@ export default function ConsoleView({
                         <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                           <button
                             className="fd-btn-sm"
-                            onClick={() => openSettings("host")}
+                            onClick={() => {
+                              setPermModalMode("guide");
+                              setPermModalOpen(true);
+                              void refreshLocalHostStatus();
+                            }}
                           >
                             {tr("前往开启", "Enable")}
                           </button>
@@ -5469,15 +5640,11 @@ export default function ConsoleView({
                                 </HelpTip>
                               </div>
                               {hostStatus.screen_recording_granted ? (
-                                <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
+                                <span className="fd-perm-ok">{tr("已完成", "Done")}</span>
                               ) : (
                                 <button
                                   className="fd-btn-sm"
-                                  onClick={() =>
-                                    invoke("open_system_permission", {
-                                      kind: "screen",
-                                    }).catch(() => {})
-                                  }
+                                  onClick={() => handleOpenSystemPermission("screen")}
                                 >
                                   {tr("前往开启", "Enable")}
                                 </button>
@@ -5492,15 +5659,11 @@ export default function ConsoleView({
                                 </HelpTip>
                               </div>
                               {hostStatus.accessibility_granted ? (
-                                <span className="fd-perm-ok">{tr("已开启", "Granted")}</span>
+                                <span className="fd-perm-ok">{tr("已完成", "Done")}</span>
                               ) : (
                                 <button
                                   className="fd-btn-sm"
-                                  onClick={() =>
-                                    invoke("open_system_permission", {
-                                      kind: "accessibility",
-                                    }).catch(() => {})
-                                  }
+                                  onClick={() => handleOpenSystemPermission("accessibility")}
                                 >
                                   {tr("前往开启", "Enable")}
                                 </button>
@@ -5519,11 +5682,7 @@ export default function ConsoleView({
                                 <button
                                   className="fd-btn-primary"
                                   style={{ height: 27, fontSize: "var(--fs-sm)" }}
-                                  onClick={() =>
-                                    invoke("relaunch_app").catch((e) =>
-                                      showToast(tr(`重启失败: ${String(e)}`, `Relaunch failed: ${String(e)}`))
-                                    )
-                                  }
+                                  onClick={() => handlePermissionRelaunch()}
                                 >
                                   <RefreshCw size={11.5} />
                                   <span>{tr("重启生效", "Restart")}</span>
@@ -6208,7 +6367,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("版本", "Version")}</span>
                               <span className="fd-mono fd-settings-sub">
-                                FastDesk v{appVer?.version || "0.3.28"}
+                                FastDesk v{appVer?.version || "0.3.29"}
                               </span>
                               {localBuild}
                             </div>
@@ -6741,7 +6900,7 @@ export default function ConsoleView({
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <strong style={{ fontSize: "var(--fs-md)" }}>FastDesk</strong>
                         <span className="fd-status-chip fd-mono">
-                          v{appVer?.version || updateInfo?.current_version || "0.3.28"}
+                          v{appVer?.version || updateInfo?.current_version || "0.3.29"}
                         </span>
                         <span className={`fd-status-chip ${appVer?.is_installed_app ? "ok" : ""}`}>
                           {appVer?.is_installed_app ? tr("已安装应用", "Installed") : tr("独立运行", "Standalone")}
@@ -6840,8 +6999,8 @@ export default function ConsoleView({
                         <CheckCircle2 size={15} className="fd-ok-icon" />
                         <span style={{ fontWeight: "var(--fw-strong)" }}>
                           {tr(
-                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.28"}）`,
-                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.28"})`
+                            `已是最新版本（v${updateInfo?.latest_version || appVer?.version || "0.3.29"}）`,
+                            `Up to date (v${updateInfo?.latest_version || appVer?.version || "0.3.29"})`
                           )}
                         </span>
                       </div>
@@ -6986,6 +7145,18 @@ export default function ConsoleView({
         )}
       </main>
       <JoinRequestDialog tr={tr} data={directory} onUpdated={updateDirectory} />
+      <MacPermissionModal
+        tr={tr}
+        open={permModalOpen && hostStatus?.os === "macos"}
+        mode={permModalMode}
+        screenGranted={Boolean(hostStatus?.screen_recording_granted)}
+        accessibilityGranted={Boolean(hostStatus?.accessibility_granted)}
+        openedScreen={permOpenedKinds.screen}
+        openedAccessibility={permOpenedKinds.accessibility}
+        onOpenSystemPermission={handleOpenSystemPermission}
+        onRestartApp={handlePermissionRelaunch}
+        onClose={() => setPermModalOpen(false)}
+      />
     </div>
   );
 }

@@ -453,6 +453,22 @@ impl Trial {
     }
 }
 
+/// Compute packet loss percent across a `try_out` window excluding QUIC DPLPMTUD MTU probes.
+/// On 1280-MTU tunnels (Tailscale, WireGuard, cellular, VPNs), DPLPMTUD drops ~9 oversized probes
+/// by design with zero real packet loss; counting them causes ~13% fake loss and rejects direct.
+fn non_probe_loss_percent(
+    before: (u64, u64, u64, u64),
+    after: (u64, u64, u64, u64),
+) -> u32 {
+    let before_sent = before.0.saturating_sub(before.1);
+    let after_sent = after.0.saturating_sub(after.1);
+    let before_lost = before.2.saturating_sub(before.3);
+    let after_lost = after.2.saturating_sub(after.3);
+    let sent = after_sent.saturating_sub(before_sent).max(1);
+    let lost = after_lost.saturating_sub(before_lost).min(sent);
+    (lost * 100 / sent) as u32
+}
+
 /// Sends about half a megabit within a second and looks at what arrives.
 async fn try_out(conn: &Connection) -> Option<Trial> {
     let read = |id| {
@@ -467,9 +483,21 @@ async fn try_out(conn: &Connection) -> Option<Trial> {
     }
     tokio::time::sleep((read(id)?.rtt * 2).clamp(Duration::from_millis(150), Duration::from_millis(900))).await;
     let after = read(id)?;
-    let sent = after.sent_packets.saturating_sub(before.sent_packets).max(1);
-    let lost = after.lost_packets.saturating_sub(before.lost_packets);
-    Some(Trial { rtt_ms: after.rtt.as_millis().max(1) as u32, lost_percent: (lost * 100 / sent) as u32 })
+    let lost_percent = non_probe_loss_percent(
+        (
+            before.sent_packets,
+            before.sent_plpmtud_probes,
+            before.lost_packets,
+            before.lost_plpmtud_probes,
+        ),
+        (
+            after.sent_packets,
+            after.sent_plpmtud_probes,
+            after.lost_packets,
+            after.lost_plpmtud_probes,
+        ),
+    );
+    Some(Trial { rtt_ms: after.rtt.as_millis().max(1) as u32, lost_percent })
 }
 
 /// Opens a path through the routers on both sides and tries it out.
@@ -741,5 +769,17 @@ mod tests {
         assert_eq!(target.tailscale().iter().map(SocketAddr::port).collect::<Vec<_>>(), [2, 4]);
         assert_eq!(target.direct.len(), 4);
         assert!(target.relay.is_some());
+    }
+
+    #[test]
+    fn plpmtud_probe_losses_do_not_reject_1280_mtu_direct_paths() {
+        // 60 test datagrams + 9 dropped DPLPMTUD probes -> 0% real loss, passes Trial::beats().
+        let lost = non_probe_loss_percent((5, 0, 0, 0), (74, 9, 9, 9));
+        assert_eq!(lost, 0);
+        assert!(Trial { rtt_ms: 8, lost_percent: lost }.beats(Some(150)));
+        // Real packet loss (6/60 = 10%) plus 9 dropped probes still fails Trial::beats().
+        let real_lost = non_probe_loss_percent((5, 0, 0, 0), (74, 9, 15, 9));
+        assert_eq!(real_lost, 10);
+        assert!(!Trial { rtt_ms: 8, lost_percent: real_lost }.beats(Some(150)));
     }
 }

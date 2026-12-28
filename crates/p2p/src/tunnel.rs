@@ -319,6 +319,10 @@ fn side_subnets(
 }
 
 const PHYSICAL_PREFERENCE_MARGIN_MS: u32 = 30;
+/// HTTP CONNECT system proxies disable Relay QUIC and UDP relay and suffer severe
+/// TCP head-of-line stalls under jitter. Only prefer `SystemProxy` over a working
+/// `PhysicalBypass` when the physical NIC is genuinely congested or unreachable.
+const PHYSICAL_OVER_PROXY_MARGIN_MS: u32 = 120;
 const DEFAULT_OVER_PROXY_MARGIN_MS: u32 = 25;
 
 fn choose_best_relay_route(
@@ -341,7 +345,11 @@ fn choose_best_relay_route(
 
     match (phys_score, best_alt) {
         (Some(phys), Some((alt_choice, alt_score))) => {
-            if alt_score.saturating_add(PHYSICAL_PREFERENCE_MARGIN_MS) < phys {
+            let margin = match alt_choice {
+                RelayTransportChoice::SystemProxy => PHYSICAL_OVER_PROXY_MARGIN_MS,
+                _ => PHYSICAL_PREFERENCE_MARGIN_MS,
+            };
+            if alt_score.saturating_add(margin) < phys {
                 alt_choice
             } else {
                 RelayTransportChoice::PhysicalBypass
@@ -353,8 +361,9 @@ fn choose_best_relay_route(
     }
 }
 
-/// Perform a two-shot keep-alive probe (`cold` TCP+TLS setup + `warm` keep-alive RTT)
-/// so high-loss/congested paths are clearly distinguished from clean low-RTT paths.
+/// Perform a multi-shot keep-alive probe (`cold` TCP+TLS setup + median of up to 3 `warm`
+/// keep-alive RTTs) so a single transient latency spike on the physical NIC does not
+/// falsely flip relay traffic onto an HTTP CONNECT proxy.
 async fn probe_relay_path_score(
     url: &RelayUrl,
     proxy_url: Option<&reqwest::Url>,
@@ -385,9 +394,20 @@ async fn probe_relay_path_score(
         (url.as_str().to_string(), (t0.elapsed().as_millis() as u32).max(1))
     };
 
-    let warm_ms = send_relay_probe_get(&client, &target)
-        .await
-        .unwrap_or_else(|| cold_ms.saturating_mul(2));
+    let mut warm_samples: Vec<u32> = Vec::with_capacity(3);
+    for _ in 0..3 {
+        if let Some(ms) = send_relay_probe_get(&client, &target).await {
+            warm_samples.push(ms);
+        } else {
+            break;
+        }
+    }
+    let warm_ms = if warm_samples.is_empty() {
+        cold_ms.saturating_mul(2)
+    } else {
+        warm_samples.sort_unstable();
+        warm_samples[warm_samples.len() / 2]
+    };
     Some(warm_ms.saturating_add(cold_ms / 4).max(1))
 }
 
@@ -467,10 +487,52 @@ fn start_udp_relay(
 }
 
 /// The address of a device at a relay over UDP, if both are there.
-async fn at_udp_relay(relay: Option<&Arc<UdpRelay>>, device: &EndpointId) -> Option<TransportAddr> {
+async fn at_udp_relay_bounded(
+    relay: Option<&Arc<UdpRelay>>,
+    device: &EndpointId,
+    max_wait: Duration,
+    require_ready: bool,
+) -> Option<TransportAddr> {
     let relay = relay?;
-    let link = tokio::time::timeout(Duration::from_millis(500), relay.find(device)).await.ok()?.ok()??;
+    if require_ready && relay.status() != fastdesk_udp_relay::Status::Ready {
+        return None;
+    }
+    let link = tokio::time::timeout(max_wait, relay.find(device))
+        .await
+        .ok()?
+        .ok()??;
     Some(TransportAddr::Custom(relay.address(link)))
+}
+
+async fn at_udp_relay(relay: Option<&Arc<UdpRelay>>, device: &EndpointId) -> Option<TransportAddr> {
+    at_udp_relay_bounded(relay, device, Duration::from_millis(500), false).await
+}
+
+/// Only wrap physical/public/LAN IPv4 targets on `FastDeskPhysTransport` (`IP_BOUND_IF`).
+/// Tailscale CGNAT (`100.64.0.0/10`) and proxy fake-IPs (`198.18.0.0/15`) can only be
+/// reached via their tunnel interfaces (`TransportAddr::Ip`), never out the physical NIC.
+fn should_encode_phys_ipv4(ip: Ipv4Addr) -> bool {
+    fastdesk_transport::net_bypass::is_usable_physical_ipv4(ip)
+}
+
+/// How long to let `iroh` finish a fast direct promotion before sending `ClientHello`.
+/// Keep `Auto` short (250 ms) so `ClientHello` and host setup (unlock / virtual display)
+/// pipeline in parallel with ongoing hole-punching; the desktop client re-checks the live
+/// QUIC path right after `ServerHello` and before opening the stream window.
+/// Returns `Duration::ZERO` immediately for `RelayOnly` or when `punch_blocked` is known.
+pub(crate) fn direct_settle_budget(
+    dial_mode: TunnelDialMode,
+    _relay_rtt_ms: Option<u32>,
+    punch_blocked: bool,
+) -> Duration {
+    if dial_mode == TunnelDialMode::RelayOnly || punch_blocked {
+        return Duration::ZERO;
+    }
+    match dial_mode {
+        TunnelDialMode::Auto => Duration::from_millis(250),
+        TunnelDialMode::DirectPreferred => Duration::from_millis(900),
+        TunnelDialMode::RelayOnly => Duration::ZERO,
+    }
 }
 
 async fn select_custom_or_default_relay(
@@ -748,11 +810,21 @@ impl P2pNode {
                     _ => {
                         if let Some(ref probe_u) = probe_target_url {
                             let phys_u = phys_candidate.as_ref().map(|p| p.url.clone());
+                            let phys_nic = bypass.primary_nic.clone();
                             let sys_u = system_proxy.clone();
                             let (phys_score, default_score, proxy_score) = tokio::join!(
                                 async {
-                                    if let Some(ref pu) = phys_u {
-                                        probe_relay_path_score(probe_u, Some(pu)).await
+                                    if phys_u.is_some() {
+                                        if probe_u.scheme().eq_ignore_ascii_case("http") {
+                                            if let (Some(ref nic), Ok(req_u)) =
+                                                (&phys_nic, reqwest::Url::parse(probe_u.as_str()))
+                                            {
+                                                if let Some(s) = crate::relay_proxy::probe_http_path_via_physical_nic(&req_u, nic).await {
+                                                    return Some(s);
+                                                }
+                                            }
+                                        }
+                                        probe_relay_path_score(probe_u, phys_u.as_ref()).await
                                     } else {
                                         None
                                     }
@@ -1561,7 +1633,9 @@ impl P2pNode {
                     addrs.push(TransportAddr::Ip(sa));
                     if use_phys {
                         if let SocketAddr::V4(v4) = sa {
-                            addrs.push(TransportAddr::Custom(encode_phys_addr(v4)));
+                            if should_encode_phys_ipv4(*v4.ip()) {
+                                addrs.push(TransportAddr::Custom(encode_phys_addr(v4)));
+                            }
                         }
                     }
                 }
@@ -2685,6 +2759,7 @@ impl P2pNode {
             direct_addrs,
             relay_url,
             dial_mode,
+            false,
             &|_| {},
         )
         .await
@@ -2696,6 +2771,7 @@ impl P2pNode {
         direct_addrs: &[String],
         relay_url: Option<&str>,
         dial_mode: TunnelDialMode,
+        punch_blocked: bool,
         on_path: &(dyn Fn(&TunnelPathStatus) + Sync),
     ) -> Result<DialedCoreConnection, String> {
         let host_ep: EndpointId = host_endpoint_id_str
@@ -2724,7 +2800,20 @@ impl P2pNode {
             }
             TunnelDialMode::Auto | TunnelDialMode::DirectPreferred => {
                 let mut addrs = self.build_target_addrs(direct_addrs, relay_url);
-                addrs.extend(at_udp_relay(self.udp_relay.as_ref(), &host_ep).await);
+                let udp_wait = if direct_addrs.is_empty() {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_millis(160)
+                };
+                addrs.extend(
+                    at_udp_relay_bounded(
+                        self.udp_relay.as_ref(),
+                        &host_ep,
+                        udp_wait,
+                        !direct_addrs.is_empty(),
+                    )
+                    .await,
+                );
                 let target_addr = EndpointAddr::from_parts(host_ep, addrs);
                 let conn = tokio::time::timeout(
                     Duration::from_secs(8),
@@ -2739,14 +2828,11 @@ impl P2pNode {
 
         let mut status = inspect_connection_path(&conn);
         on_path(&status);
-        let settle_ticks = match dial_mode {
-            TunnelDialMode::DirectPreferred => 16,
-            TunnelDialMode::Auto => 12,
-            TunnelDialMode::RelayOnly => 0,
-        };
-        if settle_ticks > 0 && status.is_relay {
-            for _ in 0..settle_ticks {
-                tokio::time::sleep(Duration::from_millis(60)).await;
+        let settle_budget = direct_settle_budget(dial_mode, status.rtt_ms, punch_blocked);
+        if !settle_budget.is_zero() && status.is_relay {
+            let settle_started = Instant::now();
+            while settle_started.elapsed() < settle_budget && conn.close_reason().is_none() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 let next = inspect_connection_path(&conn);
                 if next.link_mode != status.link_mode || next.rtt_ms != status.rtt_ms {
                     on_path(&next);
@@ -3735,6 +3821,45 @@ mod tests {
         assert_eq!(
             choose_best_relay_route(None, None, None),
             RelayTransportChoice::DefaultRoute
+        );
+        // Healthy physical NIC keeps direct QUIC/UDP relay over a slightly faster HTTP proxy
+        // that disables Relay QUIC and risks head-of-line stalls.
+        assert_eq!(
+            choose_best_relay_route(Some(210), None, Some(165)),
+            RelayTransportChoice::PhysicalBypass
+        );
+    }
+
+    #[test]
+    fn phys_ipv4_filter_excludes_tailscale_and_proxy_fake_ips() {
+        assert!(should_encode_phys_ipv4(Ipv4Addr::new(143, 89, 147, 100)));
+        assert!(should_encode_phys_ipv4(Ipv4Addr::new(10, 79, 19, 223)));
+        assert!(!should_encode_phys_ipv4(Ipv4Addr::new(100, 126, 239, 125)));
+        assert!(!should_encode_phys_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!should_encode_phys_ipv4(Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn direct_settle_budget_pipelines_auto_and_skips_when_blocked() {
+        assert_eq!(
+            direct_settle_budget(TunnelDialMode::RelayOnly, Some(200), false),
+            Duration::ZERO
+        );
+        assert_eq!(
+            direct_settle_budget(TunnelDialMode::Auto, Some(200), true),
+            Duration::ZERO
+        );
+        assert_eq!(
+            direct_settle_budget(TunnelDialMode::Auto, Some(40), false),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            direct_settle_budget(TunnelDialMode::Auto, Some(540), false),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            direct_settle_budget(TunnelDialMode::DirectPreferred, Some(300), false),
+            Duration::from_millis(900)
         );
     }
 }
