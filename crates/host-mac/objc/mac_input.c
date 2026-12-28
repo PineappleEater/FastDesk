@@ -24,7 +24,12 @@ static CGEventSourceRef get_private_event_source(void) {
     static CGEventSourceRef s_src = NULL;
     static dispatch_once_t s_once;
     dispatch_once(&s_once, ^{
-        s_src = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        // Use CombinedSessionState so synthetic cursor/button updates stay synchronized with
+        // macOS WindowServer's active session cursor instead of desyncing into a ghost cursor.
+        s_src = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+        if (s_src) {
+            CGEventSourceSetLocalEventsSuppressionInterval(s_src, 0.0);
+        }
     });
     return s_src;
 }

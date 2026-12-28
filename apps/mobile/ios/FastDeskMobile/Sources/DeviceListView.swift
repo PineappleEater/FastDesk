@@ -746,7 +746,7 @@ struct DeviceListView: View {
             if let health = try? await RustCoreBridge.fetchHealth(
                 baseURL: tunnel.sidecarBaseURL,
                 trustToken: config.trustToken
-            ), health.media_engine.lowercased() == "paused" {
+            ), health.media_engine?.lowercased() == "paused" {
                 RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
                 errorBanner = mobileActionLabel(
                     "\(peer.hostname) 暂停了远程画面，终端、文件和剪贴板仍可使用。",
