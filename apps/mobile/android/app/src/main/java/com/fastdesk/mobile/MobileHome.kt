@@ -120,7 +120,7 @@ private fun HomeSettings(
                 ThemePreference.SYSTEM -> R.string.home_theme_system
                 ThemePreference.LIGHT -> R.string.home_theme_light
                 ThemePreference.DARK -> R.string.home_theme_dark
-            }), onThemeCycle)
+            }), onClick = onThemeCycle)
             LanguageRow()
             SettingsRow(Icons.Outlined.Gesture, R.string.mobile_shortcuts_gesture_guide) { gestures = true }
             if (gestures) GestureGuide { gestures = false }
