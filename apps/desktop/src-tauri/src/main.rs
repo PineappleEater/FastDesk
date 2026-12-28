@@ -4637,7 +4637,11 @@ async fn execute_route_switch(
             .connect_core_for_peer_via_relay(&core_sess.host_ep_id, target_dial, relay_hint)
             .await?;
         let (new_conn, new_relay_ep, path_st, _) = dialed.into_parts();
-        let path_st = if target_route == RouteKind::P2pDirect && path_st.is_relay {
+        let path_st = if matches!(
+            target_route,
+            RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale
+        ) && path_st.is_relay
+        {
             let waited =
                 fastdesk_p2p::tunnel::wait_for_direct_path(&new_conn, PINNED_DIRECT_WAIT).await;
             if waited.is_relay {
@@ -4645,7 +4649,7 @@ async fn execute_route_switch(
                 if let Some(ep) = new_relay_ep {
                     ep.close().await;
                 }
-                return Err("P2P 直连暂不可用，保持当前线路".into());
+                return Err("直连暂不可用，保持当前线路".into());
             }
             waited
         } else {
