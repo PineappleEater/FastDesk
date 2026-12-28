@@ -579,7 +579,6 @@ impl WinAuxStreamHandle {
             "p2p-direct".into(),
             fps,
             24_000,
-            None,
         );
         if let Ok(mut g) = handle.state.lock() {
             g.is_aux_window = true;
