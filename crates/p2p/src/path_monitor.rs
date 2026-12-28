@@ -48,6 +48,7 @@ pub struct PathMonitorState {
 struct ProbeSlot {
     probe: Option<PrewarmedTunnel>,
     dialing: bool,
+    punched: bool,
     next_dial_at: Instant,
     failures: u32,
     /// When the current probe (or the session connection standing in for it) came up.
@@ -60,6 +61,7 @@ impl ProbeSlot {
         Self {
             probe: None,
             dialing: false,
+            punched: false,
             next_dial_at: now,
             failures: 0,
             up_since: None,
@@ -186,6 +188,7 @@ impl P2pRuntime {
         let now = Instant::now();
         let mut out = HashMap::new();
         let mut to_dial = Vec::new();
+        let mut to_punch = Vec::new();
         let mut closed_probes = Vec::new();
         {
             let mut slots = self.path_monitor.slots.lock().await;
@@ -207,23 +210,30 @@ impl P2pRuntime {
                 {
                     closed_probes.extend(slot.probe.take());
                     slot.up_since = None;
+                    slot.punched = false;
                     slot.next_dial_at = now + REDIAL_AFTER_DROP;
                 }
                 let live = sessions.get(ep).map(Vec::as_slice).unwrap_or(&[]);
                 let report = if let Some(probe) = slot.probe.as_ref() {
                     let mut paths = sample_connection_paths(&probe.conn);
                     merge_session_direct_paths(&mut paths, live);
-                    PeerPathReport {
+                    let up_secs = slot
+                        .up_since
+                        .map(|t| now.duration_since(t).as_secs())
+                        .unwrap_or(0);
+                    let rep = PeerPathReport {
                         state: ProbeState::Up,
                         paths,
-                        up_secs: slot
-                            .up_since
-                            .map(|t| now.duration_since(t).as_secs())
-                            .unwrap_or(0),
+                        up_secs,
                         from_session: false,
                         last_error: None,
                         sampled_at: Some(now),
+                    };
+                    if rep.direct().is_none() && up_secs >= 2 && !slot.punched {
+                        slot.punched = true;
+                        to_punch.push(ep.clone());
                     }
+                    rep
                 } else if let Some((first, rest)) = live.split_first() {
                     let since = *slot.up_since.get_or_insert(now);
                     let mut paths = sample_connection_paths(first);
@@ -238,6 +248,7 @@ impl P2pRuntime {
                     }
                 } else {
                     slot.up_since = None;
+                    slot.punched = false;
                     if !slot.dialing && now >= slot.next_dial_at {
                         slot.dialing = true;
                         to_dial.push(ep.clone());
@@ -266,11 +277,28 @@ impl P2pRuntime {
                 rt.dial_path_probe(ep).await;
             });
         }
+        for ep in to_punch {
+            let rt = Arc::clone(self);
+            tokio::spawn(async move {
+                rt.punch_path_probe(ep).await;
+            });
+        }
 
         if let Ok(mut reports) = self.path_monitor.reports.lock() {
             *reports = out.clone();
         }
         out
+    }
+
+    async fn punch_path_probe(self: Arc<Self>, ep: String) {
+        let Some(keys) = self.workspace_keys().await else {
+            return;
+        };
+        let (direct_addrs, relay_url, _) = self.peer_dial_hints_full(&ep).await;
+        let _ = self
+            .node
+            .attempt_birthday_punch(&ep, &direct_addrs, relay_url.as_deref(), &keys.auth_key)
+            .await;
     }
 
     async fn dial_path_probe(self: Arc<Self>, ep: String) {
@@ -289,6 +317,7 @@ impl P2pRuntime {
                 if slot.probe.is_none() {
                     slot.probe = Some(pw);
                     slot.up_since = Some(Instant::now());
+                    slot.punched = false;
                     slot.failures = 0;
                     slot.last_error = None;
                 }

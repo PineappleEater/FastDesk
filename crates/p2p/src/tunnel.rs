@@ -515,24 +515,24 @@ fn should_encode_phys_ipv4(ip: Ipv4Addr) -> bool {
     fastdesk_transport::net_bypass::is_usable_physical_ipv4(ip)
 }
 
-/// How long to let `iroh` finish CallMeMaybe + DISCO + QUIC path validation before locking
-/// in a relay path. Returns `Duration::ZERO` immediately if direct punching is already known
-/// to be blocked or the caller requested `RelayOnly`.
+/// How long to let `iroh` finish a fast direct promotion before sending `ClientHello`.
+/// Keep `Auto` short (250 ms) so `ClientHello` and host setup (unlock / virtual display)
+/// pipeline in parallel with ongoing hole-punching; the desktop client re-checks the live
+/// QUIC path right after `ServerHello` and before opening the stream window.
+/// Returns `Duration::ZERO` immediately for `RelayOnly` or when `punch_blocked` is known.
 pub(crate) fn direct_settle_budget(
     dial_mode: TunnelDialMode,
-    relay_rtt_ms: Option<u32>,
+    _relay_rtt_ms: Option<u32>,
     punch_blocked: bool,
 ) -> Duration {
     if dial_mode == TunnelDialMode::RelayOnly || punch_blocked {
         return Duration::ZERO;
     }
-    let rtt = relay_rtt_ms.unwrap_or(150);
-    let ms = match dial_mode {
-        TunnelDialMode::Auto => rtt.saturating_mul(6).clamp(1500, 3000),
-        TunnelDialMode::DirectPreferred => rtt.saturating_mul(7).clamp(2200, 3600),
-        TunnelDialMode::RelayOnly => 0,
-    };
-    Duration::from_millis(ms as u64)
+    match dial_mode {
+        TunnelDialMode::Auto => Duration::from_millis(250),
+        TunnelDialMode::DirectPreferred => Duration::from_millis(900),
+        TunnelDialMode::RelayOnly => Duration::ZERO,
+    }
 }
 
 async fn select_custom_or_default_relay(
@@ -3840,7 +3840,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_settle_budget_scales_with_relay_rtt_and_skips_when_blocked() {
+    fn direct_settle_budget_pipelines_auto_and_skips_when_blocked() {
         assert_eq!(
             direct_settle_budget(TunnelDialMode::RelayOnly, Some(200), false),
             Duration::ZERO
@@ -3851,19 +3851,15 @@ mod tests {
         );
         assert_eq!(
             direct_settle_budget(TunnelDialMode::Auto, Some(40), false),
-            Duration::from_millis(1500)
+            Duration::from_millis(250)
         );
         assert_eq!(
-            direct_settle_budget(TunnelDialMode::Auto, Some(300), false),
-            Duration::from_millis(1800)
-        );
-        assert_eq!(
-            direct_settle_budget(TunnelDialMode::Auto, Some(800), false),
-            Duration::from_millis(3000)
+            direct_settle_budget(TunnelDialMode::Auto, Some(540), false),
+            Duration::from_millis(250)
         );
         assert_eq!(
             direct_settle_budget(TunnelDialMode::DirectPreferred, Some(300), false),
-            Duration::from_millis(2200)
+            Duration::from_millis(900)
         );
     }
 }
