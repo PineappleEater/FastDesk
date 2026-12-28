@@ -394,7 +394,10 @@ pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
     val.get("ok").and_then(|v| v.as_bool()) == Some(true)
         && (val.get("host_managed").and_then(|v| v.as_bool()) == Some(true)
             || val.get("apollo_managed").and_then(|v| v.as_bool()) == Some(true)
-            || val.get("media_engine").and_then(|v| v.as_str()) == Some("fastdesk-host"))
+            || matches!(
+                val.get("media_engine").and_then(|v| v.as_str()),
+                Some("fastdesk-host" | "fastdesk-core")
+            ))
 }
 
 /// Zero-browser silent pairing via FastDesk Sidecar (:27995) + FastDesk Native Host (:37989).

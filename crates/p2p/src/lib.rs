@@ -313,10 +313,22 @@ impl P2pRuntime {
         }
     }
 
+    pub fn has_core_dispatcher(&self) -> bool {
+        self.core_dispatcher
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|_| ()))
+            .is_some()
+    }
+
     pub async fn refresh_local_media_status(&self) -> (bool, &'static str, u16) {
-        let st = tokio::task::spawn_blocking(detect_local_media_status)
-            .await
-            .unwrap_or((false, "none", 37989));
+        let st = if self.has_core_dispatcher() {
+            (true, "fastdesk-core", 37989)
+        } else {
+            tokio::task::spawn_blocking(detect_local_media_status)
+                .await
+                .unwrap_or((false, "none", 37989))
+        };
         *self.local_media_port.lock().await = st.2;
         let changed = {
             let mut prev = self.last_announced_media.lock().await;
@@ -1863,5 +1875,13 @@ mod tests {
         let (addrs, relay) = rt.peer_dial_hints(peer_ep).await;
         assert_eq!(addrs, vec!["10.0.0.2:37989".to_string()]);
         assert_eq!(relay.as_deref(), Some(DEFAULT_PUBLIC_RELAY_URL));
+
+        assert!(!rt.has_core_dispatcher());
+        rt.set_core_dispatcher(Some(Arc::new(|_conn, _local_ep| {})));
+        assert!(rt.has_core_dispatcher());
+        let media = rt.refresh_local_media_status().await;
+        assert_eq!(media, (true, "fastdesk-core", 37989));
+        rt.set_core_dispatcher(None);
+        assert!(!rt.has_core_dispatcher());
     }
 }

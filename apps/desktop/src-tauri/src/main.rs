@@ -7278,6 +7278,22 @@ async fn open_stream_window(
 const CORE_RETRY: &str = "core-retry:";
 const CORE_RETRY_FOR: Duration = Duration::from_secs(20);
 
+fn desktop_core_only_error(guest: bool, has_endpoint: bool, core_err: Option<&str>) -> String {
+    if guest {
+        return "临时分享无法连接，请重新邀请".into();
+    }
+    if !has_endpoint {
+        return "未找到远端设备的 FastDesk Core 标识，请确认双方已加入同一工作区并升级至最新版 FastDesk".into();
+    }
+    match core_err {
+        Some(err) if fastdesk_core_proto::session::core_unsupported(err) => {
+            "远端设备不支持 FastDesk Core 原生连接，请升级远端电脑上的 FastDesk 后重试".into()
+        }
+        Some(err) if !err.trim().is_empty() => format!("FastDesk Core 连接失败：{err}"),
+        _ => "FastDesk Core 未能建立连接，请检查网络或升级远端 FastDesk 后重试".into(),
+    }
+}
+
 async fn open_stream_attempt(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -7518,14 +7534,21 @@ async fn open_stream_attempt(
                 .unwrap_or(RouteKind::Auto)
         };
 
-        // FastDesk Core v1 is now the DEFAULT native single-QUIC engine!
-        // Users can opt into Apollo fallback via `use_apollo_fallback`, and older hosts without Core
-        // still automatically fall back to Apollo seamlessly.
-        let use_core_engine = state
-            .workspace_cfg
-            .lock()
-            .map(|c| !c.use_apollo_fallback)
-            .unwrap_or(true);
+        // FastDesk Core v1 is the unified native single-QUIC engine.
+        // Legacy Moonlight/Apollo fallback is disabled by default (opt-in only via
+        // `--features legacy-moonlight-fallback`), while preserving all Core retries,
+        // direct/relay/Tailscale routing, standby relays, and auto-unlock behavior.
+        let use_core_engine = if cfg!(feature = "legacy-moonlight-fallback") {
+            state
+                .workspace_cfg
+                .lock()
+                .map(|c| !c.use_apollo_fallback)
+                .unwrap_or(true)
+        } else {
+            true
+        };
+        let mut core_ep_present = false;
+        let mut core_err: Option<String> = None;
         if use_core_engine || guest.is_some() {
             let core_ep_opt = guest.as_ref().map(|g|g.endpoint.clone()).or_else(||state
                 .peer_catalog
@@ -7543,6 +7566,7 @@ async fn open_stream_attempt(
                         .ok()
                         .map(|_| raw_target.trim().to_string())
                 }));
+            core_ep_present = core_ep_opt.is_some();
             if let Some(peer_ep_id) = core_ep_opt {
                 if let Ok(rt) = ensure_p2p_runtime(&state).await {
                     let keyset=if let Some(ref g)=guest {
@@ -7676,6 +7700,7 @@ async fn open_stream_attempt(
                             if guest.is_none() && !fastdesk_core_proto::session::core_unsupported(e) {
                                 return Err(format!("{CORE_RETRY}{e}"));
                             }
+                            core_err = Some(e.clone());
                         }
                         if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
@@ -9041,24 +9066,27 @@ async fn open_stream_attempt(
                                     if guest.is_none() && !fastdesk_core_proto::session::core_unsupported(&e) {
                                         return Err(format!("{CORE_RETRY}{e}"));
                                     }
-                                    steps[0].state = "active".into();
-                                    steps[0].ms = None;
-                                    steps[0].meta = "查找中".into();
-                                    steps[1].state = "pending".into();
-                                    steps[1].meta.clear();
-                                    emit_stage(
-                                        "fallback",
-                                        1,
-                                        "running",
-                                        20,
-                                        "probing",
-                                        None,
-                                        "正在改用兼容方式连接...".into(),
-                                        &steps,
-                                    );
+                                    core_err = Some(e);
+                                    if cfg!(feature = "legacy-moonlight-fallback") {
+                                        steps[0].state = "active".into();
+                                        steps[0].ms = None;
+                                        steps[0].meta = "查找中".into();
+                                        steps[1].state = "pending".into();
+                                        steps[1].meta.clear();
+                                        emit_stage(
+                                            "fallback",
+                                            1,
+                                            "running",
+                                            20,
+                                            "probing",
+                                            None,
+                                            "正在改用兼容方式连接...".into(),
+                                            &steps,
+                                        );
+                                    }
                                 }
                             }
-                        } else {
+                        } else if cfg!(feature = "legacy-moonlight-fallback") {
                             emit_stage(
                                 "fallback",
                                 1,
@@ -9073,6 +9101,27 @@ async fn open_stream_attempt(
                     }
                 }
             }
+        }
+        if !cfg!(feature = "legacy-moonlight-fallback") {
+            let err = desktop_core_only_error(
+                guest.is_some(),
+                core_ep_present,
+                core_err.as_deref(),
+            );
+            steps[0].state = "error".into();
+            steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
+            steps[0].meta = "失败".into();
+            emit_stage(
+                "failed",
+                1,
+                "error",
+                16,
+                "probing",
+                None,
+                format!("连接中断：{err}"),
+                &steps,
+            );
+            return Err(err);
         }
         if guest.is_some() {return Err("临时分享无法连接，请重新邀请".into())}
         let resolved = match resolve_route_for_session(
@@ -13366,6 +13415,21 @@ mod tests {
         assert_eq!(
             resolve_target_relay_for_peer(&ws, "Studio-PC", None).as_deref(),
             Some("https://sh.example.com")
+        );
+    }
+
+    #[test]
+    fn desktop_core_only_errors_and_default_feature_state() {
+        assert!(!cfg!(feature = "legacy-moonlight-fallback"));
+        assert!(desktop_core_only_error(true, false, None).contains("临时分享"));
+        assert!(desktop_core_only_error(false, false, None).contains("FastDesk Core"));
+        assert!(
+            desktop_core_only_error(false, true, Some("ALPN protocol unsupported"))
+                .contains("升级远端电脑")
+        );
+        assert!(
+            desktop_core_only_error(false, true, Some("timeout"))
+                .contains("timeout")
         );
     }
 }
