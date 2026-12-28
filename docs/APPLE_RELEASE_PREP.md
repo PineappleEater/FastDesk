@@ -60,8 +60,8 @@ Why excluded in App Store builds:
 ## 3. Stage 2 & 3 — iOS / iPadOS TestFlight & App Store
 
 ### Local configuration already updated
-- `apps/mobile/ios/project.yml`, `.github/workflows/release.yml`, `apps/mobile/ios/verify_bundle.py`: synced to the registered iOS App ID **`io.github.pineappleeater.fastdesk`** (verified in `verify_bundle.py`).
-- `apps/mobile/ios/FastDeskMobile/Resources/{en,zh-Hans}.lproj/InfoPlist.strings` + `project.yml` `knownRegions: [en, zh-Hans]`: bilingual permission prompts for Camera, Microphone, Local Network, and Photos.
+- `apps/mobile/ios/project.yml`, `.github/workflows/release.yml`, `apps/mobile/ios/verify_bundle.py`: synced to the registered iOS App ID **`io.github.pineappleater.fastdesk`** (verified in `verify_bundle.py`).
+- `apps/mobile/ios/FastDeskMobile/Resources/{en,zh-Hans}.lproj/InfoPlist.strings`: bilingual permission prompts for Camera, Microphone, Local Network, and Photos.
 - `apps/mobile/ios/verify_bundle.py`: verifies `CFBundleIdentifier`, `Info.plist` keys (including `NSMicrophoneUsageDescription` and `ITSAppUsesNonExemptEncryption`), `PrivacyInfo.xcprivacy`, and both `en.lproj` / `zh-Hans.lproj` `InfoPlist.strings`.
 - `.github/workflows/release.yml`: rebuilds `fastdesk-mobile-core` with `--no-default-features` and enforces zero `LiStartConnection` symbols before `xcodebuild archive`, while keeping the unsigned open-source IPA on GitHub Releases unchanged.
 - `web/site/src/i18n.ts`: updated Privacy Policy date to `2026-12-28` and added Microphone and Photos permission disclosures (ZH + EN). **Deploy `web/site` before submitting to App Store / TestFlight Beta App Review** so `https://fastdesk.pages.dev/privacy` reflects the updated policy.
@@ -70,14 +70,14 @@ Why excluded in App Store builds:
 ### Remaining maintainer steps (requires Apple Developer Portal & App Store Connect)
 1. **Registered Team ID, Bundle ID & Extensions (Confirmed)**:
    - **Official Apple Developer Team ID**: `8K2958578F`.
-   - **Registered Main iOS/iPadOS App Bundle ID**: `io.github.pineappleeater.fastdesk` (`TARGETED_DEVICE_FAMILY: "1,2"`, `SUPPORTS_MACCATALYST: NO`).
+   - **Registered Main iOS/iPadOS App Bundle ID**: `io.github.pineappleater.fastdesk` (`TARGETED_DEVICE_FAMILY: "1,2"`, `SUPPORTS_MACCATALYST: NO`).
    - **Extensions**: **None** (no Widget, Share, Broadcast Upload, Keyboard, or Network Extension targets currently exist).
 2. **Capabilities & Entitlements**:
    - Currently no `.entitlements` file is required for initial TestFlight/App Store builds (no App Groups, Keychain Sharing, Push Notifications, Background Modes, Associated Domains, iCloud, or IAP in source).
    - **Optional future entitlement (`com.apple.developer.networking.multicast`)**: `apps/mobile/rust-core/src/lan_mdns.rs` uses raw UDP multicast via `mdns-sd` and `wol.rs` sends raw UDP broadcast Wake-on-LAN packets. On iOS 14+, `NSBonjourServices` alone does not permit raw POSIX multicast/broadcast sockets in App Store builds. Core connectivity (Rendezvous discovery, LAN unicast `direct_addrs`, and relayed WoL) still works without it; apply for Apple's Multicast Networking entitlement in parallel after launching TestFlight if direct offline LAN mDNS/WoL is needed.
-3. **Certificates & Profile (for Team `8K2958578F`)**:
-   - Create an **Apple Distribution** certificate and export an encrypted `.p12`.
-   - Create an **App Store Connect** Distribution Provisioning Profile bound to `io.github.pineappleeater.fastdesk`.
+3. **Certificates & Profile (for Team `8K2958578F` — Verified Locally)**:
+   - **Apple Distribution** certificate (`Apple Distribution: xuange liang (8K2958578F)`) and matching App Store Connect profile **`FastDesk App Store`** (UUID `fd3e4524-ce61-439d-9e6d-d95b8ac5d9c9`, bound to `8K2958578F.io.github.pineappleater.fastdesk`) verified locally via `xcodebuild archive` + `xcodebuild -exportArchive` (`--no-default-features`, 0 GPLv3 symbols, `codesign --verify --deep --strict` + `verify_bundle.py` passed).
+   - For GitHub Actions CI auto-upload, export an encrypted `.p12` from the Apple Distribution identity and upload Secrets (`IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_BASE64`).
 4. **App Store Connect New App Record**:
    - **Primary Language**: `English (U.S.)` (matches `CFBundleDevelopmentRegion = en` and `MobileActionLabel.swift` fallback to English for all non-Chinese locales), plus add `Chinese (Simplified)` localization.
    - **SKU**: `fastdesk-ios` (unique, immutable, platform-clear, version-free, decoupled from Bundle ID prefix changes).
