@@ -6495,7 +6495,11 @@ async fn open_stream_attempt(
                         if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
                             let mut path_st =
-                                if requested_route == RouteKind::P2pDirect && path_st.is_relay {
+                                if matches!(
+                                    requested_route,
+                                    RouteKind::P2pDirect | RouteKind::LanDirect | RouteKind::Tailscale
+                                ) && path_st.is_relay
+                                {
                                     let waited = fastdesk_p2p::tunnel::wait_for_direct_path(
                                         &conn,
                                         PINNED_DIRECT_WAIT,

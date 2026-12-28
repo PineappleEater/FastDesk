@@ -338,19 +338,28 @@ impl P2pRuntime {
         slot.next_dial_at = Instant::now() + redial_backoff(slot.failures);
     }
 
-    /// Close any idle probe connection for `endpoint_id` once a live Core session takes over,
-    /// preventing duplicate paths on the same peer inside `iroh::RemoteStateActor`.
+    /// Close any idle probe or cached prewarm connection for `endpoint_id` once a live Core
+    /// session takes over, preventing duplicate paths on the same peer inside `iroh::RemoteStateActor`.
     pub async fn suspend_path_probe(&self, endpoint_id: &str) {
-        let closed = {
+        let ep_clean = endpoint_id.trim();
+        let closed_probe = {
             let mut slots = self.path_monitor.slots.lock().await;
-            let Some(slot) = slots.get_mut(endpoint_id.trim()) else {
-                return;
-            };
-            slot.punched = false;
-            slot.next_dial_at = Instant::now() + REDIAL_AFTER_TAKE;
-            slot.probe.take()
+            slots.get_mut(ep_clean).and_then(|slot| {
+                slot.punched = false;
+                slot.next_dial_at = Instant::now() + REDIAL_AFTER_TAKE;
+                slot.probe.take()
+            })
         };
-        drop(closed);
+        drop(closed_probe);
+        let closed_prewarm = self
+            .prewarm_cache
+            .lock()
+            .await
+            .remove(ep_clean)
+            .map(|(pw, _)| pw);
+        if let Some(pw) = closed_prewarm {
+            pw.close();
+        }
     }
 
     /// Hand the probe connection to a starting tunnel session. With `require_direct`, only a probe

@@ -21,6 +21,10 @@ use std::time::Duration;
 
 /// Fewer packets than this in a window say nothing about losses.
 const ENOUGH: u64 = 30;
+/// On a demoted Backup path (`!current`), iroh sends 1 keep-alive/sec. Require 10 packets so a
+/// transient Wi-Fi glitch clears in ~10 s (0/10 = 0% <= CLEAN) while even 1/10 lost (10% > CLEAN)
+/// keeps traffic safely on relay.
+const BACKUP_RECOVERY_ENOUGH: u64 = 10;
 /// Losses on a path in use that are worth leaving it for, and losses at which it may come back.
 const TOO_LOSSY: u64 = 10;
 const CLEAN: u64 = 4;
@@ -134,6 +138,25 @@ fn choose(paths: &[Seen]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Exclude QUIC DPLPMTUD oversized MTU discovery probes from packet loss accounting.
+/// Per `noq_proto::PathStats`, `sent_packets` and `lost_packets` include `sent_plpmtud_probes`
+/// and `lost_plpmtud_probes`. On 1280-MTU tunnels (Tailscale, WireGuard, VPN, cellular, or
+/// encapsulated UDP relays), DPLPMTUD deliberately drops ~9 oversized probes (>1280 B) in the
+/// first ~700 ms with zero real packet loss; counting them creates ~16-18% fake loss and kicks
+/// healthy 5 ms direct paths onto relay.
+fn non_probe_counts(
+    sent_packets: u64,
+    sent_plpmtud_probes: u64,
+    lost_packets: u64,
+    lost_plpmtud_probes: u64,
+) -> (u64, u64) {
+    let sent = sent_packets.saturating_sub(sent_plpmtud_probes);
+    let lost = lost_packets
+        .saturating_sub(lost_plpmtud_probes)
+        .min(sent);
+    (sent, lost)
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct LossWindow {
     base_sent: u64,
@@ -148,23 +171,30 @@ struct LossWindow {
 pub struct PathChoice(Mutex<HashMap<String, LossWindow>>);
 
 impl PathChoice {
-    fn recent_loss(&self, path: &str, sent: u64, lost: u64) -> Option<u64> {
+    fn recent_loss(&self, path: &str, sent: u64, lost: u64, is_current: bool) -> Option<u64> {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let win = map.entry(path.to_string()).or_default();
-        if sent < win.last_sent || sent < win.base_sent {
-            // Connection restarted or replaced with a fresh counter starting from 0.
+        if sent < win.last_sent || sent < win.base_sent || lost < win.base_lost {
+            // A connection sharing this network path closed or restarted, so aggregated counters
+            // stepped down. Anchor a clean window at the remaining connection's current totals
+            // instead of resetting to 0 (which would immediately score lifetime history).
             *win = LossWindow {
-                base_sent: 0,
-                base_lost: 0,
+                base_sent: sent,
+                base_lost: lost,
                 last_sent: sent,
                 last_rate: None,
             };
-        } else {
-            win.last_sent = sent;
+            return None;
         }
+        win.last_sent = sent;
+        let window_size = if !is_current && win.last_rate.is_some_and(|r| r > CLEAN) {
+            BACKUP_RECOVERY_ENOUGH
+        } else {
+            ENOUGH
+        };
         let delta_sent = sent.saturating_sub(win.base_sent);
-        if delta_sent >= ENOUGH {
-            let delta_lost = lost.saturating_sub(win.base_lost);
+        if delta_sent >= window_size {
+            let delta_lost = lost.saturating_sub(win.base_lost).min(delta_sent);
             let rate = delta_lost.saturating_mul(100) / delta_sent;
             win.base_sent = sent;
             win.base_lost = lost;
@@ -187,6 +217,7 @@ struct AggregatedPath<'a> {
     measured: bool,
     sent: u64,
     lost: u64,
+    plpmtud_lost: u64,
     rtt: Duration,
 }
 
@@ -229,11 +260,18 @@ impl PathSelector for PathChoice {
             let measured = stats.udp_rx.datagrams > 0;
             let is_cur = Some(way) == current;
             let kind_tag = classify_path_tag(&remote, stats.rtt);
+            let (real_sent, real_lost) = non_probe_counts(
+                stats.sent_packets,
+                stats.sent_plpmtud_probes,
+                stats.lost_packets,
+                stats.lost_plpmtud_probes,
+            );
 
             if let Some(&idx) = by_key.get(&key) {
                 let agg = &mut aggregated[idx];
-                agg.sent = agg.sent.saturating_add(stats.sent_packets);
-                agg.lost = agg.lost.saturating_add(stats.lost_packets);
+                agg.sent = agg.sent.saturating_add(real_sent);
+                agg.lost = agg.lost.saturating_add(real_lost);
+                agg.plpmtud_lost = agg.plpmtud_lost.saturating_add(stats.lost_plpmtud_probes);
                 agg.current |= is_cur;
                 // Prefer the measured (and lower-RTT) entry's handle and RTT sample.
                 if (measured && !agg.measured) || (measured == agg.measured && stats.rtt < agg.rtt)
@@ -254,8 +292,9 @@ impl PathSelector for PathChoice {
                     ipv6: matches!(&remote, TransportAddr::Ip(a) if a.is_ipv6()),
                     current: is_cur,
                     measured,
-                    sent: stats.sent_packets,
-                    lost: stats.lost_packets,
+                    sent: real_sent,
+                    lost: real_lost,
+                    plpmtud_lost: stats.lost_plpmtud_probes,
                     rtt: stats.rtt,
                 });
             }
@@ -271,7 +310,7 @@ impl PathSelector for PathChoice {
                 measured: a.measured,
                 sent: a.sent,
                 rtt: a.rtt,
-                lost_percent: self.recent_loss(&a.key, a.sent, a.lost),
+                lost_percent: self.recent_loss(&a.key, a.sent, a.lost, a.current),
             })
             .collect();
 
@@ -286,11 +325,12 @@ impl PathSelector for PathChoice {
                         .zip(&seen)
                         .map(|(a, s)| {
                             format!(
-                                "{}({}ms,s={},l={:?},m={}{})",
+                                "{}({}ms,s={},l={:?},p={},m={}{})",
                                 a.kind_tag,
                                 s.rtt.as_millis(),
                                 s.sent,
                                 s.lost_percent,
+                                a.plpmtud_lost,
                                 s.measured,
                                 if s.current { ",cur" } else { "" }
                             )
@@ -412,19 +452,74 @@ mod tests {
     #[test]
     fn only_recent_losses_count_and_never_revert_to_lifetime_loss() {
         let choice = PathChoice::default();
-        assert_eq!(choice.recent_loss("a", 20, 20), None);
+        assert_eq!(choice.recent_loss("a", 20, 20, true), None);
         // Historical 25% loss in the first window.
-        assert_eq!(choice.recent_loss("a", 32, 8), Some(25));
+        assert_eq!(choice.recent_loss("a", 32, 8, true), Some(25));
         // Subsequent packets before the next 30-packet window completes hold the last window rate.
-        assert_eq!(choice.recent_loss("a", 40, 8), Some(25));
+        assert_eq!(choice.recent_loss("a", 40, 8, true), Some(25));
         // Next clean 30-packet window clears loss to 0% and MUST stay 0% on packet 63!
-        assert_eq!(choice.recent_loss("a", 62, 8), Some(0));
-        assert_eq!(choice.recent_loss("a", 63, 8), Some(0));
-        assert_eq!(choice.recent_loss("a", 92, 8), Some(0));
+        assert_eq!(choice.recent_loss("a", 62, 8, true), Some(0));
+        assert_eq!(choice.recent_loss("a", 63, 8, true), Some(0));
+        assert_eq!(choice.recent_loss("a", 92, 8, true), Some(0));
         // A sudden burst of loss shows up in the next window (15/30 = 50%).
-        assert_eq!(choice.recent_loss("a", 122, 23), Some(50));
-        // A fresh connection starting from a smaller counter resets cleanly.
-        assert_eq!(choice.recent_loss("a", 10, 0), None);
-        assert_eq!(choice.recent_loss("a", 40, 0), Some(0));
+        assert_eq!(choice.recent_loss("a", 122, 23, true), Some(50));
+        // A fresh connection starting from a smaller counter anchors cleanly at its current count.
+        assert_eq!(choice.recent_loss("a", 10, 0, true), None);
+        assert_eq!(choice.recent_loss("a", 39, 0, true), None);
+        assert_eq!(choice.recent_loss("a", 40, 0, true), Some(0));
+    }
+
+    #[test]
+    fn plpmtud_probes_are_excluded_from_packet_loss() {
+        // Exact 1280-MTU Tailscale / WireGuard startup: 52 sent, 9 oversized PLPMTUD probes sent
+        // and dropped, 0 real data packets lost. Must report 0% loss and stay on 5 ms direct!
+        let (sent, lost) = non_probe_counts(52, 9, 9, 9);
+        assert_eq!((sent, lost), (43, 0));
+        let choice = PathChoice::default();
+        let rate = choice.recent_loss("ts", sent, lost, true);
+        assert_eq!(rate, Some(0));
+        assert_eq!(
+            choose(&[path(false, 5, rate, true), path(true, 175, Some(0), false)]),
+            Some(0)
+        );
+
+        // Real data loss (15 real lost + 9 PLPMTUD lost = 24 total lost out of 52 total sent)
+        // still switches cleanly to relay (15 / 43 = 34% > TOO_LOSSY).
+        let (sent2, lost2) = non_probe_counts(52, 9, 24, 9);
+        assert_eq!((sent2, lost2), (43, 15));
+        let rate2 = choice.recent_loss("ts-real-loss", sent2, lost2, true);
+        assert_eq!(rate2, Some(34));
+        assert_eq!(
+            choose(&[path(false, 5, rate2, true), path(true, 175, Some(0), false)]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn counter_drop_anchors_fresh_window_instead_of_scoring_lifetime_totals() {
+        // Exact production scenario from 17:08:36: aggregated tailscale counter stepped down
+        // 1943 -> 1390 -> 55 as draining probe connections closed. Must NOT score 0..55!
+        let choice = PathChoice::default();
+        assert_eq!(choice.recent_loss("ts", 1943, 10, true), Some(0));
+        assert_eq!(choice.recent_loss("ts", 1390, 9, true), None);
+        assert_eq!(choice.recent_loss("ts", 55, 9, true), None);
+        // After 30 new clean packets on the remaining connection (55 -> 85), reports 0%.
+        assert_eq!(choice.recent_loss("ts", 84, 9, true), None);
+        assert_eq!(choice.recent_loss("ts", 85, 9, true), Some(0));
+    }
+
+    #[test]
+    fn demoted_backup_path_recovers_after_ten_clean_keepalives() {
+        let choice = PathChoice::default();
+        assert_eq!(choice.recent_loss("ts", 30, 8, true), Some(26));
+        // Demoted to backup (`is_current = false`): holds 26% until 10 keep-alives complete.
+        assert_eq!(choice.recent_loss("ts", 39, 8, false), Some(26));
+        // 10/10 clean keep-alives -> clears to 0% in ~10s instead of 30s.
+        assert_eq!(choice.recent_loss("ts", 40, 8, false), Some(0));
+
+        // Even 1 lost packet out of 10 keep-alives stays 10% (> CLEAN 4%), keeping relay.
+        let choice2 = PathChoice::default();
+        assert_eq!(choice2.recent_loss("ts", 30, 8, true), Some(26));
+        assert_eq!(choice2.recent_loss("ts", 40, 9, false), Some(10));
     }
 }
