@@ -1,9 +1,12 @@
 #include <ApplicationServices/ApplicationServices.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -38,6 +41,66 @@ static uint64_t now_ms(void) {
     static mach_timebase_info_data_t tb = {0};
     if (tb.denom == 0) mach_timebase_info(&tb);
     return (mach_absolute_time() * tb.numer / tb.denom) / 1000000ULL;
+}
+
+typedef int32_t (*fd_sls_main_conn_fn)(void);
+typedef bool (*fd_sls_cursor_visible_fn)(void);
+typedef int32_t (*fd_sls_force_show_fn)(int32_t cid);
+typedef int32_t (*fd_sls_set_conn_prop_fn)(int32_t cid, int32_t target, CFStringRef key, CFTypeRef value);
+
+typedef struct {
+    fd_sls_cursor_visible_fn is_visible;
+    fd_sls_force_show_fn force_show;
+    int32_t cid;
+    bool ready;
+} FdSkyLightCursor;
+
+static const FdSkyLightCursor *get_skylight_cursor(void) {
+    static FdSkyLightCursor s_sl = {0};
+    static dispatch_once_t s_once;
+    dispatch_once(&s_once, ^{
+        void *h = dlopen(
+            "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+            RTLD_NOLOAD | RTLD_LAZY
+        );
+        if (!h) {
+            h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        }
+        if (!h) return;
+
+        fd_sls_main_conn_fn main_conn = (fd_sls_main_conn_fn)dlsym(h, "SLSMainConnectionID");
+        fd_sls_cursor_visible_fn is_vis = (fd_sls_cursor_visible_fn)dlsym(h, "SLSCursorIsVisible");
+        fd_sls_force_show_fn force_show = (fd_sls_force_show_fn)dlsym(h, "SLSForceShowCursor");
+        fd_sls_set_conn_prop_fn set_prop =
+            (fd_sls_set_conn_prop_fn)dlsym(h, "SLSSetConnectionProperty");
+        if (!main_conn || !is_vis || !force_show || !set_prop) return;
+
+        int32_t cid = main_conn();
+        if (cid == 0) return;
+
+        // Authorize this background host connection to reveal the system cursor when a
+        // foreground app has obscured (typing) or hidden it; synthetic CGEventPost mouse
+        // moves alone do not restore WindowServer's cursor visibility state.
+        set_prop(cid, cid, CFSTR("SetsCursorInBackground"), kCFBooleanTrue);
+        s_sl.is_visible = is_vis;
+        s_sl.force_show = force_show;
+        s_sl.cid = cid;
+        s_sl.ready = true;
+    });
+    return &s_sl;
+}
+
+static _Atomic uint64_t g_last_force_show_ms = 0;
+
+static void ensure_cursor_visible_for_remote_motion(void) {
+    const FdSkyLightCursor *sl = get_skylight_cursor();
+    if (!sl->ready) return;
+    if (sl->is_visible()) return;
+    uint64_t t = now_ms();
+    uint64_t prev = atomic_load_explicit(&g_last_force_show_ms, memory_order_relaxed);
+    if (prev != 0 && t >= prev && (t - prev) < 16) return;
+    atomic_store_explicit(&g_last_force_show_ms, t, memory_order_relaxed);
+    sl->force_show(sl->cid);
 }
 
 static void get_main_display_bounds(double *out_x, double *out_y, double *out_w, double *out_h) {
@@ -111,7 +174,10 @@ static void sync_mouse_pos_for_rel_locked(uint64_t t) {
     g_last_rel_ms = t;
 }
 
-static void post_mouse_motion_locked(double x, double y) {
+static void post_mouse_motion(double x, double y) {
+    os_unfair_lock_lock(&g_input_lock);
+    double prev_x = g_mouse_init ? g_mouse_x : x;
+    double prev_y = g_mouse_init ? g_mouse_y : y;
     g_mouse_x = x;
     g_mouse_y = y;
     g_mouse_init = true;
@@ -130,13 +196,22 @@ static void post_mouse_motion_locked(double x, double y) {
         ty = kCGEventOtherMouseDragged;
         btn = kCGMouseButtonCenter;
     }
+    CGEventFlags mods = g_mod_flags;
+    os_unfair_lock_unlock(&g_input_lock);
+
+    int64_t delta_x = (int64_t)llround(x) - (int64_t)llround(prev_x);
+    int64_t delta_y = (int64_t)llround(y) - (int64_t)llround(prev_y);
 
     CGEventRef ev = CGEventCreateMouseEvent(get_private_event_source(), ty, pt, btn);
     if (ev) {
-        CGEventSetFlags(ev, g_mod_flags);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, delta_x);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, delta_y);
+        CGEventSetTimestamp(ev, mach_absolute_time());
+        CGEventSetFlags(ev, mods);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
+    ensure_cursor_visible_for_remote_motion();
 }
 
 void fd_host_mac_mouse_move_abs_for_display(
@@ -172,9 +247,7 @@ void fd_host_mac_mouse_move_abs_for_display(
     double tx = bx + nx * (bw - 1.0);
     double ty = by + ny * (bh - 1.0);
 
-    os_unfair_lock_lock(&g_input_lock);
-    post_mouse_motion_locked(tx, ty);
-    os_unfair_lock_unlock(&g_input_lock);
+    post_mouse_motion(tx, ty);
 }
 
 void fd_host_mac_mouse_move_abs(int16_t x, int16_t y, int16_t ref_w, int16_t ref_h) {
@@ -234,6 +307,8 @@ void fd_host_mac_mouse_move_rel_for_display(
         step_y = (double)dy / px_scale;
     }
 
+    double prev_x = g_mouse_x;
+    double prev_y = g_mouse_y;
     double tx, ty;
     if (display_id != 0 && b.size.width > 1.0 && b.size.height > 1.0 && CGRectContainsPoint(b, cur)) {
         tx = clamp_d(g_mouse_x + step_x, b.origin.x, b.origin.x + b.size.width - 1.0);
@@ -253,14 +328,25 @@ void fd_host_mac_mouse_move_rel_for_display(
     CGEventFlags mods = g_mod_flags;
     os_unfair_lock_unlock(&g_input_lock);
 
+    int64_t delta_x = (int64_t)llround(step_x);
+    int64_t delta_y = (int64_t)llround(step_y);
+    if (delta_x == 0) {
+        delta_x = (int64_t)llround(tx) - (int64_t)llround(prev_x);
+    }
+    if (delta_y == 0) {
+        delta_y = (int64_t)llround(ty) - (int64_t)llround(prev_y);
+    }
+
     CGEventRef ev = CGEventCreateMouseEvent(get_private_event_source(), ty_ev, CGPointMake(tx, ty), btn);
     if (ev) {
-        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, (int64_t)llround(step_x));
-        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, (int64_t)llround(step_y));
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, delta_x);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, delta_y);
+        CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
+    ensure_cursor_visible_for_remote_motion();
 }
 
 void fd_host_mac_mouse_move_rel(int16_t dx, int16_t dy) {
@@ -269,7 +355,12 @@ void fd_host_mac_mouse_move_rel(int16_t dx, int16_t dy) {
 
 void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
     os_unfair_lock_lock(&g_input_lock);
-    ensure_mouse_pos_locked();
+    uint64_t t = now_ms();
+    if (g_btn_mask == 0) {
+        sync_mouse_pos_for_rel_locked(t);
+    } else {
+        ensure_mouse_pos_locked();
+    }
     CGPoint pt = CGPointMake(g_mouse_x, g_mouse_y);
 
     CGEventType ty;
@@ -314,7 +405,6 @@ void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
 
     if (down) {
         g_btn_mask |= bit;
-        uint64_t t = now_ms();
         double dist = hypot(pt.x - g_last_click_x, pt.y - g_last_click_y);
         if (ml_button == g_last_click_btn && (t - g_last_click_ms) <= 450 && dist <= 8.0) {
             g_click_count = (g_click_count < 3) ? (g_click_count + 1) : 1;
@@ -339,9 +429,13 @@ void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
         if (ml_button >= 2 && ml_button != 3) {
             CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, other_num);
         }
+        CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
+    }
+    if (down) {
+        ensure_cursor_visible_for_remote_motion();
     }
 }
 
@@ -359,6 +453,7 @@ void fd_host_mac_scroll(int16_t vertical, int16_t horizontal) {
 
     CGEventRef ev = CGEventCreateScrollWheelEvent(get_private_event_source(), kCGScrollEventUnitPixel, 2, vy, -hx);
     if (ev) {
+        CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
@@ -519,6 +614,7 @@ void fd_host_mac_key(uint16_t vk, bool down, uint8_t ml_mods) {
 
     CGEventRef ev = CGEventCreateKeyboardEvent(get_private_event_source(), (CGKeyCode)kc, down);
     if (ev) {
+        CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, flags);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
