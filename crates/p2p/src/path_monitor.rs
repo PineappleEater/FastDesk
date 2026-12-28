@@ -214,9 +214,28 @@ impl P2pRuntime {
                     slot.next_dial_at = now + REDIAL_AFTER_DROP;
                 }
                 let live = sessions.get(ep).map(Vec::as_slice).unwrap_or(&[]);
-                let report = if let Some(probe) = slot.probe.as_ref() {
-                    let mut paths = sample_connection_paths(&probe.conn);
-                    merge_session_direct_paths(&mut paths, live);
+                // When a live session is active to this peer, close our separate idle probe
+                // connection so it cannot duplicate paths inside iroh's RemoteStateActor or
+                // compete with the active session's PathChoice decisions.
+                if !live.is_empty() && slot.probe.is_some() {
+                    closed_probes.extend(slot.probe.take());
+                    slot.punched = false;
+                    slot.next_dial_at = now + REDIAL_AFTER_TAKE;
+                }
+                let report = if let Some((first, rest)) = live.split_first() {
+                    let since = *slot.up_since.get_or_insert(now);
+                    let mut paths = sample_connection_paths(first);
+                    merge_session_direct_paths(&mut paths, rest);
+                    PeerPathReport {
+                        state: ProbeState::Up,
+                        paths,
+                        up_secs: now.duration_since(since).as_secs(),
+                        from_session: true,
+                        last_error: None,
+                        sampled_at: Some(now),
+                    }
+                } else if let Some(probe) = slot.probe.as_ref() {
+                    let paths = sample_connection_paths(&probe.conn);
                     let up_secs = slot
                         .up_since
                         .map(|t| now.duration_since(t).as_secs())
@@ -234,18 +253,6 @@ impl P2pRuntime {
                         to_punch.push(ep.clone());
                     }
                     rep
-                } else if let Some((first, rest)) = live.split_first() {
-                    let since = *slot.up_since.get_or_insert(now);
-                    let mut paths = sample_connection_paths(first);
-                    merge_session_direct_paths(&mut paths, rest);
-                    PeerPathReport {
-                        state: ProbeState::Up,
-                        paths,
-                        up_secs: now.duration_since(since).as_secs(),
-                        from_session: true,
-                        last_error: None,
-                        sampled_at: Some(now),
-                    }
                 } else {
                     slot.up_since = None;
                     slot.punched = false;
@@ -329,6 +336,21 @@ impl P2pRuntime {
         slot.failures = slot.failures.saturating_add(1);
         slot.last_error = Some(err);
         slot.next_dial_at = Instant::now() + redial_backoff(slot.failures);
+    }
+
+    /// Close any idle probe connection for `endpoint_id` once a live Core session takes over,
+    /// preventing duplicate paths on the same peer inside `iroh::RemoteStateActor`.
+    pub async fn suspend_path_probe(&self, endpoint_id: &str) {
+        let closed = {
+            let mut slots = self.path_monitor.slots.lock().await;
+            let Some(slot) = slots.get_mut(endpoint_id.trim()) else {
+                return;
+            };
+            slot.punched = false;
+            slot.next_dial_at = Instant::now() + REDIAL_AFTER_TAKE;
+            slot.probe.take()
+        };
+        drop(closed);
     }
 
     /// Hand the probe connection to a starting tunnel session. With `require_direct`, only a probe

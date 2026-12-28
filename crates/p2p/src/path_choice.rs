@@ -1,23 +1,34 @@
 //! Which of the open paths to a device carries the traffic.
 //!
 //! iroh's own rule is to prefer any direct path to the relay. Between two countries a direct path
-//! can lose half of all packets while the relay works. This rule looks at both.
+//! can lose half of all packets while the relay works. This rule evaluates every candidate path
+//! cleanly:
+//! 1. Aggregates duplicate entries for the same network address across multiple connections
+//!    (per iroh's `PathSelectionContext::paths()` contract).
+//! 2. Tracks per-path loss with a true sliding window (never falling back to stale lifetime
+//!    cumulative loss between windows).
+//! 3. Evaluates each direct path independently so one lossy or high-RTT direct path (such as a
+//!    corporate VPN tunnel or degraded WAN path) never poisons a healthy 5 ms direct path and
+//!    falsely pushes traffic onto the relay.
 
-use iroh::endpoint::transports::{PathSelection, PathSelectionContext, PathSelectionData, PathSelector};
+use iroh::endpoint::transports::{
+    PathSelection, PathSelectionContext, PathSelectionData, PathSelector,
+};
 use iroh::TransportAddr;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Fewer packets than this say nothing about losses.
+/// Fewer packets than this in a window say nothing about losses.
 const ENOUGH: u64 = 30;
 /// Losses on a path in use that are worth leaving it for, and losses at which it may come back.
 const TOO_LOSSY: u64 = 10;
 const CLEAN: u64 = 4;
-/// A relay makes a detour, so it has to be this much faster than a direct path.
+/// A relay makes a detour, so it has to be this much faster than a direct path when switching
+/// back from a relay.
 const RELAY_MARGIN: Duration = Duration::from_millis(50);
-/// Leaving a working direct path for a relay requires a wider margin so a brief wake-up
-/// or Wi-Fi jitter spike does not drop a healthy direct connection onto a relay.
+/// Leaving a working direct path for a relay requires a wider margin so brief jitter does not
+/// drop a healthy direct connection onto a relay.
 const RELAY_MARGIN_LEAVE: Duration = Duration::from_millis(150);
 /// During a quiet handshake/unlock wait (very few packets, no measured loss), only leave
 /// an active direct path if it looks genuinely stalled.
@@ -53,106 +64,247 @@ impl Seen {
             _ => self.rtt,
         }
     }
+
+    fn rank_key(&self) -> (bool, Duration) {
+        let eff = if self.current {
+            self.cost().saturating_sub(WORTH_IT)
+        } else {
+            self.cost()
+        };
+        // Prefer paths that have actually received packets over unmeasured initial-RTT guesses.
+        (!self.measured, eff)
+    }
+}
+
+fn is_direct_healthy(d: &Seen, best_relay: Option<&Seen>) -> bool {
+    let limit = if d.current { TOO_LOSSY } else { CLEAN };
+    if d.lost_percent.is_some_and(|lost| lost > limit) {
+        return false;
+    }
+    let Some(r) = best_relay else {
+        return true;
+    };
+    // Never demote a measured direct path onto a relay whose RTT is still an unmeasured guess.
+    if !r.measured && d.measured {
+        return true;
+    }
+    let margin = if d.current {
+        if d.sent < QUIET_PACKETS {
+            QUIET_LEAVE_MARGIN
+        } else {
+            RELAY_MARGIN_LEAVE
+        }
+    } else {
+        RELAY_MARGIN
+    };
+    d.rtt <= r.rtt + margin
 }
 
 /// The index of the path to use.
 fn choose(paths: &[Seen]) -> Option<usize> {
-    let best = |relay: bool| {
-        let same = paths.iter().enumerate().filter(|(_, p)| p.relay == relay);
-        same.min_by_key(|(_, p)| {
-            let eff = if p.current {
-                p.cost().saturating_sub(WORTH_IT)
-            } else {
-                p.cost()
-            };
-            // Prefer paths that have actually received packets over unmeasured initial-RTT guesses.
-            (!p.measured, eff)
-        })
-    };
-    let (Some((direct, d)), Some((relay, r))) = (best(false), best(true)) else {
-        return best(false).or(best(true)).map(|(i, _)| i);
-    };
-    let limit = if d.current { TOO_LOSSY } else { CLEAN };
-    let lossy = d.lost_percent.is_some_and(|lost| lost > limit);
-    // Never demote a direct path onto a relay whose RTT is still an unmeasured initial guess.
-    let slow = if !r.measured && d.measured {
-        false
-    } else if d.current {
-        let margin = if d.sent < QUIET_PACKETS {
-            QUIET_LEAVE_MARGIN
-        } else {
-            RELAY_MARGIN_LEAVE
-        };
-        d.rtt > r.rtt + margin
-    } else {
-        d.rtt > r.rtt + RELAY_MARGIN
-    };
-    Some(if lossy || slow { relay } else { direct })
+    let best_relay = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.relay)
+        .min_by_key(|(_, p)| p.rank_key());
+    let relay_ref = best_relay.map(|(_, r)| r);
+
+    // 1. Always prefer the lowest-cost HEALTHY direct path. A broken or slow direct path
+    //    never disqualifies another healthy direct path.
+    if let Some((idx, _)) = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.relay && is_direct_healthy(p, relay_ref))
+        .min_by_key(|(_, p)| p.rank_key())
+    {
+        return Some(idx);
+    }
+
+    // 2. No healthy direct path: use the best available relay.
+    if let Some((idx, _)) = best_relay {
+        return Some(idx);
+    }
+
+    // 3. No relay available either: fall back to the least-bad direct path.
+    paths
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.relay)
+        .min_by_key(|(_, p)| p.rank_key())
+        .map(|(i, _)| i)
 }
 
-/// Remembers how many packets each path had sent and lost at the last decision.
+#[derive(Debug, Default, Clone, Copy)]
+struct LossWindow {
+    base_sent: u64,
+    base_lost: u64,
+    last_sent: u64,
+    last_rate: Option<u64>,
+}
+
+/// Remembers each path's recent packet loss window without ever falling back to stale lifetime
+/// cumulative counts between windows.
 #[derive(Debug, Default)]
-pub struct PathChoice(Mutex<HashMap<String, (u64, u64)>>);
+pub struct PathChoice(Mutex<HashMap<String, LossWindow>>);
 
 impl PathChoice {
     fn recent_loss(&self, path: &str, sent: u64, lost: u64) -> Option<u64> {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (sent_before, lost_before) = seen.get(path).copied().filter(|(s, _)| *s <= sent).unwrap_or_default();
-        let (sent, lost) = if sent - sent_before >= ENOUGH {
-            seen.insert(path.into(), (sent, lost));
-            (sent - sent_before, lost.saturating_sub(lost_before))
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let win = map.entry(path.to_string()).or_default();
+        if sent < win.last_sent || sent < win.base_sent {
+            // Connection restarted or replaced with a fresh counter starting from 0.
+            *win = LossWindow {
+                base_sent: 0,
+                base_lost: 0,
+                last_sent: sent,
+                last_rate: None,
+            };
         } else {
-            (sent, lost)
-        };
-        (sent >= ENOUGH).then(|| lost * 100 / sent)
+            win.last_sent = sent;
+        }
+        let delta_sent = sent.saturating_sub(win.base_sent);
+        if delta_sent >= ENOUGH {
+            let delta_lost = lost.saturating_sub(win.base_lost);
+            let rate = delta_lost.saturating_mul(100) / delta_sent;
+            win.base_sent = sent;
+            win.base_lost = lost;
+            win.last_rate = Some(rate);
+            Some(rate)
+        } else {
+            win.last_rate
+        }
+    }
+}
+
+struct AggregatedPath<'a> {
+    key: String,
+    kind_tag: &'static str,
+    data: PathSelectionData<'a>,
+    relay: bool,
+    over_tcp: bool,
+    ipv6: bool,
+    current: bool,
+    measured: bool,
+    sent: u64,
+    lost: u64,
+    rtt: Duration,
+}
+
+fn classify_path_tag(remote: &TransportAddr, rtt: Duration) -> &'static str {
+    let rtt_ms = Some((rtt.as_millis() as u32).max(1));
+    match remote {
+        TransportAddr::Ip(sa) => crate::tunnel::path_kind_for_ip(sa, rtt_ms),
+        TransportAddr::Custom(ca) => {
+            if let Some(v4) = crate::phys_transport::decode_phys_addr(ca) {
+                let _ = v4;
+                "phys"
+            } else if fastdesk_udp_relay::iroh::relay_name(ca).is_some() {
+                "udp-relay"
+            } else {
+                "custom"
+            }
+        }
+        TransportAddr::Relay(_) => "tcp-relay",
+        _ => "other",
     }
 }
 
 impl PathSelector for PathChoice {
     fn select(&self, ctx: &PathSelectionContext<'_>) -> PathSelection {
         let current = ctx.current();
-        let open: Vec<(PathSelectionData<'_>, Seen)> = ctx
-            .paths()
-            .filter_map(|path| {
-                let stats = path.stats()?;
-                let way = path.network_path();
-                let remote = TransportAddr::from(way.remote().clone());
-                let at_relay =
-                    matches!(&remote, TransportAddr::Custom(a) if fastdesk_udp_relay::iroh::relay_name(a).is_some());
-                let seen = Seen {
+        let mut by_key: HashMap<String, usize> = HashMap::new();
+        let mut aggregated: Vec<AggregatedPath<'_>> = Vec::new();
+
+        for path in ctx.paths() {
+            let Some(stats) = path.stats() else {
+                continue;
+            };
+            let way = path.network_path();
+            let key = way.to_string();
+            let remote = TransportAddr::from(way.remote().clone());
+            let at_relay = matches!(
+                &remote,
+                TransportAddr::Custom(a) if fastdesk_udp_relay::iroh::relay_name(a).is_some()
+            );
+            let measured = stats.udp_rx.datagrams > 0;
+            let is_cur = Some(way) == current;
+            let kind_tag = classify_path_tag(&remote, stats.rtt);
+
+            if let Some(&idx) = by_key.get(&key) {
+                let agg = &mut aggregated[idx];
+                agg.sent = agg.sent.saturating_add(stats.sent_packets);
+                agg.lost = agg.lost.saturating_add(stats.lost_packets);
+                agg.current |= is_cur;
+                // Prefer the measured (and lower-RTT) entry's handle and RTT sample.
+                if (measured && !agg.measured) || (measured == agg.measured && stats.rtt < agg.rtt)
+                {
+                    agg.rtt = stats.rtt;
+                    agg.measured = measured;
+                    agg.kind_tag = kind_tag;
+                    agg.data = path;
+                }
+            } else {
+                by_key.insert(key.clone(), aggregated.len());
+                aggregated.push(AggregatedPath {
+                    key,
+                    kind_tag,
+                    data: path,
                     relay: remote.is_relay() || at_relay,
                     over_tcp: remote.is_relay(),
                     ipv6: matches!(&remote, TransportAddr::Ip(a) if a.is_ipv6()),
-                    current: Some(way) == current,
-                    measured: stats.udp_rx.datagrams > 0,
+                    current: is_cur,
+                    measured,
                     sent: stats.sent_packets,
+                    lost: stats.lost_packets,
                     rtt: stats.rtt,
-                    lost_percent: self.recent_loss(&way.to_string(), stats.sent_packets, stats.lost_packets),
-                };
-                Some((path, seen))
+                });
+            }
+        }
+
+        let seen: Vec<Seen> = aggregated
+            .iter()
+            .map(|a| Seen {
+                relay: a.relay,
+                over_tcp: a.over_tcp,
+                ipv6: a.ipv6,
+                current: a.current,
+                measured: a.measured,
+                sent: a.sent,
+                rtt: a.rtt,
+                lost_percent: self.recent_loss(&a.key, a.sent, a.lost),
             })
             .collect();
+
         let mut selection = PathSelection::none();
-        let seen: Vec<Seen> = open.iter().map(|(_, seen)| *seen).collect();
         if let Some(best) = choose(&seen) {
-            let cur_seen = seen.iter().find(|s| s.current);
-            let next_seen = &seen[best];
-            if let Some(cur) = cur_seen {
-                if cur.relay != next_seen.relay {
+            if let Some(cur_idx) = seen.iter().position(|s| s.current) {
+                let cur = &seen[cur_idx];
+                let next = &seen[best];
+                if cur.relay != next.relay {
+                    let summary: Vec<String> = aggregated
+                        .iter()
+                        .zip(&seen)
+                        .map(|(a, s)| {
+                            format!(
+                                "{}({}ms,s={},l={:?},m={}{})",
+                                a.kind_tag,
+                                s.rtt.as_millis(),
+                                s.sent,
+                                s.lost_percent,
+                                s.measured,
+                                if s.current { ",cur" } else { "" }
+                            )
+                        })
+                        .collect();
                     crate::diag::note(&format!(
-                        "path choice: {} ({}ms, sent {}, loss {:?}, measured {}) -> {} ({}ms, measured {})",
-                        if cur.relay { "relay" } else { "direct" },
-                        cur.rtt.as_millis(),
-                        cur.sent,
-                        cur.lost_percent,
-                        cur.measured,
-                        if next_seen.relay { "relay" } else { "direct" },
-                        next_seen.rtt.as_millis(),
-                        next_seen.measured,
+                        "path choice: {} -> {} | [{}]",
+                        aggregated[cur_idx].kind_tag,
+                        aggregated[best].kind_tag,
+                        summary.join("; "),
                     ));
                 }
             }
-            selection.set(&open[best].0);
+            selection.set(&aggregated[best].data);
         }
         selection
     }
@@ -176,34 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn never_demotes_direct_onto_unmeasured_relay_or_brief_quiet_jitter() {
-        // Brand-new relay still carries the 60 ms initial_rtt guess (measured = false):
-        // must never evict a real direct path on a 120 ms wake-up blip.
-        let unmeasured_relay = Seen {
-            measured: false,
-            ..path(true, 60, None, false)
-        };
-        let active_direct = Seen {
-            sent: 4,
-            ..path(false, 120, None, true)
-        };
-        assert_eq!(choose(&[unmeasured_relay, active_direct]), Some(1));
-
-        // During a quiet handshake/unlock wait (sent < 10, no loss), a brief 260 ms blip
-        // on active direct must not drop onto a 194 ms relay.
-        let measured_relay = path(true, 194, None, false);
-        let quiet_direct_blip = Seen {
-            sent: 5,
-            ..path(false, 260, None, true)
-        };
-        assert_eq!(choose(&[measured_relay, quiet_direct_blip]), Some(1));
-
-        // Sustained severe direct degradation (> 150 ms worse than measured relay) still switches.
-        let slow_direct = path(false, 420, None, true);
-        assert_eq!(choose(&[measured_relay, slow_direct]), Some(0));
-    }
-
-    #[test]
     fn a_relay_that_works_beats_a_direct_path_that_does_not() {
         let relay = |current| path(true, 90, Some(0), current);
         // New and unknown: direct, as before.
@@ -223,6 +347,44 @@ mod tests {
     }
 
     #[test]
+    fn lossy_direct_path_never_poisons_another_healthy_direct_path() {
+        // Exact production scenario: healthy 13ms direct (3% loss) + broken 6ms direct (25% loss)
+        // + 106ms relay. Must stay on healthy 13ms direct instead of dropping to relay!
+        let healthy_direct = path(false, 13, Some(3), true);
+        let broken_direct = path(false, 6, Some(25), false);
+        let relay = path(true, 106, Some(0), false);
+        assert_eq!(choose(&[healthy_direct, broken_direct, relay]), Some(0));
+
+        // Even when coming back from relay: broken 6ms direct must not mask healthy 13ms direct.
+        let healthy_clean = path(false, 13, Some(2), false);
+        let relay_cur = path(true, 106, Some(0), true);
+        assert_eq!(choose(&[healthy_clean, broken_direct, relay_cur]), Some(0));
+    }
+
+    #[test]
+    fn never_demotes_direct_onto_unmeasured_relay_or_brief_quiet_jitter() {
+        let unmeasured_relay = Seen {
+            measured: false,
+            ..path(true, 60, None, false)
+        };
+        let active_direct = Seen {
+            sent: 4,
+            ..path(false, 120, None, true)
+        };
+        assert_eq!(choose(&[unmeasured_relay, active_direct]), Some(1));
+
+        let measured_relay = path(true, 194, None, false);
+        let quiet_direct_blip = Seen {
+            sent: 5,
+            ..path(false, 260, None, true)
+        };
+        assert_eq!(choose(&[measured_relay, quiet_direct_blip]), Some(1));
+
+        let slow_direct = path(false, 420, None, true);
+        assert_eq!(choose(&[measured_relay, slow_direct]), Some(0));
+    }
+
+    #[test]
     fn small_differences_do_not_move_the_traffic() {
         assert_eq!(choose(&[path(false, 12, None, true), path(false, 9, None, false)]), Some(0));
         assert_eq!(choose(&[path(false, 20, None, true), path(false, 9, None, false)]), Some(1));
@@ -237,18 +399,32 @@ mod tests {
         assert_eq!(choose(&[path(true, 90, Some(0), false), udp(95, Some(2), true)]), Some(1));
         assert_eq!(choose(&[path(true, 90, Some(0), false), udp(95, Some(40), true)]), Some(0));
         // A direct path is measured against either.
-        assert_eq!(choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(1), false)]), Some(2));
-        assert_eq!(choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(9), false)]), Some(1));
+        assert_eq!(
+            choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(1), false)]),
+            Some(2)
+        );
+        assert_eq!(
+            choose(&[path(true, 90, None, false), udp(95, None, true), path(false, 40, Some(9), false)]),
+            Some(1)
+        );
     }
 
     #[test]
-    fn only_recent_losses_count() {
+    fn only_recent_losses_count_and_never_revert_to_lifetime_loss() {
         let choice = PathChoice::default();
         assert_eq!(choice.recent_loss("a", 20, 20), None);
-        assert_eq!(choice.recent_loss("a", 1000, 0), Some(0));
-        // The path was fine for a long time and is failing now.
-        assert_eq!(choice.recent_loss("a", 1100, 50), Some(50));
-        // Another connection starts to count from zero.
+        // Historical 25% loss in the first window.
+        assert_eq!(choice.recent_loss("a", 32, 8), Some(25));
+        // Subsequent packets before the next 30-packet window completes hold the last window rate.
+        assert_eq!(choice.recent_loss("a", 40, 8), Some(25));
+        // Next clean 30-packet window clears loss to 0% and MUST stay 0% on packet 63!
+        assert_eq!(choice.recent_loss("a", 62, 8), Some(0));
+        assert_eq!(choice.recent_loss("a", 63, 8), Some(0));
+        assert_eq!(choice.recent_loss("a", 92, 8), Some(0));
+        // A sudden burst of loss shows up in the next window (15/30 = 50%).
+        assert_eq!(choice.recent_loss("a", 122, 23), Some(50));
+        // A fresh connection starting from a smaller counter resets cleanly.
+        assert_eq!(choice.recent_loss("a", 10, 0), None);
         assert_eq!(choice.recent_loss("a", 40, 0), Some(0));
     }
 }

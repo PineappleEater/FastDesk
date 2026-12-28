@@ -14,13 +14,21 @@ const SILENCE: Duration = Duration::from_millis(2200);
 
 static OPEN: Mutex<Vec<(EndpointId, WeakConnectionHandle)>> = Mutex::new(Vec::new());
 
+fn auth_acks(c: &Connection) -> u64 {
+    let s = c.stats();
+    s.frame_rx.acks.saturating_add(s.frame_rx.path_acks)
+}
+
 fn open_to(peer: EndpointId) -> Vec<(Connection, u64)> {
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     open.retain(|(_, c)| c.upgrade().is_some_and(|c| c.close_reason().is_none()));
     open.iter()
         .filter(|(to, _)| *to == peer)
         .filter_map(|(_, c)| c.upgrade())
-        .map(|c| (c.clone(), c.stats().udp_rx.datagrams))
+        .map(|c| {
+            let acks = auth_acks(&c);
+            (c, acks)
+        })
         .collect()
 }
 
@@ -40,7 +48,7 @@ pub(crate) async fn connect(endpoint: &Endpoint, to: EndpointAddr, alpn: &[u8]) 
         let mut first = Box::pin(endpoint.connect(to.clone(), alpn));
         match tokio::time::timeout(SILENCE, &mut first).await {
             Ok(result) => result?,
-            Err(_) if before.iter().any(|(c, received)| c.stats().udp_rx.datagrams > *received) => first.await?,
+            Err(_) if before.iter().any(|(c, received)| auth_acks(c) > *received) => first.await?,
             Err(_) => {
                 drop(first);
                 crate::diag::note(&format!("closed {} silent connections and dialed again", before.len()));

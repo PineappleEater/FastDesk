@@ -1586,7 +1586,7 @@ impl P2pRuntime {
             .map(normalize_relay_url)
             .filter(|s| !s.is_empty())
         {
-            return self
+            let res = self
                 .node
                 .connect_core_observed(
                     endpoint_id,
@@ -1597,6 +1597,10 @@ impl P2pRuntime {
                     on_path,
                 )
                 .await;
+            if res.is_ok() && dial_mode != TunnelDialMode::RelayOnly {
+                self.suspend_path_probe(endpoint_id).await;
+            }
+            return res;
         }
         let first = self
             .node
@@ -1609,7 +1613,13 @@ impl P2pRuntime {
                 on_path,
             )
             .await;
-        if first.is_err() && dial_mode != TunnelDialMode::DirectPreferred {
+        if first.is_ok() {
+            if dial_mode != TunnelDialMode::RelayOnly {
+                self.suspend_path_probe(endpoint_id).await;
+            }
+            return first;
+        }
+        if dial_mode != TunnelDialMode::DirectPreferred {
             for alt in candidate_relays {
                 if relay_url.as_deref() == Some(alt.as_str()) {
                     continue;
@@ -1626,6 +1636,9 @@ impl P2pRuntime {
                     )
                     .await
                 {
+                    if dial_mode != TunnelDialMode::RelayOnly {
+                        self.suspend_path_probe(endpoint_id).await;
+                    }
                     return Ok(conn);
                 }
             }

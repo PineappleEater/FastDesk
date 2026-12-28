@@ -6043,6 +6043,59 @@ fn desktop_core_only_error(guest: bool, has_endpoint: bool, core_err: Option<&st
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct ResolvedCoreRoute {
+    link_mode: String,
+    route_kind: RouteKind,
+    active_relay: Option<String>,
+    label: String,
+    lane: String,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn resolve_core_route_view(
+    ws_cfg: &WorkspaceConfig,
+    requested_route: RouteKind,
+    path_st: &TunnelPathStatus,
+    target_relay_opt: Option<&str>,
+) -> ResolvedCoreRoute {
+    let link_mode = if requested_route == RouteKind::P2pRelay {
+        "relay".to_string()
+    } else {
+        path_st.link_mode.clone()
+    };
+    let route_kind = if link_mode == "relay" {
+        RouteKind::P2pRelay
+    } else {
+        RouteKind::P2pDirect
+    };
+    let active_relay = if route_kind == RouteKind::P2pRelay {
+        path_st
+            .remote_addr
+            .as_deref()
+            .map(normalize_relay_url)
+            .filter(|s| !s.is_empty())
+            .or_else(|| target_relay_opt.map(str::to_string))
+    } else {
+        None
+    };
+    let label = relay_route_label_for_cfg(
+        ws_cfg,
+        route_kind,
+        &link_mode,
+        active_relay.as_deref(),
+        "",
+    );
+    let lane = routing::ui_lane_for_route(route_kind, &link_mode);
+    ResolvedCoreRoute {
+        link_mode,
+        route_kind,
+        active_relay,
+        label,
+        lane,
+    }
+}
+
 async fn open_stream_attempt(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -6499,35 +6552,17 @@ async fn open_stream_attempt(
                                         .await;
                                 });
                             }
-                            let mut core_link_mode = if requested_route == RouteKind::P2pRelay {
-                                "relay".to_string()
-                            } else {
-                                path_st.link_mode.clone()
-                            };
-                            let mut core_route_kind = if core_link_mode == "relay" {
-                                RouteKind::P2pRelay
-                            } else {
-                                RouteKind::P2pDirect
-                            };
-                            let mut core_active_relay = if core_route_kind == RouteKind::P2pRelay {
-                                path_st
-                                    .remote_addr
-                                    .as_deref()
-                                    .map(normalize_relay_url)
-                                    .filter(|s| !s.is_empty())
-                                    .or(target_relay_opt.clone())
-                            } else {
-                                None
-                            };
-                            let mut core_route_label = relay_route_label_for_cfg(
+                            let resolved_route = resolve_core_route_view(
                                 &ws_cfg_snap,
-                                core_route_kind,
-                                &core_link_mode,
-                                core_active_relay.as_deref(),
-                                "",
+                                requested_route,
+                                &path_st,
+                                target_relay_opt.as_deref(),
                             );
-                            let mut core_lane =
-                                routing::ui_lane_for_route(core_route_kind, &core_link_mode);
+                            let mut core_link_mode = resolved_route.link_mode;
+                            let mut core_route_kind = resolved_route.route_kind;
+                            let mut core_active_relay = resolved_route.active_relay;
+                            let mut core_route_label = resolved_route.label;
+                            let mut core_lane = resolved_route.lane;
                             steps[0].state = "done".into();
                             steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
                             steps[0].meta = core_route_label.clone();
@@ -6612,34 +6647,17 @@ async fn open_stream_attempt(
                                             || live_path.rtt_ms != path_st.rtt_ms
                                         {
                                             path_st = live_path;
-                                            core_link_mode = path_st.link_mode.clone();
-                                            core_route_kind = if core_link_mode == "relay" {
-                                                RouteKind::P2pRelay
-                                            } else {
-                                                RouteKind::P2pDirect
-                                            };
-                                            core_active_relay =
-                                                if core_route_kind == RouteKind::P2pRelay {
-                                                    path_st
-                                                        .remote_addr
-                                                        .as_deref()
-                                                        .map(normalize_relay_url)
-                                                        .filter(|s| !s.is_empty())
-                                                        .or(target_relay_opt.clone())
-                                                } else {
-                                                    None
-                                                };
-                                            core_route_label = relay_route_label_for_cfg(
+                                            let view = resolve_core_route_view(
                                                 &ws_cfg_snap,
-                                                core_route_kind,
-                                                &core_link_mode,
-                                                core_active_relay.as_deref(),
-                                                "",
+                                                requested_route,
+                                                &path_st,
+                                                target_relay_opt.as_deref(),
                                             );
-                                            core_lane = routing::ui_lane_for_route(
-                                                core_route_kind,
-                                                &core_link_mode,
-                                            );
+                                            core_link_mode = view.link_mode;
+                                            core_route_kind = view.route_kind;
+                                            core_active_relay = view.active_relay;
+                                            core_route_label = view.label;
+                                            core_lane = view.lane;
                                             steps[0].meta = core_route_label.clone();
                                             if upgraded_from_relay {
                                                 startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
@@ -6964,34 +6982,17 @@ async fn open_stream_attempt(
                                             || live_path.rtt_ms != path_st.rtt_ms
                                         {
                                             path_st = live_path;
-                                            core_link_mode = path_st.link_mode.clone();
-                                            core_route_kind = if core_link_mode == "relay" {
-                                                RouteKind::P2pRelay
-                                            } else {
-                                                RouteKind::P2pDirect
-                                            };
-                                            core_active_relay =
-                                                if core_route_kind == RouteKind::P2pRelay {
-                                                    path_st
-                                                        .remote_addr
-                                                        .as_deref()
-                                                        .map(normalize_relay_url)
-                                                        .filter(|s| !s.is_empty())
-                                                        .or(target_relay_opt.clone())
-                                                } else {
-                                                    None
-                                                };
-                                            core_route_label = relay_route_label_for_cfg(
+                                            let view = resolve_core_route_view(
                                                 &ws_cfg_snap,
-                                                core_route_kind,
-                                                &core_link_mode,
-                                                core_active_relay.as_deref(),
-                                                "",
+                                                requested_route,
+                                                &path_st,
+                                                target_relay_opt.as_deref(),
                                             );
-                                            core_lane = routing::ui_lane_for_route(
-                                                core_route_kind,
-                                                &core_link_mode,
-                                            );
+                                            core_link_mode = view.link_mode;
+                                            core_route_kind = view.route_kind;
+                                            core_active_relay = view.active_relay;
+                                            core_route_label = view.label;
+                                            core_lane = view.lane;
                                             steps[0].meta = core_route_label.clone();
                                             if upgraded_from_relay {
                                                 startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
