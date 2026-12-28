@@ -1214,6 +1214,8 @@ struct StreamView: View {
     @State private var micResumeOnActive = false
     @State private var micDevice = ""
     @State private var micLevel: Float = 0
+    @AppStorage("stream.mic.landscapeY") private var micLandscapeYFraction: Double = 0.78
+    @State private var micDragOffsetY: CGFloat = 0
     @State private var askingPassword = false
     /// Asked once per visit. After that the button on the lock screen does it.
     @State private var askedPassword = false
@@ -1459,10 +1461,36 @@ struct StreamView: View {
         }
         .overlay(alignment: .topTrailing) {
             if micActive && panel == nil && !showingOverview {
-                liveMicPill
-                    .padding(.top, max(edges.top, 8) + 8)
-                    .padding(.trailing, max(edges.trailing, 14))
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                if landscape {
+                    let minY = max(edges.top, 8) + 22
+                    let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
+                    let span = max(1, maxY - minY)
+                    let baseY = minY + span * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
+                    let y = min(max(baseY + micDragOffsetY, minY), maxY)
+                    let nearRightHousing = !housingLeft && edges.trailing > 16
+                        && abs(y - size.height * 0.5) < size.height * 0.24
+                    let rightInset: CGFloat = nearRightHousing ? (edges.trailing + 4) : 6
+                    liveMicPill
+                        .padding(.trailing, rightInset)
+                        .offset(y: y - 18)
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                                .onChanged { value in
+                                    micDragOffsetY = value.translation.height
+                                }
+                                .onEnded { value in
+                                    let finalY = min(max(baseY + value.translation.height, minY), maxY)
+                                    micLandscapeYFraction = Double((finalY - minY) / span)
+                                    micDragOffsetY = 0
+                                }
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                } else {
+                    liveMicPill
+                        .padding(.top, max(edges.top, 8) + 6)
+                        .padding(.trailing, max(edges.trailing, 10))
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
             }
         }
         .allowsHitTesting(!showingOverview)
@@ -2231,22 +2259,21 @@ struct StreamView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             toggleMicrophone()
         } label: {
-            HStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.red)
+                    .frame(width: 28, height: 28)
+                    .remoteSurface(Circle(), interactive: true)
                 Circle()
                     .fill(Color.red)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 5.5, height: 5.5)
                     .scaleEffect(1.0 + CGFloat(micLevel) * 0.45)
                     .animation(.easeOut(duration: 0.1), value: micLevel)
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.red)
-                Text(mobileActionLabel("麦克风", "Mic"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .offset(x: -1, y: 1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .remoteSurface(Capsule(), interactive: true)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(micBusy)

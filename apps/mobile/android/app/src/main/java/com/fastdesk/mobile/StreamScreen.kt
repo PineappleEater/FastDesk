@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -466,6 +467,10 @@ fun StreamScreen(
     var micResumeOnResume by remember { mutableStateOf(false) }
     var micDevice by remember { mutableStateOf("") }
     var micLevel by remember { mutableFloatStateOf(0f) }
+    var micLandscapeYFraction by remember {
+        mutableFloatStateOf(prefs.getFloat("remote.mic.landscape_y", 0.78f).coerceIn(0f, 1f))
+    }
+    var micDragDeltaPx by remember { mutableFloatStateOf(0f) }
     val micCapture = remember {
         StreamMicCapture { lvl -> scope.launch { micLevel = lvl } }
     }
@@ -2592,33 +2597,69 @@ fun StreamScreen(
         if (!showTerminal && rootSizePx != IntSize.Zero) {
             if (micActive && panel == null) {
                 val red = Color(0xFFDB3630)
-                Row(
-                    modifier = Modifier
+                val micDesc = words("关闭远程麦克风", "Stop remote microphone")
+                val micBadgeModifier = if (landscape) {
+                    val minYPx = with(density) { 26.dp.toPx() }
+                    val maxYPx = (rootSizePx.height - minYPx).coerceAtLeast(minYPx)
+                    val spanPx = (maxYPx - minYPx).coerceAtLeast(1f)
+                    val baseYPx = minYPx + spanPx * micLandscapeYFraction
+                    val clampedDeltaPx = (baseYPx + micDragDeltaPx).coerceIn(minYPx, maxYPx) - baseYPx
+                    val halfTouchPx = with(density) { 18.dp.toPx() }
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp)
+                        .offset { IntOffset(0, (baseYPx - halfTouchPx).toInt()) }
+                        .graphicsLayer { translationY = clampedDeltaPx }
+                        .pointerInput(rootSizePx.height) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    val finalY = (minYPx + spanPx * micLandscapeYFraction + micDragDeltaPx)
+                                        .coerceIn(minYPx, maxYPx)
+                                    micLandscapeYFraction = ((finalY - minYPx) / spanPx).coerceIn(0f, 1f)
+                                    micDragDeltaPx = 0f
+                                    prefs.edit().putFloat("remote.mic.landscape_y", micLandscapeYFraction).apply()
+                                },
+                                onDragCancel = { micDragDeltaPx = 0f },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    micDragDeltaPx += dragAmount
+                                }
+                            )
+                        }
+                } else {
+                    Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 12.dp, end = 14.dp)
-                        .remoteSurface(CircleShape)
+                        .padding(top = 8.dp, end = 10.dp)
+                }
+                Box(
+                    modifier = micBadgeModifier
+                        .size(36.dp)
                         .clickable(enabled = !micBusy, role = Role.Button) { toggleMicrophone() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .semantics { contentDescription = micDesc },
+                    contentAlignment = Alignment.Center
                 ) {
                     Box(
-                        Modifier
-                            .size(8.dp)
-                            .graphicsLayer {
-                                val s = 1f + micLevel * 0.45f
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(CircleShape)
-                            .background(red)
-                    )
-                    Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(15.dp))
-                    Text(
-                        words("麦克风", "Mic"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                        modifier = Modifier
+                            .size(28.dp)
+                            .remoteSurface(CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(13.dp))
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-1).dp, y = 1.dp)
+                                .size(5.dp)
+                                .graphicsLayer {
+                                    val s = 1f + micLevel * 0.45f
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .background(red)
+                        )
+                    }
                 }
             }
             StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
