@@ -111,7 +111,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     privacy: {
       pageTitle: "隐私政策 · FastDesk",
-      versionNote: "更新日期：2026-12-09 · FastDesk 全平台",
+      versionNote: "更新日期：2026-12-28 · FastDesk 全平台",
       title: "FastDesk 隐私政策",
       lead: "FastDesk 是一款以本地控制与端到端加密为核心的开源远程桌面软件。我们不设云端账号体系，不收集任何遥测或分析数据，所有连接密钥均仅保存在您自己的设备上。",
       tocLabel: "隐私政策目录",
@@ -170,6 +170,16 @@ export const COPY: Record<Lang, SiteCopy> = {
             permission: "相机（iOS / Android）",
             purpose: "仅用于扫描 FastDesk 工作区配对二维码以导入 125-bit 本地密钥与连接参数。",
             boundary: "二维码识别完全在设备端实时内存完成，绝不录制、保存相册或向任何服务器上传相机画面。",
+          },
+          {
+            permission: "麦克风（iOS / Android / macOS）",
+            purpose: "仅在您主动开启「接管电脑麦克风」（或 macOS 语音控制）时采集语音，并经端到端加密会话传送至已配对电脑的虚拟麦克风。",
+            boundary: "默认关闭；切出应用自动暂停采集并归还电脑原麦克风，绝不在本地录音留存或向开发者服务器上传音频。",
+          },
+          {
+            permission: "相册（iOS / Android）",
+            purpose: "仅在您主动选择图片或截图发送至远端电脑时访问您选中的媒体文件。",
+            boundary: "不会在后台扫描、索引或上传您的相册，所选图片仅通过端到端加密会话直接传输给您的已配对电脑。",
           },
           {
             permission: "本地网络（iOS / macOS）",
@@ -253,7 +263,7 @@ export const COPY: Record<Lang, SiteCopy> = {
     },
     privacy: {
       pageTitle: "Privacy Policy · FastDesk",
-      versionNote: "Last Updated: 2026-12-09 · All FastDesk Platforms",
+      versionNote: "Last Updated: 2026-12-28 · All FastDesk Platforms",
       title: "FastDesk Privacy Policy",
       lead: "FastDesk is an open-source, peer-to-peer remote desktop built for local control and end-to-end encryption. We operate zero cloud accounts, collect zero telemetry or analytics, and keep all encryption keys exclusively on your own devices.",
       tocLabel: "Privacy Policy Sections",
@@ -312,6 +322,16 @@ export const COPY: Record<Lang, SiteCopy> = {
             permission: "Camera (iOS / Android)",
             purpose: "Used exclusively to scan FastDesk workspace pairing QR codes so you can join your own encrypted workspace.",
             boundary: "QR decoding runs strictly on-device in transient memory. Camera video is never recorded, saved to Photos, or uploaded anywhere.",
+          },
+          {
+            permission: "Microphone (iOS / Android / macOS)",
+            purpose: "Captures voice audio only when you explicitly turn on Remote Microphone (or macOS voice control), streaming it over the encrypted session to your paired computer's virtual microphone.",
+            boundary: "Off by default; pauses automatically and restores the host microphone when you leave the app. Audio is never recorded to disk or uploaded to developer servers.",
+          },
+          {
+            permission: "Photos (iOS / Android)",
+            purpose: "Reads only the photos or screenshots you explicitly pick to transfer to your remote computer.",
+            boundary: "FastDesk never scans or uploads your photo library in the background; chosen items travel directly to your paired host over the encrypted session.",
           },
           {
             permission: "Local Network (iOS / macOS)",
