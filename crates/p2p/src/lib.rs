@@ -193,6 +193,41 @@ pub async fn any_busy(mut conns: Vec<iroh::endpoint::Connection>) -> bool {
         .any(|(c, b)| traffic(c).saturating_sub(b) >= BUSY_BYTES)
 }
 
+fn merge_direct_addr_hints(
+    live_direct: &[String],
+    cached_addrs: &[String],
+    known_addrs: &[String],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in live_direct
+        .iter()
+        .chain(cached_addrs.iter())
+        .chain(known_addrs.iter())
+    {
+        let clean = raw.trim();
+        if !clean.is_empty() && !out.iter().any(|existing: &String| existing == clean) {
+            out.push(clean.to_string());
+        }
+    }
+    out
+}
+
+fn rank_auto_relay_candidates(
+    candidates: &[String],
+    peer_relays: &[String],
+    node_relay: Option<&str>,
+    rtt_map: &HashMap<String, Option<u32>>,
+) -> Vec<String> {
+    let mut ranked: Vec<(usize, String)> = candidates.iter().cloned().enumerate().collect();
+    ranked.sort_by_key(|(idx, url)| {
+        let peer_supported = peer_relays.is_empty() || peer_relays.iter().any(|p| p == url);
+        let rtt = rtt_map.get(url).copied().flatten().unwrap_or(u32::MAX);
+        let is_node_home = node_relay.is_some_and(|n| n == url);
+        (!peer_supported, rtt, !is_node_home, *idx)
+    });
+    ranked.into_iter().map(|(_, u)| u).collect()
+}
+
 impl P2pRuntime {
     pub async fn start_with_sidecar(
         cfg: WorkspaceConfig,
@@ -1107,11 +1142,30 @@ impl P2pRuntime {
             .find(|k| k.endpoint_id == endpoint_id)
             .cloned();
 
-        let direct_addrs = cached
-            .as_ref()
-            .map(|a| a.direct_addrs.clone())
-            .or_else(|| known.as_ref().map(|k| k.direct_addrs.clone()))
+        let live_direct: Vec<String> = self
+            .path_report(endpoint_id)
+            .map(|rep| {
+                let mut direct_paths: Vec<_> = rep
+                    .paths
+                    .iter()
+                    .filter(|p| p.kind != "relay" && p.rtt_ms.is_some() && p.remote.is_some())
+                    .collect();
+                direct_paths.sort_by_key(|p| (!p.selected, p.rtt_ms.unwrap_or(u32::MAX)));
+                direct_paths
+                    .into_iter()
+                    .filter_map(|p| p.remote.clone())
+                    .collect()
+            })
             .unwrap_or_default();
+        let cached_addrs = cached
+            .as_ref()
+            .map(|a| a.direct_addrs.as_slice())
+            .unwrap_or(&[]);
+        let known_addrs = known
+            .as_ref()
+            .map(|k| k.direct_addrs.as_slice())
+            .unwrap_or(&[]);
+        let direct_addrs = merge_direct_addr_hints(&live_direct, cached_addrs, known_addrs);
         if cfg.direct_only {
             return (direct_addrs, None, Vec::new());
         }
@@ -1148,12 +1202,21 @@ impl P2pRuntime {
             None
         };
 
-        let primary = peer_relay_pref
-            .clone()
-            .or(global_manual_relay)
-            .or(announced_or_known.clone())
-            .or_else(|| cfg.primary_relay_url())
-            .or_else(|| cfg.effective_relay_url().map(normalize_relay_url));
+        let mut peer_relays: Vec<String> = Vec::new();
+        if let Some(ref ann) = cached {
+            for u in &ann.relay_urls {
+                let n = normalize_relay_url(u);
+                if !n.is_empty() && !peer_relays.contains(&n) {
+                    peer_relays.push(n);
+                }
+            }
+            if let Some(ref u) = ann.relay_url {
+                let n = normalize_relay_url(u);
+                if !n.is_empty() && !peer_relays.contains(&n) {
+                    peer_relays.push(n);
+                }
+            }
+        }
 
         let mut candidates: Vec<String> = Vec::new();
         let mut push_cand = |u: &str| {
@@ -1162,20 +1225,53 @@ impl P2pRuntime {
                 candidates.push(n);
             }
         };
-        if let Some(ref p) = primary {
+        if let Some(ref p) = peer_relay_pref {
             push_cand(p);
         }
-        if let Some(ref ann) = cached {
-            for u in &ann.relay_urls {
-                push_cand(u);
-            }
-            if let Some(ref u) = ann.relay_url {
-                push_cand(u);
-            }
+        if let Some(ref m) = global_manual_relay {
+            push_cand(m);
+        }
+        if let Some(ref a) = announced_or_known {
+            push_cand(a);
+        }
+        for u in &peer_relays {
+            push_cand(u);
         }
         for entry in cfg.enabled_relay_servers() {
             push_cand(&entry.url);
         }
+        if let Some(ref p) = cfg.primary_relay_url() {
+            push_cand(p);
+        }
+        if let Some(e) = cfg.effective_relay_url() {
+            push_cand(e);
+        }
+
+        let primary = if let Some(pinned) = peer_relay_pref.clone().or(global_manual_relay) {
+            Some(pinned)
+        } else {
+            let rtt_map = {
+                let cache = self.relay_rtt_cache.lock().await;
+                cache.0.clone()
+            };
+            let node_relay = self
+                .node
+                .relay_url
+                .as_ref()
+                .map(|u| normalize_relay_url(u.as_str()));
+            candidates = rank_auto_relay_candidates(
+                &candidates,
+                &peer_relays,
+                node_relay.as_deref(),
+                &rtt_map,
+            );
+            candidates
+                .first()
+                .cloned()
+                .or(announced_or_known)
+                .or_else(|| cfg.primary_relay_url())
+                .or_else(|| cfg.effective_relay_url().map(normalize_relay_url))
+        };
 
         (direct_addrs, primary, candidates)
     }
@@ -1483,6 +1579,9 @@ impl P2pRuntime {
     ) -> Result<DialedCoreConnection, String> {
         let (direct_addrs, relay_url, candidate_relays) =
             self.peer_dial_hints_full(endpoint_id).await;
+        let punch_blocked = self
+            .path_report(endpoint_id)
+            .is_some_and(|rep| rep.punch_blocked());
         if let Some(exp) = relay_override
             .map(normalize_relay_url)
             .filter(|s| !s.is_empty())
@@ -1494,6 +1593,7 @@ impl P2pRuntime {
                     &direct_addrs,
                     Some(exp.as_str()),
                     dial_mode,
+                    punch_blocked,
                     on_path,
                 )
                 .await;
@@ -1505,6 +1605,7 @@ impl P2pRuntime {
                 &direct_addrs,
                 relay_url.as_deref(),
                 dial_mode,
+                punch_blocked,
                 on_path,
             )
             .await;
@@ -1520,6 +1621,7 @@ impl P2pRuntime {
                         &direct_addrs,
                         Some(alt.as_str()),
                         dial_mode,
+                        punch_blocked,
                         on_path,
                     )
                     .await
@@ -1883,5 +1985,38 @@ mod tests {
         assert_eq!(media, (true, "fastdesk-core", 37989));
         rt.set_core_dispatcher(None);
         assert!(!rt.has_core_dispatcher());
+    }
+
+    #[test]
+    fn direct_addr_hints_prepend_live_paths_and_deduplicate() {
+        let merged = merge_direct_addr_hints(
+            &["100.126.239.125:60001".into()],
+            &["143.89.147.100:57942".into(), "100.126.239.125:60001".into()],
+            &["10.0.1.237:57942".into(), "143.89.147.100:57942".into()],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                "100.126.239.125:60001",
+                "143.89.147.100:57942",
+                "10.0.1.237:57942",
+            ]
+        );
+    }
+
+    #[test]
+    fn auto_relay_ranking_prefers_fastest_peer_supported_relay() {
+        let aliyun = "http://39.108.69.118:3340".to_string();
+        let hk_fast = "https://hk-relay.example.com".to_string();
+        let mut rtts = HashMap::new();
+        rtts.insert(aliyun.clone(), Some(190));
+        rtts.insert(hk_fast.clone(), Some(18));
+        let ranked = rank_auto_relay_candidates(
+            &[aliyun.clone(), hk_fast.clone()],
+            &[aliyun.clone(), hk_fast.clone()],
+            Some(hk_fast.as_str()),
+            &rtts,
+        );
+        assert_eq!(ranked.first(), Some(&hk_fast));
     }
 }

@@ -3193,6 +3193,7 @@ select {
 }
 
 .fd-perm-ok,
+.fd-perm-wait,
 .fd-relay-rtt {
   display: inline-flex;
   align-items: center;
@@ -3209,7 +3210,8 @@ select {
 .fd-relay-rtt.mid::before,
 .fd-relay-rtt.bad::before,
 .fd-strength-badge::before,
-.fd-perm-ok::before {
+.fd-perm-ok::before,
+.fd-perm-wait::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -3223,7 +3225,8 @@ select {
 }
 
 .fd-strength-badge.moderate::before,
-.fd-relay-rtt.mid::before {
+.fd-relay-rtt.mid::before,
+.fd-perm-wait::before {
   background: var(--amber);
 }
 
@@ -5467,6 +5470,26 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-join-device code { font-size: var(--fs-xl); font-weight: var(--fw-strong); }
 .fd-join-actions { display: flex; align-items: center; gap: 8px; }
 .fd-join-actions span { flex: 1; }
+
+/* Centered macOS permission prompt, restart action, and completion dialog */
+.fd-perm-mask { position: fixed; z-index: 2600; }
+.fd-perm-modal > strong { font-size: var(--fs-lg); font-weight: var(--fw-strong); color: var(--text-1); }
+.fd-perm-modal-desc { margin: 0; font-size: var(--fs-sm); color: var(--text-2); line-height: 1.55; }
+.fd-perm-modal-list .fd-settings-item { min-height: 40px; padding: 8px 12px; }
+.fd-perm-modal-list .fd-btn-sm { background: var(--bg-surface); }
+.fd-perm-wait {
+  height: 24px;
+  padding: 0 6px;
+  margin-right: -6px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.fd-perm-wait:hover { background: var(--bg-hover); color: var(--text-1); }
+.fd-perm-modal-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.fd-perm-modal-actions > span { flex: 1; }
+.fd-perm-modal-actions .fd-btn-primary,
+.fd-perm-modal-actions .fd-btn-sm { height: 28px; }
 
 /* Port forwarding */
 .fd-drawer.ports-drawer { width: 720px; }

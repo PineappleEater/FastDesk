@@ -6437,7 +6437,7 @@ async fn open_stream_attempt(
                         }
                         if let Ok(dialed) = dial {
                             let (conn, owned_relay_ep, path_st, _) = dialed.into_parts();
-                            let path_st =
+                            let mut path_st =
                                 if requested_route == RouteKind::P2pDirect && path_st.is_relay {
                                     let waited = fastdesk_p2p::tunnel::wait_for_direct_path(
                                         &conn,
@@ -6495,17 +6495,17 @@ async fn open_stream_attempt(
                                         .await;
                                 });
                             }
-                            let core_link_mode = if requested_route == RouteKind::P2pRelay {
+                            let mut core_link_mode = if requested_route == RouteKind::P2pRelay {
                                 "relay".to_string()
                             } else {
                                 path_st.link_mode.clone()
                             };
-                            let core_route_kind = if core_link_mode == "relay" {
+                            let mut core_route_kind = if core_link_mode == "relay" {
                                 RouteKind::P2pRelay
                             } else {
                                 RouteKind::P2pDirect
                             };
-                            let core_active_relay = if core_route_kind == RouteKind::P2pRelay {
+                            let mut core_active_relay = if core_route_kind == RouteKind::P2pRelay {
                                 path_st
                                     .remote_addr
                                     .as_deref()
@@ -6515,14 +6515,15 @@ async fn open_stream_attempt(
                             } else {
                                 None
                             };
-                            let core_route_label = relay_route_label_for_cfg(
+                            let mut core_route_label = relay_route_label_for_cfg(
                                 &ws_cfg_snap,
                                 core_route_kind,
                                 &core_link_mode,
                                 core_active_relay.as_deref(),
                                 "",
                             );
-                            let core_lane = routing::ui_lane_for_route(core_route_kind, &core_link_mode);
+                            let mut core_lane =
+                                routing::ui_lane_for_route(core_route_kind, &core_link_mode);
                             steps[0].state = "done".into();
                             steps[0].ms = Some(step1_t.elapsed().as_millis() as u64);
                             steps[0].meta = core_route_label.clone();
@@ -6562,7 +6563,7 @@ async fn open_stream_attempt(
                             // Automatically clamp requested codec/chroma/bit-depth to real local
                             // hardware decode capabilities so Windows/Intel Macs never black-screen!
                             req_spec.clamp_to_decoder_caps(probe_local_decoder_caps());
-                            let startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
+                            let mut startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
                                 config.bitrate_kbps,
                                 core_link_mode == "relay",
                                 core_link_mode == "lan",
@@ -6592,6 +6593,70 @@ async fn open_stream_attempt(
                             .await
                             {
                                 Ok((client, mut streams)) => {
+                                    // Refresh live path truth right after ClientHello/ServerHello:
+                                    // if iroh finished hole-punching from relay to direct during the
+                                    // handshake, reflect it before opening the stream window and lift
+                                    // the relay bitrate cap immediately.
+                                    if requested_route != RouteKind::P2pRelay {
+                                        let live_path = fastdesk_p2p::tunnel::inspect_connection_path(
+                                            &client.current_connection(),
+                                        );
+                                        let upgraded_from_relay =
+                                            core_link_mode == "relay" && !live_path.is_relay;
+                                        if upgraded_from_relay
+                                            || live_path.link_mode != core_link_mode
+                                            || live_path.rtt_ms != path_st.rtt_ms
+                                        {
+                                            path_st = live_path;
+                                            core_link_mode = path_st.link_mode.clone();
+                                            core_route_kind = if core_link_mode == "relay" {
+                                                RouteKind::P2pRelay
+                                            } else {
+                                                RouteKind::P2pDirect
+                                            };
+                                            core_active_relay =
+                                                if core_route_kind == RouteKind::P2pRelay {
+                                                    path_st
+                                                        .remote_addr
+                                                        .as_deref()
+                                                        .map(normalize_relay_url)
+                                                        .filter(|s| !s.is_empty())
+                                                        .or(target_relay_opt.clone())
+                                                } else {
+                                                    None
+                                                };
+                                            core_route_label = relay_route_label_for_cfg(
+                                                &ws_cfg_snap,
+                                                core_route_kind,
+                                                &core_link_mode,
+                                                core_active_relay.as_deref(),
+                                                "",
+                                            );
+                                            core_lane = routing::ui_lane_for_route(
+                                                core_route_kind,
+                                                &core_link_mode,
+                                            );
+                                            steps[0].meta = core_route_label.clone();
+                                            if upgraded_from_relay {
+                                                startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
+                                                    config.bitrate_kbps,
+                                                    false,
+                                                    core_link_mode == "lan",
+                                                    path_st.rtt_ms,
+                                                );
+                                                let boosted = startup_abr.current_bitrate_kbps();
+                                                if boosted > req_spec.bitrate_kbps {
+                                                    let _ = client
+                                                        .send_control(
+                                                            fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                                                                bitrate_kbps: boosted,
+                                                            },
+                                                        )
+                                                        .await;
+                                                }
+                                            }
+                                        }
+                                    }
                                     let mut neg = client.server_hello.negotiated.clone();
                                     steps[1].state = "done".into();
                                     steps[1].ms = Some(verify_started.elapsed().as_millis() as u64);
@@ -6880,6 +6945,71 @@ async fn open_stream_attempt(
                                         pending_display: Mutex::new(None),
                                         clipboard: core_clip.clone(),
                                     });
+
+                                    // Re-check live QUIC path one final time before opening the window
+                                    // so any direct upgrade completed during unlock/display setup shows
+                                    // immediately without flashing relay first.
+                                    if requested_route != RouteKind::P2pRelay {
+                                        let live_path = fastdesk_p2p::tunnel::inspect_connection_path(
+                                            &client_arc.current_connection(),
+                                        );
+                                        let upgraded_from_relay =
+                                            core_link_mode == "relay" && !live_path.is_relay;
+                                        if upgraded_from_relay
+                                            || live_path.link_mode != core_link_mode
+                                            || live_path.rtt_ms != path_st.rtt_ms
+                                        {
+                                            path_st = live_path;
+                                            core_link_mode = path_st.link_mode.clone();
+                                            core_route_kind = if core_link_mode == "relay" {
+                                                RouteKind::P2pRelay
+                                            } else {
+                                                RouteKind::P2pDirect
+                                            };
+                                            core_active_relay =
+                                                if core_route_kind == RouteKind::P2pRelay {
+                                                    path_st
+                                                        .remote_addr
+                                                        .as_deref()
+                                                        .map(normalize_relay_url)
+                                                        .filter(|s| !s.is_empty())
+                                                        .or(target_relay_opt.clone())
+                                                } else {
+                                                    None
+                                                };
+                                            core_route_label = relay_route_label_for_cfg(
+                                                &ws_cfg_snap,
+                                                core_route_kind,
+                                                &core_link_mode,
+                                                core_active_relay.as_deref(),
+                                                "",
+                                            );
+                                            core_lane = routing::ui_lane_for_route(
+                                                core_route_kind,
+                                                &core_link_mode,
+                                            );
+                                            steps[0].meta = core_route_label.clone();
+                                            if upgraded_from_relay {
+                                                startup_abr = fastdesk_core_proto::abr::AdaptiveBitrateController::for_stream_start(
+                                                    config.bitrate_kbps,
+                                                    false,
+                                                    core_link_mode == "lan",
+                                                    path_st.rtt_ms,
+                                                );
+                                                let boosted = startup_abr.current_bitrate_kbps();
+                                                if boosted > neg.bitrate_kbps {
+                                                    neg.bitrate_kbps = boosted;
+                                                    let _ = client_arc
+                                                        .send_control(
+                                                            fastdesk_core_proto::control::ControlMessage::SetBitrate {
+                                                                bitrate_kbps: boosted,
+                                                            },
+                                                        )
+                                                        .await;
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     steps[2].state = "done".into();
                                     steps[2].ms = Some(display_started.elapsed().as_millis() as u64);
