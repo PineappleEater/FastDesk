@@ -4,6 +4,25 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-12-29
+
+### Added
+
+- Automatic update notifications across macOS, Windows, iOS, and Android: all platforms now check for new releases in the background and show a blue indicator dot on the top-right update button (and in Settings) whenever a newer version is available.
+- iOS now detects TestFlight installs and supports automatic / one-tap updates via TestFlight; Android opens localized release notes directly and downloads, verifies (SHA-256 and signing certificate), and launches the system installer in-app without leaving to a browser.
+- Unified native FastDesk Core across desktop and mobile with Apple Developer signed macOS and TestFlight iOS release pipelines.
+
+### Changed
+
+- Redesigned the macOS Screen Recording and Accessibility setup prompt as a minimal centered dialog with live status, direct relaunch, and post-restart confirmation.
+- Desktop background update checks now retry automatically after startup failures, check every 2 hours while running, and fall back to the configured system HTTP proxy on macOS and Windows when direct access to GitHub fails.
+
+### Fixed
+
+- Fixed a bug where QUIC MTU discovery (DPLPMTUD) probe packets dropped on 1280-MTU paths (such as Tailscale, WireGuard, VPNs, cellular networks, and UDP relays) were counted as 16–18% packet loss, causing healthy 5 ms direct connections to drop onto a relay within ~1 second on both desktop and mobile.
+- Fixed `PathChoice` sliding loss window resets when idle probe connections drain and close, shortened Backup path recovery to 10 clean keep-alives, suspended idle probes and prewarm caches during active Core sessions, and guarded pinned LAN/Tailscale routes against silent relay landings.
+- Fixed plain-HTTP relay probing bias on physical NICs behind VPNs/proxies, pipelined direct path settling with handshake setup, and fixed Windows cold-wake lock-screen unlock detection so cold connections unlock on the first attempt.
+
 ## [0.3.28] - 2026-12-27
 
 ### Changed
