@@ -12,10 +12,11 @@ bundle = plistlib.loads((Path(sys.argv[1]) / "Info.plist").read_bytes())
 
 # Check resolved values too. All keys can be present even with XcodeGen defaults.
 for key, setting in [
+    ("CFBundleIdentifier", "PRODUCT_BUNDLE_IDENTIFIER"),
     ("CFBundleShortVersionString", "MARKETING_VERSION"),
     ("CFBundleVersion", "CURRENT_PROJECT_VERSION"),
 ]:
-    match = re.search(rf'^\s*{setting}:\s*"([^"]+)"', project, re.MULTILINE)
+    match = re.search(rf'^\s*{setting}:\s*"?([^\s"]+)"?', project, re.MULTILINE)
     if not match or bundle.get(key) != match.group(1):
         sys.exit(f"{key} is {bundle.get(key)!r}, expected {setting} from project.yml")
 

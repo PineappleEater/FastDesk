@@ -158,7 +158,14 @@ export function Home({ lang, theme, os, onOpenDocs }: Pick & { os: PlatformKind;
           <h1>{c.hero.title}</h1>
           <p className="hero-lead">{c.hero.lead.split(/(?<=，)/).map((part) => <span key={part}>{part}</span>)}</p>
           <div className="actions">
-            <a className="button" href={mine.url}>{mine.button[lang]}</a>
+            <a
+              className="button"
+              href={mine.url}
+              target={mine.external ? "_blank" : undefined}
+              rel={mine.external ? "noreferrer" : undefined}
+            >
+              {mine.button[lang]}
+            </a>
             <a className="button quiet" href={REPO} target="_blank" rel="noreferrer">{c.hero.source}</a>
           </div>
           <p className="fine">{c.hero.facts}</p>
@@ -228,9 +235,28 @@ export function Home({ lang, theme, os, onOpenDocs }: Pick & { os: PlatformKind;
                   <p>{d.needs[lang]}</p>
                 </div>
                 <p>{d.note[lang]}</p>
-                <a className={d === mine ? "button" : "button quiet"} href={d.url} aria-label={d.button[lang]}>
-                  {lang === "zh" ? "下载" : "Download"} {d.file}
-                </a>
+                <div className="download-action">
+                  {d.pending ? (
+                    <span className="button quiet pending" aria-disabled="true">
+                      {d.actionLabel?.[lang] ?? `${lang === "zh" ? "下载" : "Download"} ${d.file}`}
+                    </span>
+                  ) : (
+                    <a
+                      className={d === mine ? "button" : "button quiet"}
+                      href={d.url}
+                      target={d.external ? "_blank" : undefined}
+                      rel={d.external ? "noreferrer" : undefined}
+                      aria-label={d.button[lang]}
+                    >
+                      {d.actionLabel?.[lang] ?? `${lang === "zh" ? "下载" : "Download"} ${d.file}`}
+                    </a>
+                  )}
+                  {d.secondary ? (
+                    <a className="link download-alt" href={d.secondary.url}>
+                      {d.secondary.label[lang]}
+                    </a>
+                  ) : null}
+                </div>
               </li>
             ))}
           </ul>

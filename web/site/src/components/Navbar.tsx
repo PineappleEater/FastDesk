@@ -54,7 +54,21 @@ export function Navbar({ theme, onToggleTheme, lang, onToggleLang, os, activePag
           <button type="button" onClick={onToggleTheme} aria-label={themeLabel} title={themeLabel}>
             {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}
           </button>
-          <a className="button" href={mine.url} aria-label={mine.button[lang]}>{nav.downloads}</a>
+          {mine.pending ? (
+            <a className="button" href="/#downloads" onClick={go("home", "downloads")} aria-label={mine.button[lang]}>
+              {nav.downloads}
+            </a>
+          ) : (
+            <a
+              className="button"
+              href={mine.url}
+              target={mine.external ? "_blank" : undefined}
+              rel={mine.external ? "noreferrer" : undefined}
+              aria-label={mine.button[lang]}
+            >
+              {nav.downloads}
+            </a>
+          )}
         </div>
       </div>
     </header>

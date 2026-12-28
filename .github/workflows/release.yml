@@ -383,7 +383,7 @@ jobs:
           APP_ID="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$PROFILE_PLIST")"
           BUNDLE_ID="${APP_ID#${TEAM_ID}.}"
           if [ -z "$BUNDLE_ID" ] || echo "$BUNDLE_ID" | grep -q '\*'; then
-            BUNDLE_ID="com.fastdesk.FastDeskMobile"
+            BUNDLE_ID="io.github.pineappleeater.fastdesk"
           fi
 
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"

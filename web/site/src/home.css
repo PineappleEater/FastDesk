@@ -201,12 +201,15 @@
 /* Downloads */
 .downloads { background: var(--bg-subtle); margin-top: clamp(80px, 9.5vw, 140px); padding-top: clamp(56px, 6.5vw, 88px); }
 .downloads ul { list-style: none; margin-top: 32px; }
-.downloads li { display: grid; grid-template-columns: 4fr 6fr 164px; gap: 12px 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--border-strong); }
+.downloads li { display: grid; grid-template-columns: 4fr 6fr minmax(176px, auto); gap: 12px 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--border-strong); }
 .downloads li:last-child { border-bottom: 1px solid var(--border-strong); }
 .downloads h3 { font-size: 22px; }
 .downloads h3 span { margin-left: 12px; font: 400 14px/1 var(--font-sans); color: var(--text-2); }
 .downloads li p { font-size: 15.5px; line-height: 1.55; color: var(--text-2); }
-.downloads .button { min-width: 142px; min-height: 44px; font-size: 15px; }
+.downloads .button { min-width: 154px; min-height: 44px; font-size: 15px; }
+.download-action { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.download-alt { font-size: 13.5px; white-space: nowrap; }
+.button.pending { opacity: .68; cursor: default; pointer-events: none; }
 .more { display: flex; flex-wrap: wrap; gap: 12px 32px; margin-top: 30px; font-size: 16px; }
 
 .ending { -webkit-mask: linear-gradient(transparent, #000 55%); mask: linear-gradient(transparent, #000 55%); position: relative; inset: auto; height: clamp(300px, 34vw, 520px); margin-top: 24px; }
@@ -254,7 +257,8 @@
   .split .stage { --phone: 256px; height: 470px; }
   .route { gap: 18px; padding: 32px 22px; }
   .downloads li { grid-template-columns: 1fr; gap: 10px; }
-  .downloads .button { justify-self: start; margin-top: 6px; }
+  .download-action { align-items: flex-start; margin-top: 6px; }
+  .downloads .button { justify-self: start; }
 }
 @media (max-width: 560px) {
   .weak { grid-template-columns: 1fr 1fr; gap: 24px 12px; }

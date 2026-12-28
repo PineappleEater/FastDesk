@@ -60,37 +60,37 @@ Why excluded in App Store builds:
 ## 3. Stage 2 & 3 — iOS / iPadOS TestFlight & App Store
 
 ### Local configuration already updated
+- `apps/mobile/ios/project.yml`, `.github/workflows/release.yml`, `apps/mobile/ios/verify_bundle.py`: synced to the registered iOS App ID **`io.github.pineappleeater.fastdesk`** (verified in `verify_bundle.py`).
 - `apps/mobile/ios/FastDeskMobile/Resources/{en,zh-Hans}.lproj/InfoPlist.strings` + `project.yml` `knownRegions: [en, zh-Hans]`: bilingual permission prompts for Camera, Microphone, Local Network, and Photos.
-- `apps/mobile/ios/verify_bundle.py`: verifies `Info.plist` keys (including `NSMicrophoneUsageDescription` and `ITSAppUsesNonExemptEncryption`), `PrivacyInfo.xcprivacy`, and both `en.lproj` / `zh-Hans.lproj` `InfoPlist.strings`.
+- `apps/mobile/ios/verify_bundle.py`: verifies `CFBundleIdentifier`, `Info.plist` keys (including `NSMicrophoneUsageDescription` and `ITSAppUsesNonExemptEncryption`), `PrivacyInfo.xcprivacy`, and both `en.lproj` / `zh-Hans.lproj` `InfoPlist.strings`.
 - `.github/workflows/release.yml`: rebuilds `fastdesk-mobile-core` with `--no-default-features` and enforces zero `LiStartConnection` symbols before `xcodebuild archive`, while keeping the unsigned open-source IPA on GitHub Releases unchanged.
-- `web/site/src/i18n.ts`: updated Privacy Policy date to `2026-12-28` and added Microphone and Photos permission disclosures (ZH + EN). **Deploy `web/site` before submitting to App Store Review** so `https://fastdesk.pages.dev/privacy` reflects the updated policy.
+- `web/site/src/i18n.ts`: updated Privacy Policy date to `2026-12-28` and added Microphone and Photos permission disclosures (ZH + EN). **Deploy `web/site` before submitting to App Store / TestFlight Beta App Review** so `https://fastdesk.pages.dev/privacy` reflects the updated policy.
+- `web/site/src/downloads.ts` + `Home.tsx` + `Navbar.tsx` + `home.css`: prepared the direct TestFlight download entry (`IOS_TESTFLIGHT_URL` / `VITE_IOS_TESTFLIGHT_URL`). While empty, the site honestly displays "TestFlight pending / TestFlight 待开放" alongside the working unsigned IPA fallback; once the real `https://testflight.apple.com/join/<code>` link is filled in, Hero, Navbar (on iOS/iPadOS), and Downloads all jump directly to TestFlight while keeping the unsigned IPA link as a secondary option.
 
 ### Remaining maintainer steps (requires Apple Developer Portal & App Store Connect)
-1. **Confirm Team ID, Bundle IDs & Extensions**:
-   - **Confirmed Official Apple Developer Team ID**: `8K2958578F` (differs from the previous personal/free dev Team `4U7FKM44J6`).
-   - **Main iOS/iPadOS App Bundle ID**: currently `com.fastdesk.FastDeskMobile` (`apps/mobile/ios/project.yml`: `bundleIdPrefix: com.fastdesk` + target `FastDeskMobile`, `TARGETED_DEVICE_FAMILY: "1,2"`, `SUPPORTS_MACCATALYST: NO`).
+1. **Registered Team ID, Bundle ID & Extensions (Confirmed)**:
+   - **Official Apple Developer Team ID**: `8K2958578F`.
+   - **Registered Main iOS/iPadOS App Bundle ID**: `io.github.pineappleeater.fastdesk` (`TARGETED_DEVICE_FAMILY: "1,2"`, `SUPPORTS_MACCATALYST: NO`).
    - **Extensions**: **None** (no Widget, Share, Broadcast Upload, Keyboard, or Network Extension targets currently exist).
-   - **Action needed before creating the App ID**: because `com.fastdesk.FastDeskMobile` was previously auto-registered under personal Team `4U7FKM44J6`, verify in Apple Developer Portal whether `com.fastdesk.FastDeskMobile` can be registered under `8K2958578F` (if already claimed by `4U7FKM44J6` or another team, either remove the personal wildcard/app ID if eligible or switch `bundleIdPrefix` in `apps/mobile/ios/project.yml` to a domain you control, e.g. `io.github.pineappleeater.fastdesk`).
 2. **Capabilities & Entitlements**:
    - Currently no `.entitlements` file is required for initial TestFlight/App Store builds (no App Groups, Keychain Sharing, Push Notifications, Background Modes, Associated Domains, iCloud, or IAP in source).
    - **Optional future entitlement (`com.apple.developer.networking.multicast`)**: `apps/mobile/rust-core/src/lan_mdns.rs` uses raw UDP multicast via `mdns-sd` and `wol.rs` sends raw UDP broadcast Wake-on-LAN packets. On iOS 14+, `NSBonjourServices` alone does not permit raw POSIX multicast/broadcast sockets in App Store builds. Core connectivity (Rendezvous discovery, LAN unicast `direct_addrs`, and relayed WoL) still works without it; apply for Apple's Multicast Networking entitlement in parallel after launching TestFlight if direct offline LAN mDNS/WoL is needed.
-3. **Certificates & Profile**:
+3. **Certificates & Profile (for Team `8K2958578F`)**:
    - Create an **Apple Distribution** certificate and export an encrypted `.p12`.
-   - Create an **App Store Connect** Distribution Provisioning Profile bound to the iOS App ID.
+   - Create an **App Store Connect** Distribution Provisioning Profile bound to `io.github.pineappleeater.fastdesk`.
 4. **App Store Connect New App Record**:
    - **Primary Language**: `English (U.S.)` (matches `CFBundleDevelopmentRegion = en` and `MobileActionLabel.swift` fallback to English for all non-Chinese locales), plus add `Chinese (Simplified)` localization.
    - **SKU**: `fastdesk-ios` (unique, immutable, platform-clear, version-free, decoupled from Bundle ID prefix changes).
    - Confirm agreements/tax/banking, and set:
-     - Privacy Policy URL: `https://fastdesk.pages.dev/privacy`
+     - Privacy Policy URL: `https://fastdesk.pages.dev/privacy` (deploy updated `web/site` first)
      - Support URL: `https://fastdesk.pages.dev` (or GitHub Issues)
      - App Privacy label: **Data Not Collected** / No Tracking (`NSPrivacyTracking = false`)
      - Export Compliance: review encryption exemption (`ITSAppUsesNonExemptEncryption = false`; for publicly available open-source encryption, confirm EAR TSU eligibility / BIS public URL notification as required).
-4. **Configure GitHub Secrets for automated TestFlight upload**:
-   - `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_BASE64`
-   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`
-5. **TestFlight Public Link (Stage 2)**:
-   - Upload the first signed build, pass TestFlight Beta App Review, enable the Public Link, and update `web/site/src/downloads.ts` (lines 50–53) to point iOS users to TestFlight.
+5. **Upload to TestFlight & Enable Public Link (Stage 2)**:
+   - Generate an App Store Connect API Key (`.p8`, Key ID, Issuer ID; App Manager or Admin role) and either configure the 6 iOS GitHub Secrets (`IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_BASE64`, `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`) or archive & upload locally with `xcodebuild` + `xcrun altool --upload-app`.
+   - After build processing completes in App Store Connect, complete Export Compliance, fill in TestFlight Beta App Information (feedback email, test notes, reviewer notes explaining how to pair with a FastDesk computer), create an **External Testing Group**, and submit for **TestFlight Beta App Review** (typically 24–48h for the first build of a version).
+   - Once approved, enable **Public Link** in the external group to obtain the real `https://testflight.apple.com/join/<CODE>` URL, set `IOS_TESTFLIGHT_URL` in `web/site/src/downloads.ts` (or `VITE_IOS_TESTFLIGHT_URL`), and deploy `web/site`.
 6. **App Store Review Submission (Stage 3)**:
    - Upload 6.9" iPhone and 13" iPad screenshots plus EN/ZH descriptions.
    - Include clear App Review Notes explaining how to pair with a FastDesk desktop host (and provide a short demo video link or temporary demo host credentials if requested by review).
-   - Once approved, switch `web/site/src/downloads.ts` and `README*.md` to the App Store URL.
+   - Once approved, switch `web/site/src/downloads.ts` and `README*.md` to the App Store URL (keeping TestFlight as a beta channel if desired).
