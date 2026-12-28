@@ -317,7 +317,7 @@ struct DeviceListView: View {
                 refresh: { Task { await refreshPreview(for: peer) } }
             )
 
-            if peer.media_ready == false {
+            if peer.media_engine?.lowercased() == "paused" {
                 Text(mobileActionLabel(
                     "远端画面已暂停，仍可使用终端、文件和剪贴板。",
                     "Video is paused. Terminal, files, and clipboard are available."
@@ -746,14 +746,12 @@ struct DeviceListView: View {
             if let health = try? await RustCoreBridge.fetchHealth(
                 baseURL: tunnel.sidecarBaseURL,
                 trustToken: config.trustToken
-            ), health.media_ready == false {
+            ), health.media_engine.lowercased() == "paused" {
                 RustCoreBridge.disconnectPeer(sessionId: tunnel.session_id)
-                if health.media_engine == "paused" {
-                    errorBanner = mobileActionLabel("\(peer.hostname) 暂停了远程画面，终端、文件和剪贴板仍可使用。", "\(peer.hostname) paused its picture. Terminal, files and clipboard still work.")
-                } else {
-                    errorBanner = mobileActionLabel("画面暂不可用，仍可使用文件、终端和剪贴板。",
-                        "Video is unavailable. Files, Terminal and Clipboard are still available.")
-                }
+                errorBanner = mobileActionLabel(
+                    "\(peer.hostname) 暂停了远程画面，终端、文件和剪贴板仍可使用。",
+                    "\(peer.hostname) paused its picture. Terminal, files and clipboard still work."
+                )
                 return
             }
             guard isVisible, scenePhase == .active, activeWorkspaceScope == workspaceScope else {
