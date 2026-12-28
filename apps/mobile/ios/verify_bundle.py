@@ -25,6 +25,7 @@ if missing:
 
 for key in (
     "NSCameraUsageDescription",
+    "NSMicrophoneUsageDescription",
     "NSLocalNetworkUsageDescription",
     "NSPhotoLibraryUsageDescription",
     "NSBonjourServices",
@@ -32,3 +33,24 @@ for key in (
 ):
     if not bundle.get(key) or bundle[key] != template.get(key):
         sys.exit(f"Built app has a missing or unexpected {key}")
+
+if "ITSAppUsesNonExemptEncryption" not in bundle:
+    sys.exit("Built app is missing ITSAppUsesNonExemptEncryption")
+
+app_path = Path(sys.argv[1])
+if not (app_path / "PrivacyInfo.xcprivacy").is_file():
+    sys.exit("Built app is missing PrivacyInfo.xcprivacy")
+
+for locale in ("en.lproj", "zh-Hans.lproj"):
+    strings_path = app_path / locale / "InfoPlist.strings"
+    if not strings_path.is_file():
+        sys.exit(f"Built app is missing {locale}/InfoPlist.strings")
+    loc = plistlib.loads(strings_path.read_bytes())
+    for key in (
+        "NSCameraUsageDescription",
+        "NSMicrophoneUsageDescription",
+        "NSLocalNetworkUsageDescription",
+        "NSPhotoLibraryUsageDescription",
+    ):
+        if not loc.get(key):
+            sys.exit(f"{locale}/InfoPlist.strings is missing {key}")

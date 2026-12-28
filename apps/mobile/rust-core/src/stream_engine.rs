@@ -8,19 +8,24 @@
 mod video_health;
 use video_health::VideoHealth;
 
-use crate::audio_stream::{
-    is_moonlight_stereo_opus, AudioQueue, AudioState, MAX_MOONLIGHT_OPUS_BYTES,
-};
+#[cfg(feature = "moonlight-fallback")]
+use crate::audio_stream::{is_moonlight_stereo_opus, MAX_MOONLIGHT_OPUS_BYTES};
+use crate::audio_stream::{AudioQueue, AudioState};
 use crate::core_client::AudioPacket;
+#[cfg(feature = "moonlight-fallback")]
 use crate::ml_client::{
     ensure_paired_via_sidecar, launch_desktop_session, rewrite_rtsp_url_for_loopback,
     MobileClientIdentity,
 };
+#[cfg(feature = "moonlight-fallback")]
 use crate::shared_runtime;
 use crate::touch::MoonlightInputEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+#[cfg(feature = "moonlight-fallback")]
+use std::ffi::{c_char, c_int, CStr, CString};
+use std::ffi::c_void;
+#[cfg(feature = "moonlight-fallback")]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
@@ -37,24 +42,39 @@ pub const FRAME_FLAG_IDR: u8 = 0x02;
 pub const FRAME_FLAG_HEVC: u8 = 0x04;
 
 const BACKEND_NONE: u8 = 0;
+#[cfg(feature = "moonlight-fallback")]
 const BACKEND_MOONLIGHT: u8 = 1;
 const BACKEND_CORE: u8 = 2;
 
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_MASK_H265: i32 = 0x0F00;
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_H265_REXT10_444: i32 = 0x0800;
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_H265_REXT8_444: i32 = 0x0400;
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_H265_MAIN10: i32 = 0x0200;
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_H265: i32 = 0x0100;
+#[cfg(feature = "moonlight-fallback")]
 const VIDEO_FORMAT_H264_HIGH8_444: i32 = 0x0004;
 
+#[cfg(feature = "moonlight-fallback")]
 const FRAME_TYPE_IDR: i32 = 0x01;
+#[cfg(feature = "moonlight-fallback")]
 const DR_OK: c_int = 0;
+#[cfg(feature = "moonlight-fallback")]
 const DR_NEED_IDR: c_int = -1;
 
+#[cfg(feature = "moonlight-fallback")]
 const EV_STAGE_STARTING: c_int = 1;
+#[cfg(feature = "moonlight-fallback")]
 const EV_STAGE_FAILED: c_int = 2;
+#[cfg(feature = "moonlight-fallback")]
 const EV_CONNECTED: c_int = 3;
+#[cfg(feature = "moonlight-fallback")]
 const EV_TERMINATED: c_int = 4;
+#[cfg(feature = "moonlight-fallback")]
 const EV_CONN_STATUS: c_int = 5;
 
 const MAX_QUEUED_FRAMES: usize = 16;
@@ -70,6 +90,7 @@ pub type FdVideoFrameCallback = extern "C" fn(
     height: u32,
 );
 
+#[cfg(feature = "moonlight-fallback")]
 #[repr(C)]
 struct FdMobMlParams {
     address: *const c_char,
@@ -87,6 +108,7 @@ struct FdMobMlParams {
     session_gen: u64,
 }
 
+#[cfg(feature = "moonlight-fallback")]
 extern "C" {
     fn fd_mob_ml_start(params: *const FdMobMlParams) -> c_int;
     fn fd_mob_ml_interrupt();
@@ -394,6 +416,7 @@ struct StreamEngine {
     running: AtomicBool,
     connected: AtomicBool,
     wire_format: AtomicU8,
+    #[cfg(feature = "moonlight-fallback")]
     lifecycle_lock: Mutex<bool>, // holds `li_active`
     status: Mutex<StatusState>,
     parser: Mutex<VideoParserState>,
@@ -411,6 +434,7 @@ impl StreamEngine {
             running: AtomicBool::new(false),
             connected: AtomicBool::new(false),
             wire_format: AtomicU8::new(WIRE_HVCC_AVCC),
+            #[cfg(feature = "moonlight-fallback")]
             lifecycle_lock: Mutex::new(false),
             status: Mutex::new(StatusState::default()),
             parser: Mutex::new(VideoParserState::default()),
@@ -544,6 +568,7 @@ fn engine() -> &'static StreamEngine {
     ENGINE.get_or_init(StreamEngine::new)
 }
 
+#[cfg(feature = "moonlight-fallback")]
 fn codec_label_from_format(video_format: i32) -> &'static str {
     match video_format {
         VIDEO_FORMAT_H265_REXT10_444 => "HEVC 10-bit 4:4:4",
@@ -801,6 +826,7 @@ pub(crate) fn process_decode_unit_inner(
  * C Callbacks Invoked by csrc/ml_bridge.c
  * ========================================================================= */
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub extern "C" fn fd_mob_rust_on_video_setup(
     video_format: c_int,
@@ -843,6 +869,7 @@ pub extern "C" fn fd_mob_rust_on_video_setup(
     }
 }
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub extern "C" fn fd_mob_rust_on_video_cleanup() {
     let eng = engine();
@@ -854,6 +881,7 @@ pub extern "C" fn fd_mob_rust_on_video_cleanup() {
     p.config_emitted = false;
 }
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
     data: *const u8,
@@ -928,6 +956,7 @@ pub unsafe extern "C" fn fd_mob_rust_on_video_unit(
     DR_OK
 }
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub unsafe extern "C" fn fd_mob_rust_on_conn_event(
     event_kind: c_int,
@@ -973,6 +1002,7 @@ pub unsafe extern "C" fn fd_mob_rust_on_conn_event(
     }
 }
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub extern "C" fn fd_mob_rust_on_moonlight_audio_start(generation: u64) {
     let eng = engine();
@@ -983,12 +1013,14 @@ pub extern "C" fn fd_mob_rust_on_moonlight_audio_start(generation: u64) {
     }
 }
 
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub extern "C" fn fd_mob_rust_on_moonlight_audio_stop(generation: u64) {
     engine().audio.stop(generation, AudioState::Moonlight);
 }
 
 /// The C audio callback owns the Opus buffer for the duration of this call.
+#[cfg(feature = "moonlight-fallback")]
 #[no_mangle]
 pub unsafe extern "C" fn fd_mob_rust_on_moonlight_audio_packet(
     generation: u64,
@@ -1053,6 +1085,7 @@ pub fn request_idr_frame() {
     }
     match eng.active_backend.load(Ordering::Relaxed) {
         BACKEND_CORE => crate::core_client::core_force_idr_nonblocking("client_request"),
+        #[cfg(feature = "moonlight-fallback")]
         BACKEND_MOONLIGHT => unsafe { fd_mob_ml_request_idr() },
         _ => {}
     }
@@ -1063,12 +1096,16 @@ pub fn stream_status() -> StreamStatusSnapshot {
     let running = eng.running.load(Ordering::Relaxed);
     let connected = eng.connected.load(Ordering::Relaxed);
     let backend = eng.active_backend.load(Ordering::Relaxed);
+    #[allow(unused_mut)]
     let mut rtt_ms = 0u32;
-    let mut rtt_var = 0u32;
-    if connected && backend == BACKEND_MOONLIGHT {
-        let ok = unsafe { fd_mob_ml_get_rtt(&mut rtt_ms, &mut rtt_var) };
-        if ok == 0 {
-            rtt_ms = 0;
+    #[cfg(feature = "moonlight-fallback")]
+    {
+        let mut rtt_var = 0u32;
+        if connected && backend == BACKEND_MOONLIGHT {
+            let ok = unsafe { fd_mob_ml_get_rtt(&mut rtt_ms, &mut rtt_var) };
+            if ok == 0 {
+                rtt_ms = 0;
+            }
         }
     }
     let st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -1140,49 +1177,57 @@ pub fn send_input_events(events: &[MoonlightInputEvent]) -> usize {
     if eng.active_backend.load(Ordering::Relaxed) == BACKEND_CORE {
         return crate::core_client::send_moonlight_input_events(events);
     }
-    let mut sent = 0usize;
-    for ev in events {
-        match *ev {
-            MoonlightInputEvent::MouseMoveRel { dx, dy } => {
-                unsafe {
-                    fd_mob_ml_send_mouse_rel(dx, dy);
+    #[cfg(feature = "moonlight-fallback")]
+    {
+        let mut sent = 0usize;
+        for ev in events {
+            match *ev {
+                MoonlightInputEvent::MouseMoveRel { dx, dy } => {
+                    unsafe {
+                        fd_mob_ml_send_mouse_rel(dx, dy);
+                    }
+                    sent += 1;
                 }
-                sent += 1;
-            }
-            MoonlightInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
-                unsafe {
-                    fd_mob_ml_send_mouse_abs(x, y, ref_w, ref_h);
+                MoonlightInputEvent::MouseMoveAbs { x, y, ref_w, ref_h } => {
+                    unsafe {
+                        fd_mob_ml_send_mouse_abs(x, y, ref_w, ref_h);
+                    }
+                    sent += 1;
                 }
-                sent += 1;
-            }
-            MoonlightInputEvent::MouseButton { action, button } => {
-                unsafe {
-                    fd_mob_ml_send_mouse_btn(action, button);
+                MoonlightInputEvent::MouseButton { action, button } => {
+                    unsafe {
+                        fd_mob_ml_send_mouse_btn(action, button);
+                    }
+                    sent += 1;
                 }
-                sent += 1;
-            }
-            MoonlightInputEvent::HighResScroll { delta_v, delta_h } => {
-                unsafe {
-                    fd_mob_ml_send_scroll(delta_v, delta_h);
+                MoonlightInputEvent::HighResScroll { delta_v, delta_h } => {
+                    unsafe {
+                        fd_mob_ml_send_scroll(delta_v, delta_h);
+                    }
+                    sent += 1;
                 }
-                sent += 1;
-            }
-            MoonlightInputEvent::Keyboard {
-                vk,
-                down,
-                modifiers,
-            } => {
-                unsafe {
-                    fd_mob_ml_send_key(vk, if down { 1 } else { 0 }, modifiers);
+                MoonlightInputEvent::Keyboard {
+                    vk,
+                    down,
+                    modifiers,
+                } => {
+                    unsafe {
+                        fd_mob_ml_send_key(vk, if down { 1 } else { 0 }, modifiers);
+                    }
+                    sent += 1;
                 }
-                sent += 1;
+                MoonlightInputEvent::ViewportChanged { .. } => {}
             }
-            MoonlightInputEvent::ViewportChanged { .. } => {}
         }
+        sent
     }
-    sent
+    #[cfg(not(feature = "moonlight-fallback"))]
+    {
+        0
+    }
 }
 
+#[cfg(feature = "moonlight-fallback")]
 fn is_loopback_ip(ip: &str) -> bool {
     let t = ip.trim().trim_matches(&['[', ']'][..]);
     t == "127.0.0.1" || t == "::1" || t.eq_ignore_ascii_case("localhost")
@@ -1270,17 +1315,20 @@ pub(crate) fn begin_core_session(
     }
 
     // Ensure any previous Moonlight connection is interrupted & torn down cleanly
-    unsafe { fd_mob_ml_interrupt() };
-    shared_runtime().spawn_blocking(move || {
-        let mut active = eng.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *active {
-            unsafe {
-                fd_mob_ml_interrupt();
-                fd_mob_ml_stop();
+    #[cfg(feature = "moonlight-fallback")]
+    {
+        unsafe { fd_mob_ml_interrupt() };
+        shared_runtime().spawn_blocking(move || {
+            let mut active = eng.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if *active {
+                unsafe {
+                    fd_mob_ml_interrupt();
+                    fd_mob_ml_stop();
+                }
+                *active = false;
             }
-            *active = false;
-        }
-    });
+        });
+    }
 
     my_gen
 }
@@ -1572,6 +1620,7 @@ pub(crate) fn push_core_annexb_frame(
     true
 }
 
+#[cfg(feature = "moonlight-fallback")]
 pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
     let eng = engine();
     if eng.session_gen.load(Ordering::SeqCst) != my_gen {
@@ -1600,8 +1649,18 @@ pub(crate) fn fallback_to_moonlight(req: StreamStartRequest, my_gen: u64) {
     spawn_moonlight_session_task(req, my_gen);
 }
 
+#[cfg(not(feature = "moonlight-fallback"))]
+pub(crate) fn fallback_to_moonlight(_req: StreamStartRequest, my_gen: u64) {
+    set_core_error(
+        my_gen,
+        "当前版本仅支持 FastDesk 原生连接，请升级电脑端 FastDesk 后重试".into(),
+        false,
+    );
+}
+
 /// Starts (or hot-restarts) a live Moonlight stream asynchronously on the shared Tokio runtime.
 /// Returns the monotonically increasing `session_gen` immediately so mobile UI threads never block.
+#[cfg(feature = "moonlight-fallback")]
 pub fn start_stream(req: StreamStartRequest) -> u64 {
     let eng = engine();
     let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1643,6 +1702,34 @@ pub fn start_stream(req: StreamStartRequest) -> u64 {
     my_gen
 }
 
+/// App Store / Core-only builds omit third-party GPLv3 Moonlight fallback while keeping the C/JNI ABI intact.
+#[cfg(not(feature = "moonlight-fallback"))]
+pub fn start_stream(req: StreamStartRequest) -> u64 {
+    let eng = engine();
+    let my_gen = eng.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    eng.audio.reset(my_gen, AudioState::Inactive);
+    crate::core_client::stop_core_session_internal(false);
+    eng.active_backend.store(BACKEND_NONE, Ordering::SeqCst);
+    eng.wire_format.store(req.wire_format, Ordering::SeqCst);
+    eng.running.store(false, Ordering::SeqCst);
+    eng.connected.store(false, Ordering::SeqCst);
+    eng.reset_queue(my_gen, false);
+    let msg = "当前版本仅支持 FastDesk 原生连接，请升级电脑端 FastDesk 后重试".to_string();
+    {
+        let mut st = eng.status.lock().unwrap_or_else(|e| e.into_inner());
+        st.stage = "error".into();
+        st.trace = ConnectionTrace::new("error");
+        st.status_text = msg.clone();
+        st.last_error = Some(msg);
+        st.engine = "core".into();
+        st.core_fallback_recommended = false;
+        st.host_refused = false;
+        st.taken_over_by = None;
+    }
+    my_gen
+}
+
+#[cfg(feature = "moonlight-fallback")]
 fn spawn_moonlight_session_task(req: StreamStartRequest, my_gen: u64) {
     let eng = engine();
     shared_runtime().spawn(async move {
@@ -1837,18 +1924,21 @@ pub fn stop_stream() {
     eng.reset_queue(my_gen, true);
     eng.set_stage("stopped", "已断开", None);
     crate::host_clipboard::clear();
-    unsafe { fd_mob_ml_interrupt() };
+    #[cfg(feature = "moonlight-fallback")]
+    {
+        unsafe { fd_mob_ml_interrupt() };
 
-    shared_runtime().spawn_blocking(move || {
-        let mut active = eng.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *active {
-            unsafe {
-                fd_mob_ml_interrupt();
-                fd_mob_ml_stop();
+        shared_runtime().spawn_blocking(move || {
+            let mut active = eng.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if *active {
+                unsafe {
+                    fd_mob_ml_interrupt();
+                    fd_mob_ml_stop();
+                }
+                *active = false;
             }
-            *active = false;
-        }
-    });
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2065,5 +2155,34 @@ mod connection_trace_tests {
             trace.mark("legacy_decode", "RTSP");
         }
         assert_eq!(trace.events.len(), 16);
+    }
+
+    #[cfg(not(feature = "moonlight-fallback"))]
+    #[test]
+    fn app_store_core_only_build_rejects_legacy_moonlight_stream_cleanly() {
+        let req = StreamStartRequest {
+            host_ip: "127.0.0.1".into(),
+            media_http_port: 47989,
+            media_https_port: 47984,
+            rtsp_port: 48010,
+            sidecar_base_url: String::new(),
+            trust_token: String::new(),
+            device_name: "TestPhone".into(),
+            storage_dir: None,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 20_000,
+            chroma444: false,
+            virtual_display: false,
+            wire_format: WIRE_HVCC_AVCC,
+        };
+        let gen = start_stream(req);
+        assert!(gen > 0);
+        let st = stream_status();
+        assert_eq!(st.stage, "error");
+        assert!(!st.running);
+        assert!(!st.core_fallback_recommended);
+        assert!(st.status_text.contains("FastDesk"));
     }
 }

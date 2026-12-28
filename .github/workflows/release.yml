@@ -63,8 +63,12 @@ jobs:
             echo "Notarization secrets not configured; skipping macOS notarization."
             exit 0
           fi
+          if [ -z "${FASTDESK_SIGN_IDENTITY:-}" ] || ! echo "$FASTDESK_SIGN_IDENTITY" | grep -q "Developer ID Application"; then
+            echo "ERROR: Notarization secrets are set, but FASTDESK_SIGN_IDENTITY is not a Developer ID Application certificate." >&2
+            exit 1
+          fi
           VER="${FASTDESK_VERSION#v}"
-          VER="${VER:-0.3.10}"
+          VER="${VER:-0.3.28}"
           ARCH="$(uname -m)"
           DMG_PATH="dist-release/FastDesk_${VER}_${ARCH}.dmg"
           EVERGREEN_DMG="dist-release/FastDesk-macOS-${ARCH}.dmg"
@@ -72,24 +76,42 @@ jobs:
             echo "ERROR: expected DMG not found at $DMG_PATH"
             exit 1
           fi
-          if [ -n "${FASTDESK_SIGN_IDENTITY:-}" ] && echo "$FASTDESK_SIGN_IDENTITY" | grep -q "Developer ID Application"; then
-            SIGN_ARGS=(codesign --force --timestamp --sign "$FASTDESK_SIGN_IDENTITY")
-            if [ -n "${FASTDESK_SIGN_KEYCHAIN:-}" ]; then
-              SIGN_ARGS+=(--keychain "$FASTDESK_SIGN_KEYCHAIN")
-            fi
-            "${SIGN_ARGS[@]}" "$DMG_PATH"
+          SIGN_ARGS=(codesign --force --timestamp --sign "$FASTDESK_SIGN_IDENTITY")
+          if [ -n "${FASTDESK_SIGN_KEYCHAIN:-}" ]; then
+            SIGN_ARGS+=(--keychain "$FASTDESK_SIGN_KEYCHAIN")
           fi
+          "${SIGN_ARGS[@]}" "$DMG_PATH"
+          codesign --verify --verbose=2 "$DMG_PATH"
           KEY_FILE="$RUNNER_TEMP/notary-key.p8"
-          trap 'rm -f "$KEY_FILE"' EXIT
+          SUBMIT_JSON="$RUNNER_TEMP/notary-submit.json"
+          trap 'rm -f "$KEY_FILE" "$SUBMIT_JSON"' EXIT
           echo "$APPLE_NOTARY_KEY_P8_BASE64" | base64 --decode > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
+          set +e
           xcrun notarytool submit "$DMG_PATH" \
             --key "$KEY_FILE" \
             --key-id "$APPLE_NOTARY_KEY_ID" \
             --issuer "$APPLE_NOTARY_ISSUER_ID" \
-            --wait
+            --output-format json \
+            --wait > "$SUBMIT_JSON"
+          SUBMIT_RC=$?
+          set -e
+          cat "$SUBMIT_JSON"
+          STATUS="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("status",""))' "$SUBMIT_JSON" 2>/dev/null || true)"
+          SUB_ID="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("id",""))' "$SUBMIT_JSON" 2>/dev/null || true)"
+          if [ "$SUBMIT_RC" -ne 0 ] || [ "$STATUS" != "Accepted" ]; then
+            if [ -n "$SUB_ID" ]; then
+              xcrun notarytool log "$SUB_ID" \
+                --key "$KEY_FILE" \
+                --key-id "$APPLE_NOTARY_KEY_ID" \
+                --issuer "$APPLE_NOTARY_ISSUER_ID" || true
+            fi
+            echo "ERROR: Apple notarization failed (status=$STATUS rc=$SUBMIT_RC)" >&2
+            exit 1
+          fi
           xcrun stapler staple "$DMG_PATH"
           xcrun stapler validate "$DMG_PATH"
+          spctl -a -vvv -t open --context context:primary-signature "$DMG_PATH"
           cp -f "$DMG_PATH" "$EVERGREEN_DMG"
       - name: Clean up temporary signing keychain
         if: always() && env.FASTDESK_SIGN_KEYCHAIN != ''
@@ -371,6 +393,17 @@ jobs:
           SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KC_PATH" | sed -n 's/.*"\(Apple Distribution[^"]*\|iPhone Distribution[^"]*\)".*/\1/p' | head -n 1 || true)"
           SIGN_IDENTITY="${SIGN_IDENTITY:-Apple Distribution}"
 
+          # Rebuild mobile rust-core without third-party GPLv3 Moonlight fallback for App Store distribution.
+          (
+            cd apps/mobile/rust-core
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo build --release --target aarch64-apple-ios --no-default-features
+            rm -f target/aarch64-apple-ios/release/libfastdesk_mobile_core.dylib
+            if nm -gU target/aarch64-apple-ios/release/libfastdesk_mobile_core.a | grep -q "LiStartConnection"; then
+              echo "ERROR: App Store staticlib unexpectedly contains Moonlight GPLv3 symbols!" >&2
+              exit 1
+            fi
+          )
+
           cd apps/mobile/ios
           xcodebuild archive \
             -project FastDeskMobile.xcodeproj \
@@ -383,6 +416,8 @@ jobs:
             CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
             PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
             PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID"
+
+          python3 verify_bundle.py "$ARCHIVE_PATH/Products/Applications/FastDeskMobile.app"
 
           cat > "$EXPORT_PLIST" << PLIST
           <?xml version="1.0" encoding="UTF-8"?>

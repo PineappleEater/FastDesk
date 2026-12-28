@@ -1,0 +1,96 @@
+# Apple Release Preparation (macOS Notarization, iOS TestFlight & App Store)
+
+This document summarizes the local build/packaging configuration for official Apple Developer distribution and the remaining account/credential steps that must be executed by the maintainer.
+
+---
+
+## 1. Feature Parity: App Store Build vs. GitHub Open-Source Build
+
+| Capability | GitHub Open-Source IPA (`default`) | App Store / TestFlight Build (`--no-default-features`) |
+|---|---|---|
+| FastDesk Core native QUIC streaming (up to 144 fps, HEVC/H.264, 4:4:4 10-bit, 200 Mbps LAN) | Included | Included |
+| Direct Touch, Trackpad, Full Trackpad, 3-finger Windows/Mac gestures | Included | Included |
+| Remote Microphone takeover, File Transfer, Terminal, Clipboard Sync, WoL, Unlock, Virtual/Multi-Display | Included | Included |
+| Legacy Moonlight / Apollo / Sunshine fallback (`third_party/moonlight-common-c`, GPLv3) | Included | **Excluded at compile time** |
+
+Why excluded in App Store builds:
+- `third_party/moonlight-common-c` is third-party GPL-3.0 code whose copyright belongs to the Moonlight project. Compiling `apps/mobile/rust-core` with `--no-default-features` strips `moonlight-common-c`, `enet`, `nanors`, and `csrc/ml_bridge.c` completely from `libfastdesk_mobile_core.a` (verified with `nm -gU` for zero `LiStartConnection` symbols), while preserving the C/JNI ABI.
+- If an App Store build attempts to fall back to a non-Core legacy host, it surfaces a clear bilingual prompt asking the user to update FastDesk on the computer.
+- For FastDesk's own code (`GPL-3.0-only`), the copyright holder may also document an App Store distribution exception in `LICENSE` prior to App Store launch.
+
+---
+
+## 2. Stage 1 — macOS Developer ID Signing & Apple Notarization
+
+### Local scripts already updated
+- `installers/macos/mic-driver/build.sh`: supports `FASTDESK_SKIP_DRIVER_SIGN=1` (used by `build_dmg.sh` so the driver is signed once inside-out with the active keychain and Hardened Runtime).
+- `installers/macos/sidecar.entitlements`: adds `com.apple.security.device.audio-input` for `fastdesk-sidecar` under Hardened Runtime.
+- `installers/macos/build_dmg.sh`: prefers `Developer ID Application` when auto-discovering identities, signs `FastDeskMicrophone.driver` → `fastdesk-sidecar` → `FastDesk.app` inside-out with `--options runtime --timestamp`, and enforces verification of Hardened Runtime + secure timestamp on all three Mach-O targets.
+- `.github/workflows/release.yml`: refuses to submit non-`Developer ID Application` DMGs to Apple notarization, prints `notarytool log` on failure, staples and validates the ticket, and checks `spctl -a -vvv -t open --context context:primary-signature`.
+
+### Remaining maintainer steps (requires Apple Developer account & GitHub Admin)
+1. In Apple Developer Portal, create/install a **Developer ID Application** certificate on your Mac and export an encrypted `.p12` backup.
+2. In App Store Connect → Users and Access → Integrations → App Store Connect API, generate a Team API Key (`.p8`, Key ID, Issuer ID).
+3. Run one local verification build + notarization with your `Developer ID Application` identity, then verify on macOS:
+   - `spctl -a -vvv -t exec FastDesk.app` → `accepted` (`source=Notarized Developer ID`)
+   - `xcrun stapler validate FastDesk_<ver>_arm64.dmg`
+   - Real-machine regression: Screen Recording, Accessibility mouse/keyboard injection, and Remote Microphone (`FastDeskMicrophone.driver`).
+4. Update GitHub Repository Secrets (names only — never commit values):
+   - `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `MACOS_SIGN_IDENTITY` (replace self-signed `"FastDesk Release Signing"` with `"Developer ID Application: ... (<TEAM_ID>)"`)
+   - `APPLE_NOTARY_KEY_P8_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`
+5. In the release notes for the first notarized version, notify existing macOS users that migrating from the old self-signed certificate requires toggling **Screen Recording** and **Accessibility** off and on once; future notarized updates will retain TCC grants.
+6. After publishing the notarized DMG, update `web/site/src/downloads.ts` (lines 26–29) and `web/site/src/homeCopy.ts` (lines 167 & 332) and deploy `web/site`.
+7. Optional Homebrew Cask (`PineappleEater/homebrew-tap`, `Casks/fastdesk.rb`):
+   ```ruby
+   cask "fastdesk" do
+     version "0.3.29"
+     sha256 "<DMG_SHA256>"
+     url "https://github.com/PineappleEater/FastDesk/releases/download/v#{version}/FastDesk_#{version}_arm64.dmg"
+     name "FastDesk"
+     desc "Open-source, end-to-end encrypted remote desktop"
+     homepage "https://fastdesk.pages.dev"
+     depends_on macos: ">= :ventura"
+     depends_on arch: :arm64
+     app "FastDesk.app"
+   end
+   ```
+
+---
+
+## 3. Stage 2 & 3 — iOS / iPadOS TestFlight & App Store
+
+### Local configuration already updated
+- `apps/mobile/ios/FastDeskMobile/Resources/{en,zh-Hans}.lproj/InfoPlist.strings` + `project.yml` `knownRegions: [en, zh-Hans]`: bilingual permission prompts for Camera, Microphone, Local Network, and Photos.
+- `apps/mobile/ios/verify_bundle.py`: verifies `Info.plist` keys (including `NSMicrophoneUsageDescription` and `ITSAppUsesNonExemptEncryption`), `PrivacyInfo.xcprivacy`, and both `en.lproj` / `zh-Hans.lproj` `InfoPlist.strings`.
+- `.github/workflows/release.yml`: rebuilds `fastdesk-mobile-core` with `--no-default-features` and enforces zero `LiStartConnection` symbols before `xcodebuild archive`, while keeping the unsigned open-source IPA on GitHub Releases unchanged.
+- `web/site/src/i18n.ts`: updated Privacy Policy date to `2026-12-28` and added Microphone and Photos permission disclosures (ZH + EN). **Deploy `web/site` before submitting to App Store Review** so `https://fastdesk.pages.dev/privacy` reflects the updated policy.
+
+### Remaining maintainer steps (requires Apple Developer Portal & App Store Connect)
+1. **Confirm Team ID, Bundle IDs & Extensions**:
+   - **Confirmed Official Apple Developer Team ID**: `8K2958578F` (differs from the previous personal/free dev Team `4U7FKM44J6`).
+   - **Main iOS/iPadOS App Bundle ID**: currently `com.fastdesk.FastDeskMobile` (`apps/mobile/ios/project.yml`: `bundleIdPrefix: com.fastdesk` + target `FastDeskMobile`, `TARGETED_DEVICE_FAMILY: "1,2"`, `SUPPORTS_MACCATALYST: NO`).
+   - **Extensions**: **None** (no Widget, Share, Broadcast Upload, Keyboard, or Network Extension targets currently exist).
+   - **Action needed before creating the App ID**: because `com.fastdesk.FastDeskMobile` was previously auto-registered under personal Team `4U7FKM44J6`, verify in Apple Developer Portal whether `com.fastdesk.FastDeskMobile` can be registered under `8K2958578F` (if already claimed by `4U7FKM44J6` or another team, either remove the personal wildcard/app ID if eligible or switch `bundleIdPrefix` in `apps/mobile/ios/project.yml` to a domain you control, e.g. `io.github.pineappleeater.fastdesk`).
+2. **Capabilities & Entitlements**:
+   - Currently no `.entitlements` file is required for initial TestFlight/App Store builds (no App Groups, Keychain Sharing, Push Notifications, Background Modes, Associated Domains, iCloud, or IAP in source).
+   - **Optional future entitlement (`com.apple.developer.networking.multicast`)**: `apps/mobile/rust-core/src/lan_mdns.rs` uses raw UDP multicast via `mdns-sd` and `wol.rs` sends raw UDP broadcast Wake-on-LAN packets. On iOS 14+, `NSBonjourServices` alone does not permit raw POSIX multicast/broadcast sockets in App Store builds. Core connectivity (Rendezvous discovery, LAN unicast `direct_addrs`, and relayed WoL) still works without it; apply for Apple's Multicast Networking entitlement in parallel after launching TestFlight if direct offline LAN mDNS/WoL is needed.
+3. **Certificates & Profile**:
+   - Create an **Apple Distribution** certificate and export an encrypted `.p12`.
+   - Create an **App Store Connect** Distribution Provisioning Profile bound to the iOS App ID.
+4. **App Store Connect New App Record**:
+   - **Primary Language**: `English (U.S.)` (matches `CFBundleDevelopmentRegion = en` and `MobileActionLabel.swift` fallback to English for all non-Chinese locales), plus add `Chinese (Simplified)` localization.
+   - **SKU**: `fastdesk-ios` (unique, immutable, platform-clear, version-free, decoupled from Bundle ID prefix changes).
+   - Confirm agreements/tax/banking, and set:
+     - Privacy Policy URL: `https://fastdesk.pages.dev/privacy`
+     - Support URL: `https://fastdesk.pages.dev` (or GitHub Issues)
+     - App Privacy label: **Data Not Collected** / No Tracking (`NSPrivacyTracking = false`)
+     - Export Compliance: review encryption exemption (`ITSAppUsesNonExemptEncryption = false`; for publicly available open-source encryption, confirm EAR TSU eligibility / BIS public URL notification as required).
+4. **Configure GitHub Secrets for automated TestFlight upload**:
+   - `IOS_CERT_P12_BASE64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_BASE64`
+   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`
+5. **TestFlight Public Link (Stage 2)**:
+   - Upload the first signed build, pass TestFlight Beta App Review, enable the Public Link, and update `web/site/src/downloads.ts` (lines 50–53) to point iOS users to TestFlight.
+6. **App Store Review Submission (Stage 3)**:
+   - Upload 6.9" iPhone and 13" iPad screenshots plus EN/ZH descriptions.
+   - Include clear App Review Notes explaining how to pair with a FastDesk desktop host (and provide a short demo video link or temporary demo host credentials if requested by review).
+   - Once approved, switch `web/site/src/downloads.ts` and `README*.md` to the App Store URL.

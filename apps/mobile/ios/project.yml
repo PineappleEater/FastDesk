@@ -5,6 +5,9 @@ options:
     iOS: "16.0"
   xcodeVersion: "16.0"
   createIntermediateGroups: true
+  knownRegions:
+    - en
+    - zh-Hans
 
 settings:
   base:
@@ -55,6 +58,8 @@ targets:
       - path: FastDeskMobile/Sources
       - path: FastDeskMobile/Assets.xcassets
       - path: FastDeskMobile/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: FastDeskMobile/Resources
         buildPhase: resources
     settings:
       base:

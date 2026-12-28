@@ -19,8 +19,18 @@ fi
 
 echo "[1/5] Building FastDesk frontend assets..."
 cd "$ROOT_DIR/apps/desktop"
-npm ci --prefer-offline >/dev/null 2>&1 || npm install
-npm run build
+if [ "${FASTDESK_SKIP_FRONTEND_BUILD:-0}" = "1" ]; then
+  if [ ! -f "$ROOT_DIR/apps/desktop/dist/index.html" ]; then
+    echo "ERROR: FASTDESK_SKIP_FRONTEND_BUILD=1 set, but apps/desktop/dist/index.html is missing." >&2
+    exit 1
+  fi
+  echo "    Skipping frontend build (reusing existing apps/desktop/dist)."
+else
+  if [ ! -d node_modules ]; then
+    npm ci --prefer-offline >/dev/null 2>&1 || npm install
+  fi
+  npm run build
+fi
 
 echo "[2/5] Building static-linked release binaries (desktop + sidecar, zero Homebrew dylibs)..."
 OPENSSL_PREFIX="${OPENSSL_DIR:-$(brew --prefix openssl@3)}"
@@ -63,7 +73,7 @@ cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/fastdesk-desktop"
 cp "$SIDECAR_PATH" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
 cp "$ROOT_DIR/apps/desktop/src-tauri/icons/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 if [ -f "$ROOT_DIR/installers/macos/mic-driver/build.sh" ]; then
-  bash "$ROOT_DIR/installers/macos/mic-driver/build.sh" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
+  FASTDESK_SKIP_DRIVER_SIGN=1 bash "$ROOT_DIR/installers/macos/mic-driver/build.sh" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
   cp "$ROOT_DIR/installers/macos/mic-driver/install.sh" "$APP_DIR/Contents/Resources/install-mic-driver.sh"
   chmod +x "$APP_DIR/Contents/Resources/install-mic-driver.sh"
 fi
@@ -168,12 +178,13 @@ if [ -z "$SIGN_KEYCHAIN" ] && [ -n "${FASTDESK_SIGN_P12:-}" ] && [ -f "$FASTDESK
 fi
 
 if [ -z "$SIGN_ID" ]; then
-  if security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Release Signing"'; then
-    SIGN_ID="FastDesk Release Signing"
-  elif security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Local Dev"'; then
-    SIGN_ID="FastDesk Local Dev"
-  else
-    SIGN_ID="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -n 1 || true)"
+  SIGN_ID="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -n 1 || true)"
+  if [ -z "$SIGN_ID" ]; then
+    if security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Release Signing"'; then
+      SIGN_ID="FastDesk Release Signing"
+    elif security find-identity -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | grep -q '"FastDesk Local Dev"'; then
+      SIGN_ID="FastDesk Local Dev"
+    fi
   fi
   if [ -z "$SIGN_ID" ]; then
     SIGN_ID="$(security find-identity -v -p codesigning ${SIGN_KEYCHAIN:+"$SIGN_KEYCHAIN"} 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -n 1 || true)"
@@ -185,23 +196,49 @@ if [ -n "$SIGN_KEYCHAIN" ]; then
   SIGN_CMD+=(--keychain "$SIGN_KEYCHAIN")
 fi
 
+IS_DEV_ID=0
 if [ -n "$SIGN_ID" ]; then
   echo "    Signing $APP_NAME inside-out with stable identity: $SIGN_ID"
   if echo "$SIGN_ID" | grep -q "Developer ID Application"; then
+    IS_DEV_ID=1
     SIGN_CMD+=(--options runtime --timestamp)
   fi
   if [ -d "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver" ]; then
     "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.FastDeskMicrophone" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
   fi
-  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.sidecar" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
+  "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.sidecar" \
+    --entitlements "$ROOT_DIR/installers/macos/sidecar.entitlements" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
   "${SIGN_CMD[@]}" --sign "$SIGN_ID" --identifier "com.fastdesk.desktop" \
     --entitlements "$ROOT_DIR/installers/macos/desktop.entitlements" "$APP_DIR"
 else
-  echo "    Signing $APP_NAME with ad-hoc identity (set FASTDESK_SIGN_IDENTITY or import 'FastDesk Release Signing' cert to keep macOS TCC grants across updates)"
-  codesign --force --sign - "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
-  codesign --force --deep --sign - "$APP_DIR"
+  echo "    Signing $APP_NAME with ad-hoc identity (set FASTDESK_SIGN_IDENTITY or import a Developer ID Application cert for notarized releases)"
+  if [ -d "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver" ]; then
+    codesign --force --sign - --identifier "com.fastdesk.FastDeskMicrophone" "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"
+  fi
+  codesign --force --sign - --identifier "com.fastdesk.sidecar" \
+    --entitlements "$ROOT_DIR/installers/macos/sidecar.entitlements" "$APP_DIR/Contents/MacOS/fastdesk-sidecar"
+  codesign --force --sign - --identifier "com.fastdesk.desktop" \
+    --entitlements "$ROOT_DIR/installers/macos/desktop.entitlements" "$APP_DIR"
 fi
-codesign --verify --deep --strict "$APP_DIR"
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+if [ "$IS_DEV_ID" = "1" ]; then
+  for check_target in \
+    "$APP_DIR" \
+    "$APP_DIR/Contents/MacOS/fastdesk-sidecar" \
+    "$APP_DIR/Contents/Resources/FastDeskMicrophone.driver"; do
+    [ -e "$check_target" ] || continue
+    INFO="$(codesign -dvvv "$check_target" 2>&1)"
+    echo "$INFO" | grep -q "flags=.*(runtime)" || {
+      echo "ERROR: Hardened Runtime missing on $check_target" >&2
+      exit 1
+    }
+    echo "$INFO" | grep -q "^Timestamp=" || {
+      echo "ERROR: Secure timestamp missing on $check_target" >&2
+      exit 1
+    }
+  done
+  echo "    Verified Hardened Runtime + secure timestamp on app, sidecar, and audio driver."
+fi
 codesign -dr - "$APP_DIR" 2>&1 || true
 
 echo "[5/5] Creating compressed DMG installer..."

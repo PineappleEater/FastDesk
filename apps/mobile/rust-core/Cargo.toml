@@ -11,6 +11,13 @@ description = "FastDesk mobile core: FastDesk Core QUIC streaming, zero-knowledg
 name = "fastdesk_mobile_core"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Default preserves legacy Moonlight/Apollo fallback for GitHub open-source builds.
+# App Store / TestFlight builds pass `--no-default-features` to exclude third-party GPLv3
+# `third_party/moonlight-common-c` C sources completely from the distributed binary.
+default = ["moonlight-fallback"]
+moonlight-fallback = []
+
 [dependencies]
 aes = "0.8"
 aes-gcm = "0.10"
