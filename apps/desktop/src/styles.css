@@ -3300,11 +3300,19 @@ select {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 6.5px;
-  height: 6.5px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+
+.fd-update-dot-inline {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
 }
 
 .fd-update-card {

@@ -19,7 +19,9 @@ struct FastDeskMobileApp: App {
     @AppStorage("fd_device_group_id") private var storedDeviceGroupID: String = ""
     @AppStorage("fd_known_peers_json") private var storedKnownPeersJSON: String = "[]"
 
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var devices = MyDevices()
+    @StateObject private var updates = AppUpdateMonitor()
     @State private var config = WorkspaceConfig.default
     @State private var knownPeers: [PeerDevice] = []
     @State private var activeNamespaceId: String?
@@ -86,6 +88,15 @@ struct FastDeskMobileApp: App {
                 }
             }
             .environmentObject(devices)
+            .environmentObject(updates)
+            .task {
+                await updates.checkIfNeeded()
+            }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    Task { await updates.checkIfNeeded() }
+                }
+            }
             .sheet(isPresented: $devices.presented, onDismiss: { devices.stop() }) {
                 MyDevicesSheet(config: config).environmentObject(devices)
             }

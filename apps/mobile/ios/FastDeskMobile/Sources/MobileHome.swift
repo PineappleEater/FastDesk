@@ -10,57 +10,376 @@ struct HomeMark: View {
     }
 }
 
+enum AppInstallChannel: Equatable {
+    case testFlight
+    case appStore
+    case sideloaded
+
+    static var current: AppInstallChannel {
+        #if targetEnvironment(simulator)
+        return .sideloaded
+        #else
+        guard let receiptURL = Bundle.main.appStoreReceiptURL else { return .sideloaded }
+        if receiptURL.lastPathComponent == "sandboxReceipt" {
+            return .testFlight
+        }
+        return FileManager.default.fileExists(atPath: receiptURL.path) ? .appStore : .sideloaded
+        #endif
+    }
+}
+
+struct AppReleaseManifest: Equatable {
+    let version: String
+    let notesZh: String
+    let notesEn: String
+    let testflightURL: URL?
+
+    var localizedNotes: String {
+        let isZh = !mobileActionLabel("中", "en").hasPrefix("en")
+        let preferred = isZh ? notesZh : notesEn
+        if !preferred.isEmpty { return preferred }
+        return isZh ? notesEn : notesZh
+    }
+}
+
+@MainActor
+final class AppUpdateMonitor: ObservableObject {
+    static let releasesURL = URL(string: "https://github.com/PineappleEater/FastDesk/releases/latest")!
+    static let testFlightAppURL = URL(string: "itms-beta://")!
+    static let appStoreURL = URL(string: "itms-apps://apps.apple.com")!
+
+    private struct RawManifest: Decodable {
+        let version: String
+        let notes: String?
+        let notes_by_lang: [String: String]?
+        let testflight_url: String?
+    }
+
+    @Published private(set) var checking = false
+    @Published private(set) var latest: AppReleaseManifest?
+    @Published private(set) var lastError: String?
+    @Published private(set) var lastCheckedAt: Date?
+
+    let channel: AppInstallChannel = .current
+    private var lastSuccessAt: Date?
+    private var lastFailureAt: Date?
+
+    var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
+    var updateAvailable: Bool {
+        guard let latest else { return false }
+        return Self.isNewerVersion(latest.version, than: currentVersion)
+    }
+
+    static func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+        func parts(_ raw: String) -> [Int]? {
+            let core = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                .split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
+            guard core.range(of: #"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$"#, options: .regularExpression) != nil else {
+                return nil
+            }
+            return core.split(separator: ".").compactMap { Int($0) }
+        }
+        guard let cand = parts(candidate), let cur = parts(current), cand.count == 3, cur.count == 3 else {
+            return false
+        }
+        for i in 0..<3 where cand[i] != cur[i] { return cand[i] > cur[i] }
+        return false
+    }
+
+    static func validatedTestFlightURL(_ raw: String?) -> URL? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == "testflight.apple.com"
+        else { return nil }
+        return url
+    }
+
+    func checkIfNeeded(force: Bool = false) async {
+        if checking { return }
+        let now = Date()
+        if !force {
+            if let ok = lastSuccessAt, now.timeIntervalSince(ok) < 4 * 3600 { return }
+            if let fail = lastFailureAt, now.timeIntervalSince(fail) < 60 { return }
+        }
+        checking = true
+        if force { lastError = nil }
+        defer { checking = false }
+
+        do {
+            let url = Self.releasesURL.appendingPathComponent("download/latest.json")
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 65536 else {
+                throw URLError(.badServerResponse)
+            }
+            let decoded = try JSONDecoder().decode(RawManifest.self, from: data)
+            guard decoded.version.range(of: #"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$"#, options: .regularExpression) != nil else {
+                throw URLError(.cannotParseResponse)
+            }
+            let notesZh = decoded.notes_by_lang?["zh"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let notesEn = decoded.notes_by_lang?["en"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                ?? decoded.notes?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            latest = AppReleaseManifest(
+                version: decoded.version,
+                notesZh: notesZh,
+                notesEn: notesEn,
+                testflightURL: Self.validatedTestFlightURL(decoded.testflight_url)
+            )
+            lastError = nil
+            lastSuccessAt = Date()
+            lastCheckedAt = lastSuccessAt
+        } catch {
+            lastFailureAt = Date()
+            if force {
+                lastError = mobileActionLabel(
+                    "暂时无法检查更新，请稍后再试。",
+                    "Unable to check for updates right now. Please try again later."
+                )
+            }
+        }
+    }
+}
+
+struct UpdateBadgeDot: View {
+    var body: some View {
+        Circle()
+            .fill(Color.accentColor)
+            .frame(width: 7, height: 7)
+            .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5))
+            .accessibilityHidden(true)
+    }
+}
+
 struct UpdateAction: View {
     var row = false
+    @EnvironmentObject private var updates: AppUpdateMonitor
     @Environment(\.openURL) private var openURL
-    @State private var busy = false
-    @State private var result = ""
-    @State private var showing = false
-    private struct Release: Decodable { let version: String }
-    private let releases = URL(string: "https://github.com/PineappleEater/FastDesk/releases/latest")!
+    @State private var showingSheet = false
 
     var body: some View {
         Button {
-            busy = true
-            Task {
-                defer { busy = false; showing = true }
-                do {
-                    let url = releases.appendingPathComponent("download/latest.json")
-                    let (data, response) = try await URLSession.shared.data(for:
-                        URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12))
-                    guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 65536 else {
-                        throw URLError(.badServerResponse)
-                    }
-                    let version = try JSONDecoder().decode(Release.self, from: data).version
-                    let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-                    guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
-                        throw URLError(.cannotParseResponse)
-                    }
-                    result = version.compare(current, options: .numeric) == .orderedDescending
-                        ? mobileActionLabel("最新版本 \(version)，当前版本 \(current)。", "FastDesk \(version) is available. You have \(current).")
-                        : mobileActionLabel("FastDesk \(current) 已是最新版本。", "FastDesk \(current) is up to date.")
-                } catch {
-                    result = mobileActionLabel("暂时无法检查更新，可打开发布页查看。", "Unable to check for updates. Open the release page to try again.")
-                }
+            showingSheet = true
+            if updates.latest == nil || !updates.updateAvailable {
+                Task { await updates.checkIfNeeded(force: true) }
             }
         } label: {
             if row {
-                HStack {
+                HStack(spacing: 8) {
                     Label(mobileActionLabel("检查更新", "Check for updates"), systemImage: "arrow.up.circle")
                     Spacer()
-                    if busy { ProgressView() } else {
-                        Text(verbatim: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
-                            .monospacedDigit().foregroundStyle(.secondary)
+                    if updates.checking && updates.latest == nil {
+                        ProgressView()
+                    } else if updates.updateAvailable, let latest = updates.latest {
+                        HStack(spacing: 6) {
+                            UpdateBadgeDot()
+                            Text(verbatim: "v\(latest.version)")
+                                .font(.subheadline.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    } else {
+                        Text(verbatim: updates.currentVersion)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } else if busy { ProgressView() } else { Image(systemName: "arrow.up.circle") }
+            } else {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "arrow.up.circle")
+                    if updates.updateAvailable {
+                        UpdateBadgeDot()
+                            .offset(x: 3, y: -2)
+                    }
+                }
+            }
         }
-        .accessibilityLabel(mobileActionLabel("检查更新", "Check for updates"))
-        .disabled(busy)
-        .alert(mobileActionLabel("检查更新", "Check for updates"), isPresented: $showing) {
-            Button(mobileActionLabel("查看发布页", "View releases")) { openURL(releases) }
-            Button(mobileActionLabel("好", "OK"), role: .cancel) {}
-        } message: { Text(result) }
+        .accessibilityLabel(updates.updateAvailable && updates.latest != nil
+            ? mobileActionLabel("发现新版本 \(updates.latest!.version)", "Update available: \(updates.latest!.version)")
+            : mobileActionLabel("检查更新", "Check for updates"))
+        .sheet(isPresented: $showingSheet) {
+            UpdateDetailSheet(updates: updates, openURL: openURL)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+private struct UpdateDetailSheet: View {
+    @ObservedObject var updates: AppUpdateMonitor
+    let openURL: OpenURLAction
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        HomeMark(size: 46)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("FastDesk").font(.headline)
+                            Text(mobileActionLabel("当前版本 v\(updates.currentVersion)", "Current version v\(updates.currentVersion)"))
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if updates.updateAvailable, let latest = updates.latest {
+                            HStack(spacing: 5) {
+                                UpdateBadgeDot()
+                                Text(verbatim: "v\(latest.version)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section {
+                    if updates.checking && updates.latest == nil {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(mobileActionLabel("正在检查最新版本…", "Checking for updates…"))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let error = updates.lastError, updates.latest == nil {
+                        Text(error).foregroundStyle(.secondary)
+                    } else if updates.updateAvailable, let latest = updates.latest {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(mobileActionLabel(
+                                "发现新版本 v\(latest.version)",
+                                "FastDesk v\(latest.version) is available"
+                            ))
+                            .font(.subheadline.weight(.semibold))
+
+                            Text(channelHint)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+
+                            if !latest.localizedNotes.isEmpty {
+                                Divider()
+                                Text(latest.localizedNotes)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                mobileActionLabel("FastDesk v\(updates.currentVersion) 已是最新版本", "FastDesk v\(updates.currentVersion) is up to date"),
+                                systemImage: "checkmark.circle.fill"
+                            )
+                            .foregroundStyle(.green)
+                            if updates.channel == .testFlight {
+                                Text(mobileActionLabel(
+                                    "可在 TestFlight 的 FastDesk 页面开启「自动更新」，有新版本时将自动后台升级。",
+                                    "Turn on Automatic Updates for FastDesk in TestFlight to install future builds automatically."
+                                ))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section {
+                    primaryActionButtons
+                    Button {
+                        Task { await updates.checkIfNeeded(force: true) }
+                    } label: {
+                        HStack {
+                            Label(mobileActionLabel("重新检查更新", "Check again"), systemImage: "arrow.clockwise")
+                            Spacer()
+                            if updates.checking { ProgressView() }
+                        }
+                    }
+                    .disabled(updates.checking)
+                }
+            }
+            .navigationTitle(mobileActionLabel("软件更新", "Software Update"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(mobileActionLabel("完成", "Done")) { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var channelHint: String {
+        switch updates.channel {
+        case .testFlight:
+            return mobileActionLabel(
+                "TestFlight 支持后台自动更新；也可以轻点下方立即在 TestFlight 中更新。",
+                "TestFlight supports automatic background updates, or tap below to update in TestFlight now."
+            )
+        case .appStore:
+            return mobileActionLabel(
+                "轻点下方前往 App Store 更新至最新版本。",
+                "Tap below to update from the App Store."
+            )
+        case .sideloaded:
+            if updates.latest?.testflightURL != nil {
+                return mobileActionLabel(
+                    "推荐使用 TestFlight 安装，开启自动更新后无需每次手动重装。",
+                    "Install via TestFlight for automatic updates without manually reinstalling."
+                )
+            }
+            return mobileActionLabel(
+                "轻点下方查看发布页更新；后续上线 TestFlight 后将支持自动更新。",
+                "Open the release page to update. Automatic updates will be available once TestFlight opens."
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var primaryActionButtons: some View {
+        switch updates.channel {
+        case .testFlight:
+            Button {
+                openURL(updates.latest?.testflightURL ?? AppUpdateMonitor.testFlightAppURL)
+            } label: {
+                Label(
+                    mobileActionLabel("在 TestFlight 中更新", "Update in TestFlight"),
+                    systemImage: "arrow.down.circle.fill"
+                )
+            }
+        case .appStore:
+            Button {
+                openURL(AppUpdateMonitor.appStoreURL)
+            } label: {
+                Label(
+                    mobileActionLabel("前往 App Store 更新", "Update in App Store"),
+                    systemImage: "arrow.down.circle.fill"
+                )
+            }
+        case .sideloaded:
+            if let tfURL = updates.latest?.testflightURL {
+                Button {
+                    openURL(tfURL)
+                } label: {
+                    Label(
+                        mobileActionLabel("通过 TestFlight 自动更新", "Update via TestFlight"),
+                        systemImage: "arrow.down.circle.fill"
+                    )
+                }
+            }
+            Button {
+                openURL(AppUpdateMonitor.releasesURL)
+            } label: {
+                Label(
+                    mobileActionLabel("查看发布页", "View releases"),
+                    systemImage: "safari"
+                )
+            }
+        }
     }
 }
 

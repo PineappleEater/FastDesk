@@ -459,6 +459,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
+          TESTFLIGHT_URL: ${{ vars.FASTDESK_TESTFLIGHT_URL }}
         run: |
           mkdir -p release-assets
           python3 - << 'PY'
@@ -467,6 +468,7 @@ jobs:
           tag = os.environ["TAG"]
           ver = tag.lstrip("vV")
           repo = os.environ["REPO"]
+          testflight_url = os.environ.get("TESTFLIGHT_URL", "").strip()
           root = "release-assets"
           assets = []
           sums = []
@@ -521,6 +523,8 @@ jobs:
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "assets": assets,
           }
+          if testflight_url.startswith("https://testflight.apple.com/"):
+              manifest["testflight_url"] = testflight_url
           with open(os.path.join(root, "latest.json"), "w") as f:
               json.dump(manifest, f, ensure_ascii=False, indent=2)
           PY

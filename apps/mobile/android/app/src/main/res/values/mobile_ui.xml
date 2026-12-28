@@ -63,11 +63,11 @@
     <string name="see_image">View screenshot</string>
     <string name="loading_preview">Loading preview…</string>
     <string name="failed_image">Preview unavailable. The session can still be opened.</string>
-    <string name="update_size">About %1$d MB. The system installer will open after the download.</string>
+    <string name="update_size">About %1$d MB · Verified in-app and installed directly without a browser.</string>
     <string name="update_progress">Downloading · %1$d%%</string>
     <string name="update_verifying">Verifying download…</string>
     <string name="update_downloaded">Download verified and ready to install.</string>
-    <string name="update_download">Download update</string>
+    <string name="update_download">Download &amp; install</string>
     <string name="update_install">Install</string>
     <string name="update_failed_download">Download interrupted. Check your connection and free space.</string>
     <string name="update_installer_failed">Could not open the system installer.</string>

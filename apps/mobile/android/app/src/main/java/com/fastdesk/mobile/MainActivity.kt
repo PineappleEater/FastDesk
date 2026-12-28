@@ -293,11 +293,13 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("theme", next.name).apply()
             }
 
+            val appUpdates = rememberAppUpdateState(this@MainActivity)
             val colors = if (darkTheme) FastDeskDarkColors else FastDeskLightColors
             val remoteCanvas = activePeer != null || activeTerminalPeer != null
             SideEffect {
                 applySystemBars(darkTheme || activeTerminalPeer != null)
             }
+            CompositionLocalProvider(LocalAppUpdates provides appUpdates) {
             MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
                 small = Corner.small, medium = Corner.medium, large = Corner.medium, extraLarge = Corner.large
             )) {
@@ -379,6 +381,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
             }
         }
     }

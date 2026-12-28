@@ -59,24 +59,34 @@ internal fun HomeScreen(
             }
         }
         if (!connecting) {
+            val hasUpdate = LocalAppUpdates.current?.updateAvailable == true
             Row(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 14.dp).widthIn(max = 320.dp).fillMaxWidth()
                 .glass(CircleShape, elevation = 6.dp).padding(4.dp).selectableGroup()) {
                 HomeTab(Icons.Outlined.DesktopWindows, R.string.home_devices, !settings) { settings = false }
-                HomeTab(Icons.Outlined.Settings, R.string.home_settings, settings) { settings = true }
+                HomeTab(Icons.Outlined.Settings, R.string.home_settings, settings, showBadge = hasUpdate) { settings = true }
             }
         }
     }
 }
 
 @Composable
-private fun RowScope.HomeTab(icon: ImageVector, label: Int, selected: Boolean, choose: () -> Unit) {
+private fun RowScope.HomeTab(icon: ImageVector, label: Int, selected: Boolean, showBadge: Boolean = false, choose: () -> Unit) {
     val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.weight(1f).heightIn(min = 52.dp).clip(CircleShape)
         .background(if (selected) MaterialTheme.colorScheme.onSurface.copy(alpha = .08f) else androidx.compose.ui.graphics.Color.Transparent)
         .selectable(selected, role = Role.Tab, onClick = choose),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Icon(icon, null, Modifier.size(22.dp), tint = color)
+        Box {
+            Icon(icon, null, Modifier.size(22.dp), tint = color)
+            if (showBadge) {
+                UpdateBadgeDot(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 3.dp, y = (-2).dp)
+                )
+            }
+        }
         Text(stringResource(label), style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
@@ -118,7 +128,17 @@ private fun HomeSettings(
                 SettingsRow(Icons.Outlined.History, R.string.trace_log) { history = true }
                 if (history) ConnectionHistory(trace) { history = false }
             }
-            UpdateAction { check -> SettingsRow(Icons.Outlined.ArrowCircleUp, R.string.check_update, onClick = check) }
+            val updates = LocalAppUpdates.current
+            UpdateAction { check ->
+                SettingsRow(
+                    icon = Icons.Outlined.ArrowCircleUp,
+                    title = R.string.check_update,
+                    value = if (updates?.updateAvailable == true) "v${updates.release?.version.orEmpty()}"
+                        else updates?.currentVersion.orEmpty(),
+                    showBadge = updates?.updateAvailable == true,
+                    onClick = check
+                )
+            }
             SettingsRow(Icons.Outlined.Public, R.string.open_website) {
                 runCatching { browser.openUri("https://fastdesk.pages.dev") }
             }
@@ -134,14 +154,18 @@ private fun SettingsHeader(title: Int) {
 }
 
 @Composable
-private fun SettingsRow(icon: ImageVector, title: Int, value: String = "", onClick: () -> Unit) {
+private fun SettingsRow(icon: ImageVector, title: Int, value: String = "", showBadge: Boolean = false, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        if (value.isNotEmpty()) Text(value, style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (showBadge) UpdateBadgeDot()
+        if (value.isNotEmpty()) Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (showBadge) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

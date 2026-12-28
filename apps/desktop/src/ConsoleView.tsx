@@ -986,6 +986,13 @@ export default function ConsoleView({
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState<string>("");
   const [lastCheckedTime, setLastCheckedTime] = useState<string>("");
+  const updateCheckingRef = useRef(false);
+  const updateInstallingRef = useRef(false);
+  const lastUpdateCheckOkAtRef = useRef(0);
+  const lastUpdateCheckFailAtRef = useRef(0);
+  const checkAppUpdateRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
+  updateCheckingRef.current = updateChecking;
+  updateInstallingRef.current = updateInstalling;
 
   // Last session only. The record is kept in memory for fast connections.
   const [connectionEvents, setConnectionEvents] = useState<ConnectStageEvent[]>([]);
@@ -1122,11 +1129,14 @@ export default function ConsoleView({
   }
 
   async function checkAppUpdate(manual = false) {
-    if (updateChecking || updateInstalling) return;
+    if (updateCheckingRef.current || updateInstallingRef.current) return;
+    updateCheckingRef.current = true;
     setUpdateChecking(true);
     setUpdateError("");
     try {
       const res = await invoke<AppUpdateInfo>("check_app_update");
+      lastUpdateCheckOkAtRef.current = Date.now();
+      lastUpdateCheckFailAtRef.current = 0;
       setUpdateInfo(res);
       setLastCheckedTime(new Date().toLocaleTimeString([], { hour12: false }));
       if (manual) {
@@ -1137,15 +1147,18 @@ export default function ConsoleView({
         }
       }
     } catch (e) {
+      lastUpdateCheckFailAtRef.current = Date.now();
       const errMsg = String(e);
       setUpdateError(errMsg);
       if (manual) {
         showToast(tr(`检查更新失败: ${errMsg}`, `Update check failed: ${errMsg}`));
       }
     } finally {
+      updateCheckingRef.current = false;
       setUpdateChecking(false);
     }
   }
+  checkAppUpdateRef.current = checkAppUpdate;
 
   async function handleInstallUpdate() {
     if (updateInstalling) return;
@@ -1689,9 +1702,31 @@ export default function ConsoleView({
       })
       .catch(() => {});
 
+    const UPDATE_REFRESH_MS = 2 * 60 * 60 * 1000;
+    const UPDATE_RETRY_MS = 2 * 60 * 1000;
+    const maybeCheckUpdate = () => {
+      if (updateCheckingRef.current || updateInstallingRef.current) return;
+      const now = Date.now();
+      if (lastUpdateCheckOkAtRef.current > 0) {
+        if (now - lastUpdateCheckOkAtRef.current >= UPDATE_REFRESH_MS) {
+          void checkAppUpdateRef.current(false);
+        }
+      } else if (now - lastUpdateCheckFailAtRef.current >= UPDATE_RETRY_MS) {
+        void checkAppUpdateRef.current(false);
+      }
+    };
+
     const bgCheckTimer = setTimeout(() => {
-      checkAppUpdate(false);
+      void checkAppUpdateRef.current(false);
     }, 2200);
+    const bgRetryTimer = setTimeout(() => {
+      if (lastUpdateCheckOkAtRef.current === 0) {
+        void checkAppUpdateRef.current(false);
+      }
+    }, 60_000);
+    const periodicUpdateTimer = window.setInterval(() => {
+      maybeCheckUpdate();
+    }, UPDATE_REFRESH_MS);
 
     const t = setInterval(async () => {
       try {
@@ -1737,6 +1772,7 @@ export default function ConsoleView({
         }
       }
       if (connectingRef.current || telemetryActiveRef.current) return;
+      maybeCheckUpdate();
       const now = Date.now();
       if (now - lastAutoRefreshTsRef.current < 3000) return;
       lastAutoRefreshTsRef.current = now;
@@ -1749,6 +1785,7 @@ export default function ConsoleView({
     };
     const onOnlineRefresh = () => {
       if (connectingRef.current) return;
+      maybeCheckUpdate();
       lastAutoRefreshTsRef.current = Date.now();
       refreshDevicesRef.current(true, true).catch(() => {});
       refreshLocalHostStatus();
@@ -1760,10 +1797,12 @@ export default function ConsoleView({
     return () => {
       clearInterval(t);
       window.clearInterval(idlePeerRefresh);
+      window.clearInterval(periodicUpdateTimer);
       window.removeEventListener("focus", onFocusRefresh);
       document.removeEventListener("visibilitychange", onVisibilityRefresh);
       window.removeEventListener("online", onOnlineRefresh);
       clearTimeout(bgCheckTimer);
+      clearTimeout(bgRetryTimer);
       if (probeHideTimer.current) window.clearTimeout(probeHideTimer.current);
       if (latencyBadgeTimer.current) window.clearTimeout(latencyBadgeTimer.current);
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -3821,6 +3860,7 @@ export default function ConsoleView({
                       >
                         <ArrowUpCircle size={14.5} strokeWidth={1.7} />
                         <span>{tr("检查更新", "Updates")}</span>
+                        {updateInfo?.update_available && <span className="fd-update-dot-inline" />}
                       </button>
                     </div>
                   </section>

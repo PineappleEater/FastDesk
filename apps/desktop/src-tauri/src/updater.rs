@@ -284,7 +284,7 @@ fn validate_update_url_str(raw: &str) -> Result<reqwest::Url, String> {
     Ok(parsed)
 }
 
-fn build_http_client() -> Result<Client, String> {
+fn build_http_client_with_proxy(proxy_url: Option<&reqwest::Url>) -> Result<Client, String> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 6 {
             attempt.error("too many redirects")
@@ -294,13 +294,40 @@ fn build_http_client() -> Result<Client, String> {
             attempt.error("blocked redirect to untrusted host or non-HTTPS URL")
         }
     });
-    Client::builder()
+    let mut builder = Client::builder()
         .user_agent(format!("FastDesk-Updater/{}", current_app_version()))
         .redirect(policy)
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(300));
+    if let Some(pu) = proxy_url {
+        let proxy = reqwest::Proxy::all(pu.as_str())
+            .map_err(|e| format!("配置系统代理失败: {e}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))
+}
+
+fn build_http_client() -> Result<Client, String> {
+    build_http_client_with_proxy(None)
+}
+
+async fn fetch_manifest_with_proxy_fallback(repo: &str) -> Result<LatestManifest, String> {
+    let client = build_http_client()?;
+    match fetch_manifest_from_urls(&client, repo).await {
+        Ok(m) => Ok(m),
+        Err(first_err) => {
+            if let Some(sys_proxy) = fastdesk_p2p::relay_proxy::detect_system_http_proxy() {
+                if let Ok(proxy_client) = build_http_client_with_proxy(Some(&sys_proxy)) {
+                    if let Ok(m) = fetch_manifest_from_urls(&proxy_client, repo).await {
+                        return Ok(m);
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
 }
 
 async fn fetch_manifest_from_urls(client: &Client, repo: &str) -> Result<LatestManifest, String> {
@@ -387,8 +414,7 @@ pub fn parse_manifest_or_github_json(raw: &str, repo: &str) -> Result<LatestMani
 }
 
 pub async fn check_for_updates_with_version(current_ver: &str) -> Result<AppUpdateInfo, String> {
-    let client = build_http_client()?;
-    let manifest = fetch_manifest_from_urls(&client, DEFAULT_GITHUB_REPO).await?;
+    let manifest = fetch_manifest_with_proxy_fallback(DEFAULT_GITHUB_REPO).await?;
     let latest_ver = normalize_version(&manifest.version);
     let update_available = is_newer_version(current_ver, &latest_ver);
 
@@ -486,11 +512,23 @@ where
     let _ = fs::remove_file(&part_path);
 
     let client = build_http_client()?;
-    let mut resp = client
-        .get(validated_url)
-        .send()
-        .await
-        .map_err(|e| format!("下载更新包失败: {e}"))?;
+    let mut resp = match client.get(validated_url.clone()).send().await {
+        Ok(r) if r.status().is_success() => r,
+        first => {
+            let mut fallback = None;
+            if let Some(sys_proxy) = fastdesk_p2p::relay_proxy::detect_system_http_proxy() {
+                if let Ok(proxy_client) = build_http_client_with_proxy(Some(&sys_proxy)) {
+                    if let Ok(r) = proxy_client.get(validated_url).send().await {
+                        fallback = Some(r);
+                    }
+                }
+            }
+            match fallback {
+                Some(r) => r,
+                None => first.map_err(|e| format!("下载更新包失败: {e}"))?,
+            }
+        }
+    };
     if !resp.status().is_success() {
         return Err(format!("下载服务器返回 HTTP {}", resp.status()));
     }

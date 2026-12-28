@@ -434,6 +434,7 @@ fun DeviceListScreen(
                             Icon(Icons.Outlined.Refresh, stringResource(R.string.mobile_scan))
                         }
                     }
+                    UpdateAction()
                     LensButton(onClick = { personal.visible = true }) {
                         Icon(Icons.Outlined.Add, stringResource(R.string.home_add_device))
                     }
