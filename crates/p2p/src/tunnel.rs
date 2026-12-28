@@ -810,11 +810,21 @@ impl P2pNode {
                     _ => {
                         if let Some(ref probe_u) = probe_target_url {
                             let phys_u = phys_candidate.as_ref().map(|p| p.url.clone());
+                            let phys_nic = bypass.primary_nic.clone();
                             let sys_u = system_proxy.clone();
                             let (phys_score, default_score, proxy_score) = tokio::join!(
                                 async {
-                                    if let Some(ref pu) = phys_u {
-                                        probe_relay_path_score(probe_u, Some(pu)).await
+                                    if phys_u.is_some() {
+                                        if probe_u.scheme().eq_ignore_ascii_case("http") {
+                                            if let (Some(ref nic), Ok(req_u)) =
+                                                (&phys_nic, reqwest::Url::parse(probe_u.as_str()))
+                                            {
+                                                if let Some(s) = crate::relay_proxy::probe_http_path_via_physical_nic(&req_u, nic).await {
+                                                    return Some(s);
+                                                }
+                                            }
+                                        }
+                                        probe_relay_path_score(probe_u, phys_u.as_ref()).await
                                     } else {
                                         None
                                     }
