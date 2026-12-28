@@ -12,7 +12,7 @@ This file defines repository conventions for automated coding agents (Codex, Ant
 
 ## Fresh Worktree Setup
 
-1. Run `bash scripts/setup-deps.sh` in a fresh checkout. If the worktree links to a shared `third_party/`, run only `bash scripts/setup-deps.sh --check` there. This checks the pinned Moonlight commit and its submodules without updating them. Use a separate dependency checkout if the pins differ.
+1. Install native Opus before desktop builds (`brew install opus` on macOS, or `vcpkg install opus:x64-windows-static-md` with `OPUS_ROOT_DIR` on Windows). FastDesk uses its unified native FastDesk Core engine across all platforms and no longer needs `third_party/moonlight-common-c`, OpenSSL, or CMake.
 2. Keep Cargo build outputs separate. The default `target/` directories already belong to each worktree. If you override `CARGO_TARGET_DIR`, use a distinct path for each checkout and workspace, even for sequential builds. Reusing an output directory can link stale native objects from another branch. The iOS project expects the archives under `apps/mobile/rust-core/target/`.
 3. **Verify Git identity**: Ensure `user.name` and `user.email` are configured before committing.
 

@@ -11,10 +11,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Clone moonlight-common-c
-        run: bash scripts/setup-deps.sh
-      - name: Install OpenSSL 3 & Opus static libs
-        run: brew install openssl@3 opus
+      - name: Install Opus static lib
+        run: brew install opus
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -125,33 +123,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Clone moonlight-common-c
-        shell: bash
-        run: bash scripts/setup-deps.sh
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
         with:
           path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
           key: vcpkg-opus-win-x64-v1
-      - name: Configure OpenSSL & Opus (preinstalled OpenSSL + vcpkg Opus)
+      - name: Configure Opus (vcpkg static)
         shell: pwsh
         run: |
-          $sslRoot = "C:\Program Files\OpenSSL-Win64"
-          if (Test-Path "$sslRoot\include\openssl\evp.h") {
-            echo "OPENSSL_ROOT_DIR=$sslRoot" >> $env:GITHUB_ENV
-            echo "OPENSSL_DIR=$sslRoot" >> $env:GITHUB_ENV
-            echo "OPENSSL_INCLUDE_DIR=$sslRoot\include" >> $env:GITHUB_ENV
-            if (Test-Path "$sslRoot\lib\VC\x64\MD\libcrypto.lib") {
-              echo "OPENSSL_LIB_DIR=$sslRoot\lib\VC\x64\MD" >> $env:GITHUB_ENV
-            } elseif (Test-Path "$sslRoot\lib\libcrypto.lib") {
-              echo "OPENSSL_LIB_DIR=$sslRoot\lib" >> $env:GITHUB_ENV
-            }
-          } else {
-            vcpkg install openssl:x64-windows-static-md
-            echo "OPENSSL_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
-            echo "OPENSSL_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
-            echo "OPENSSL_STATIC=1" >> $env:GITHUB_ENV
-          }
           vcpkg install opus:x64-windows-static-md
           echo "OPUS_ROOT_DIR=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md" >> $env:GITHUB_ENV
       - uses: actions/setup-node@v4
@@ -179,16 +158,6 @@ jobs:
           Copy-Item -Force target\release\fastdesk-sidecar.exe dist-win-stage\
           Copy-Item -Force installers\windows\bootstrap_host.ps1 dist-win-stage\
           .\scripts\fetch-win-engine.ps1 -OutDir dist-win-stage\engine
-          # Package the matching runtime from the SDK used to link the app.
-          if ($env:OPENSSL_STATIC -ne "1") {
-            foreach ($major in 3, 4) {
-              $crypto = Join-Path $env:OPENSSL_DIR "bin\libcrypto-$major-x64.dll"
-              $ssl = Join-Path $env:OPENSSL_DIR "bin\libssl-$major-x64.dll"
-              if ((Test-Path $crypto) -and (Test-Path $ssl)) {
-                Copy-Item -Force -Path $crypto, $ssl -Destination dist-win-stage\
-              }
-            }
-          }
           Compress-Archive -Path "dist-win-stage\*" -DestinationPath "dist-release\FastDesk-Windows-x64.zip" -Force
 
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {

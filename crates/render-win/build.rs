@@ -1,16 +1,11 @@
 fn main() {
     #[cfg(target_os = "windows")]
     {
-        println!("cargo:rerun-if-changed=c/win_ml_bridge.c");
+        println!("cargo:rerun-if-changed=c/win_core_audio.c");
         println!("cargo:rerun-if-env-changed=OPUS_ROOT_DIR");
         let mut build = cc::Build::new();
-        build.file("c/win_ml_bridge.c");
-        if let Ok(inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_INCLUDE") {
-            build.include(inc);
-        }
-        if let Ok(opus_inc) = std::env::var("DEP_MOONLIGHT_COMMON_C_OPUS_INCLUDE") {
-            build.include(&opus_inc);
-        } else if let Ok(opus_root) = std::env::var("OPUS_ROOT_DIR") {
+        build.file("c/win_core_audio.c");
+        if let Ok(opus_root) = std::env::var("OPUS_ROOT_DIR") {
             build.include(format!("{opus_root}/include"));
         }
         build.compile("fastdesk_render_win_shim");

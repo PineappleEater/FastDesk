@@ -299,16 +299,15 @@ chmod +x fastdesk-server-linux-x64
 
 ### 依赖
 
-- Rust `1.91+`（`rustup`）、Node.js `20+`、CMake `3.20+`、Git
-- **macOS：** `brew install openssl@3 opus`
-- **Windows：** Visual Studio Build Tools（MSVC x64）、OpenSSL Win64（`OPENSSL_ROOT_DIR`），以及用 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）
+- Rust `1.91+`（`rustup`）、Node.js `20+`、Git
+- **macOS：** `brew install opus`
+- **Windows：** Visual Studio Build Tools（MSVC x64），以及用 `vcpkg install opus:x64-windows-static-md` 安装的 Opus（`OPUS_ROOT_DIR`）
 
 ### 桌面端
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # 拉取固定版本的 third_party/moonlight-common-c
 
 # 前端
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -346,8 +345,7 @@ iOS（`xcodegen`）和 Android（`cargo-ndk`）的构建步骤见 [CONTRIBUTING.
 
 ## 致谢
 
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c)：低延迟串流协议栈，用于 Apollo/Moonlight 兼容模式
-- [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示驱动）与 [Sunshine](https://github.com/LizardByte/Sunshine)：虚拟显示驱动与兼容被控端（GPL-3.0）
+- [Apollo](https://github.com/ClassicOldSong/Apollo)（`SudoVDA` 虚拟显示驱动）：Windows 虚拟显示驱动（GPL-3.0）
 - [iroh](https://github.com/n0-computer/iroh)：直连优先的 QUIC 网络与 NAT 穿透
 - [Tauri](https://tauri.app)：控制台和顶栏使用的跨平台框架
 - 图片：[张掖国家地质公园彩虹山](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg)，作者 Raul-David Serban，[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)，有裁切；[Veloren](https://veloren.net) 游戏画面，作者 Veloren 社区，GPL-3.0

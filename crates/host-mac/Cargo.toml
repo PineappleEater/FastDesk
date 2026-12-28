@@ -8,8 +8,6 @@ license.workspace = true
 bytes = "1.11"
 fastdesk-clipboard = { path = "../clipboard" }
 fastdesk-core-proto = { path = "../core-proto" }
-fastdesk-host-proto = { path = "../host-proto" }
-fastdesk-moonlight-sys = { path = "../moonlight-sys" }
 fastdesk-proto = { path = "../proto" }
 
 [build-dependencies]

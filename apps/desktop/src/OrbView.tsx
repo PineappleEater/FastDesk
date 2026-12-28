@@ -1696,14 +1696,13 @@ export default function OrbView() {
   const isWindowsHost = !tel?.host_os || tel.host_os === "windows";
   const canVirtualDisplay = tel?.supports_virtual_display ?? isWindowsHost;
   const canPrivacyScreen = tel?.supports_privacy_screen ?? isWindowsHost;
-  const isCoreEngine = tel?.stream_engine !== "apollo";
   const allRemoteDisplays = tel?.displays ?? [];
   const remoteDisplays = allRemoteDisplays.filter((d) => d.enabled !== false);
   const inactiveDisplays = allRemoteDisplays.filter((d) => d.enabled === false);
   // Only the host's reported display can be marked active, even during a switch.
   const activeDisplayId = tel?.active_display_id || "";
   const openAuxSet = new Set(tel?.open_aux_display_ids ?? []);
-  const showMultiMonitorTabs = isCoreEngine && remoteDisplays.length > 1;
+  const showMultiMonitorTabs = remoteDisplays.length > 1;
   const displaySwitcherDisabled = reconfiguring || Boolean(togglingDisplayId);
   useEffect(() => {
     if (isFs && tel?.active && showMultiMonitorTabs && !displaySwitcherDisabled) return;
@@ -1732,9 +1731,8 @@ export default function OrbView() {
     return () => window.removeEventListener("blur", handleWindowBlur);
   }, [isFs, setDisplayPickerActive, syncFsTopbarHover]);
   const showDisplayManager =
-    isCoreEngine &&
-    (remoteDisplays.length > 1 ||
-      (isWindowsHost && displayMode !== "super_screen" && inactiveDisplays.length > 0));
+    remoteDisplays.length > 1 ||
+    (isWindowsHost && displayMode !== "super_screen" && inactiveDisplays.length > 0);
   const isSuperMode = canVirtualDisplay && displayMode === "super_screen";
   const isPhysicalMode =
     canVirtualDisplay &&
@@ -1824,7 +1822,7 @@ export default function OrbView() {
   openVoiceControls.current = () => {
     if (tel?.active && !menuOpenRef.current) void setControlCenter(true);
   };
-  const canSpeak = isMacClient && Boolean(tel?.active) && isCoreEngine &&
+  const canSpeak = isMacClient && Boolean(tel?.active) &&
     !readOnly && !tel?.read_only && !miniMode && !tel?.mini_mode && streamHealth.status === "connected";
 
   useEffect(() => {
@@ -1947,14 +1945,6 @@ export default function OrbView() {
     >
       <div className="topbar-left">
         <span className="topbar-host" title={hostName} onMouseDown={onDragStart}>{hostName}</span>
-        {!isCoreEngine && (
-          <span
-            className="topbar-link-pill"
-            title={tr("兼容模式 (Apollo)", "Compatibility Mode (Apollo)")}
-          >
-            Apollo
-          </span>
-        )}
 
           <div className="topbar-vdiv" />
 
@@ -3519,7 +3509,7 @@ export default function OrbView() {
                 onMouseEnter={cancelHoverIntent}
                 key="tools"
               >
-                {isMacClient && isCoreEngine && agent.available && (
+                {isMacClient && agent.available && (
                   <button type="button" className="cc-item" data-testid="agent-menu" aria-pressed={agent.allowed}
                     onClick={() => {
                       if (agent.allowed) void changeAgent("forbid");

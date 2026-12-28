@@ -158,7 +158,6 @@ export interface WorkspaceConfig {
   known_peers: KnownPeer[];
   hidden_peers?: HiddenPeer[];
   auto_switch_better_route?: boolean;
-  use_apollo_fallback?: boolean;
   default_display_mode?: DisplayMode;
   auto_unlock_on_connect?: boolean;
   mute_host_on_connect?: boolean;

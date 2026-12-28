@@ -1,7 +1,6 @@
 use fastdesk_clipboard::{
     clipboard_change_seq, read_clipboard_raw, write_clipboard_with_receipt, ClipboardPayload,
 };
-use fastdesk_moonlight_client::{generate_pin, pair_with_host_auto};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -380,6 +379,7 @@ pub async fn fetch_local_silent_update_status(token: &str) -> Result<Value, Stri
         .map_err(|e| format!("解析后台更新状态失败: {e}"))
 }
 
+#[allow(dead_code)]
 pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
     let Ok(client) = build_http(2) else {
         return false;
@@ -398,120 +398,6 @@ pub async fn is_sidecar_managed(ip: &str, sidecar_port: u16) -> bool {
                 val.get("media_engine").and_then(|v| v.as_str()),
                 Some("fastdesk-host" | "fastdesk-core")
             ))
-}
-
-/// Zero-browser silent pairing via FastDesk Sidecar (:27995) + FastDesk Native Host (:37989).
-#[allow(dead_code)]
-pub async fn auto_pair_via_sidecar(
-    ip: &str,
-    media_port: u16,
-    sidecar_port: u16,
-    device_name: &str,
-    https_port_override: Option<u16>,
-) -> Result<(), String> {
-    auto_pair_via_sidecar_split(ip, media_port, ip, sidecar_port, device_name, https_port_override)
-        .await
-}
-
-/// Same as `auto_pair_via_sidecar`, allowing the Moonlight media handshake (`media_ip:media_port`,
-/// e.g. bare LAN/Tailscale IP) and the authenticated Sidecar PIN approval (`sidecar_ip:sidecar_port`,
-/// e.g. zero-knowledge P2P tunnel to a loopback-only Mac sidecar) to traverse separate routes.
-pub async fn auto_pair_via_sidecar_split(
-    media_ip: &str,
-    media_port: u16,
-    sidecar_ip: &str,
-    sidecar_port: u16,
-    device_name: &str,
-    https_port_override: Option<u16>,
-) -> Result<(), String> {
-    let token = load_trust_token_or_placeholder();
-    let client = build_http(15)?;
-
-    let pin = generate_pin();
-    let ip_owned = media_ip.to_string();
-    let pin_owned = pin.clone();
-
-    // Thread A: start standard Moonlight Gen7 pairing handshake (blocks at getservercert waiting for PIN).
-    // Uses pair_with_host_auto so silent Sidecar pairing NEVER overwrites an existing pinned TLS cert.
-    let pair_handle = tauri::async_runtime::spawn_blocking(move || {
-        pair_with_host_auto(&ip_owned, media_port, &pin_owned, https_port_override)
-    });
-
-    // Brief yield + retry loop so even a cold-start RSA-2048 keygen completes /pair?phrase=getservercert
-    // before Sidecar submits the 4-digit PIN to localhost FastDesk Native Host.
-    let pair_url = sidecar_url(sidecar_ip, sidecar_port, "/v1/auto-pair");
-    let mut last_err = String::new();
-    let mut submitted = false;
-    for attempt in 0..8 {
-        tokio::time::sleep(Duration::from_millis(if attempt == 0 { 450 } else { 350 })).await;
-        let resp = client
-            .post(&pair_url)
-            .bearer_auth(&token)
-            .json(&json!({
-                "pin": pin,
-                "device_name": device_name,
-            }))
-            .send()
-            .await
-            .map_err(|e| format!("自动安全配对请求失败: {e}"))?;
-
-        if resp.status().is_success() {
-            submitted = true;
-            break;
-        }
-        let body = resp.text().await.unwrap_or_default();
-        last_err = body.clone();
-        // Retry if host hasn't registered the pending pairing session yet (status=false)
-        if !body.contains("status=false") {
-            return Err(format!("自动安全配对失败: {body}"));
-        }
-    }
-    if !submitted {
-        return Err(format!("自动安全配对超时或失败: {last_err}"));
-    }
-
-    // Await cryptographic pairing completion (steps 1-5)
-    pair_handle
-        .await
-        .map_err(|e| format!("pairing task panic: {e}"))??;
-
-    // Confirm full permissions via Sidecar -> FastDesk Native Host API.
-    // Leave always_virtual=false so per-session app/query controls virtual vs physical display cleanly.
-    let perm_url = sidecar_url(sidecar_ip, sidecar_port, "/v1/grant-full-perm");
-    let perm_resp = client
-        .post(&perm_url)
-        .bearer_auth(&token)
-        .json(&json!({
-            "device_name": device_name,
-            "always_virtual": false,
-        }))
-        .send()
-        .await
-        .map_err(|e| format!("自动授予远控权限失败: {e}"))?;
-
-    if !perm_resp.status().is_success() {
-        let body = perm_resp.text().await.unwrap_or_default();
-        return Err(format!("授予权限失败: {body}"));
-    }
-
-    Ok(())
-}
-
-pub async fn ensure_client_dynamic_display(ip: &str, sidecar_port: u16, device_name: &str) {
-    let token = load_trust_token_or_placeholder();
-    let Ok(client) = build_http(3) else {
-        return;
-    };
-    let url = sidecar_url(ip, sidecar_port, "/v1/grant-full-perm");
-    let _ = client
-        .post(&url)
-        .bearer_auth(&token)
-        .json(&json!({
-            "device_name": device_name,
-            "always_virtual": false,
-        }))
-        .send()
-        .await;
 }
 
 pub async fn set_remote_privacy(ip: &str, sidecar_port: u16, enabled: bool) {
@@ -992,6 +878,7 @@ pub async fn download_remote_file(
 }
 
 /// Spawn bidirectional text + image (PNG) clipboard sync while stream session is active.
+#[allow(dead_code)]
 pub fn spawn_clipboard_sync(
     ip: String,
     sidecar_port: u16,
@@ -1122,47 +1009,6 @@ pub fn spawn_clipboard_sync(
             }
         }
     });
-}
-
-#[cfg(test)]
-mod live_tests {
-    use super::*;
-    use fastdesk_moonlight_client::{fetch_app_list, fetch_server_info};
-
-    #[test]
-    #[ignore]
-    fn verify_live_autopair_host() {
-        tauri::async_runtime::block_on(async {
-            let ip = std::env::var("FASTDESK_TEST_HOST_IP")
-                .expect("Set FASTDESK_TEST_HOST_IP to run live host autopair test");
-            let media_port = 37989u16;
-            let sidecar_port = 27995u16;
-
-            assert!(
-                is_sidecar_managed(&ip, sidecar_port).await,
-                "Sidecar on target host should be managed and healthy"
-            );
-
-            let before = fetch_server_info(&ip, media_port).expect("fetch_server_info before");
-            println!("Before: paired={} https_port={}", before.paired, before.https_port);
-
-            if !before.paired {
-                auto_pair_via_sidecar(&ip, media_port, sidecar_port, "FastDesk-Mac", None)
-                    .await
-                    .expect("auto_pair_via_sidecar failed");
-                println!("Zero-browser auto-pair + full-perm grant SUCCEEDED!");
-            }
-
-            let after = fetch_server_info(&ip, media_port).expect("fetch_server_info after");
-            assert!(after.paired, "Host must report paired=true after auto-pair");
-            let apps = fetch_app_list(&ip, after.https_port).expect("fetch_app_list after");
-            println!("After: paired={} apps={:?}", after.paired, apps);
-            assert!(
-                apps.iter().any(|a| a.title.eq_ignore_ascii_case("Desktop")),
-                "Desktop app must be listed and accessible"
-            );
-        });
-    }
 }
 
 #[cfg(target_os = "windows")]

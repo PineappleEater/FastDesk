@@ -299,16 +299,15 @@ At startup, or with `--print-uri`, the server prints a `fastdesk://relay?data=..
 
 ### Prerequisites
 
-- Rust `1.91+` (`rustup`), Node.js `20+`, CMake `3.20+`, Git
-- **macOS:** `brew install openssl@3 opus`
-- **Windows:** Visual Studio Build Tools (MSVC x64), OpenSSL Win64 (`OPENSSL_ROOT_DIR`) and Opus from `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`)
+- Rust `1.91+` (`rustup`), Node.js `20+`, Git
+- **macOS:** `brew install opus`
+- **Windows:** Visual Studio Build Tools (MSVC x64) and Opus from `vcpkg install opus:x64-windows-static-md` (`OPUS_ROOT_DIR`)
 
 ### Desktop
 
 ```bash
 git clone https://github.com/PineappleEater/FastDesk.git
 cd FastDesk
-bash scripts/setup-deps.sh   # fetches the pinned third_party/moonlight-common-c revision
 
 # Frontend
 cd apps/desktop && npm ci && npm run build && cd ../..
@@ -346,8 +345,7 @@ Bug reports, hardware test results and pull requests are welcome. Please read [C
 
 ## Acknowledgements
 
-- [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c): low-latency streaming stack used for the Apollo/Moonlight fallback
-- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver) and [Sunshine](https://github.com/LizardByte/Sunshine): virtual display driver and compatible hosts (GPL-3.0)
+- [Apollo](https://github.com/ClassicOldSong/Apollo) (`SudoVDA` virtual display driver): Windows virtual display driver (GPL-3.0)
 - [iroh](https://github.com/n0-computer/iroh): direct-first QUIC networking and NAT traversal
 - [Tauri](https://tauri.app): cross-platform shell for the console and toolbar
 - Pictures: [Rainbow Mountain in Zhangye National Geopark](https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg) by Raul-David Serban, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), cropped; [Veloren](https://veloren.net) game scene by the Veloren community, GPL-3.0

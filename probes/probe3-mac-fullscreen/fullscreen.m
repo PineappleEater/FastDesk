@@ -169,7 +169,6 @@ int main(void) {
 }
 
 // Replace the network and host input functions referenced by metal_window.m.
-void fd_ml_start_async(id<FastDeskVideoTarget> view, const FastDeskMoonlightParams *params) {}
 void fd_ml_stop_async(void) {}
 void fd_ml_stop_sync(void) {}
 void fd_ml_set_audio_muted(bool muted) {}

@@ -33,17 +33,13 @@ else
 fi
 
 echo "[2/5] Building static-linked release binaries (desktop + sidecar, zero Homebrew dylibs)..."
-OPENSSL_PREFIX="${OPENSSL_DIR:-$(brew --prefix openssl@3)}"
 OPUS_PREFIX="${OPUS_ROOT_DIR:-$(brew --prefix opus)}"
-if [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ] || [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
-  echo "ERROR: static archives missing (expected libcrypto.a in $OPENSSL_PREFIX/lib and libopus.a in $OPUS_PREFIX/lib)"
+if [ ! -f "$OPUS_PREFIX/lib/libopus.a" ]; then
+  echo "ERROR: static archive missing (expected libopus.a in $OPUS_PREFIX/lib)"
   exit 1
 fi
 
 cd "$ROOT_DIR"
-OPENSSL_STATIC=1 \
-OPENSSL_DIR="$OPENSSL_PREFIX" \
-OPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
 OPUS_ROOT_DIR="$OPUS_PREFIX" \
 cargo build --release -p fastdesk-desktop -p fastdesk-sidecar
 

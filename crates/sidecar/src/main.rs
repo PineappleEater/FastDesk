@@ -217,10 +217,6 @@ struct SharedState {
     commands: exec::Jobs,
     typed: Mutex<std::collections::VecDeque<String>>,
     self_update: Arc<self_update::SelfUpdateManager>,
-    #[cfg(target_os = "macos")]
-    mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>>,
-    #[cfg(target_os = "windows")]
-    win_host: Option<Arc<fastdesk_host_win::WinHostHandle>>,
 }
 
 async fn engine_login(st: &SharedState) -> Result<String, String> {
@@ -718,35 +714,10 @@ async fn health(State(st): State<Arc<SharedState>>) -> Json<Value> {
     } else if st.core_host_ready.load(Ordering::Relaxed) {
         (true, "fastdesk-core", NATIVE_HOST_PORT, true)
     } else {
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(ref h) = st.mac_host {
-                (true, "fastdesk-host", h.media_port(), true)
-            } else {
-                let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                    .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
-                (r, e, p, r && e == "fastdesk-host")
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(ref h) = st.win_host {
-                (true, "fastdesk-host", h.media_port(), true)
-            } else {
-                let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                    .await
-                    .unwrap_or((false, "none", NATIVE_HOST_PORT));
-                (r, e, p, st.engine_managed || (r && e == "fastdesk-host"))
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
-                .await
-                .unwrap_or((false, "none", NATIVE_HOST_PORT));
-            (r, e, p, r && e == "fastdesk-host")
-        }
+        let (r, e, p) = tokio::task::spawn_blocking(detect_local_media_backend)
+            .await
+            .unwrap_or((false, "none", NATIVE_HOST_PORT));
+        (r, e, p, st.engine_managed || (r && e == "fastdesk-host"))
     };
     #[cfg(target_os = "macos")]
     let (screen_recording_granted, accessibility_granted) = (
@@ -1201,24 +1172,6 @@ async fn auto_pair(
     Json(req): Json<AutoPairReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    #[cfg(target_os = "macos")]
-    if let Some(ref host) = st.mac_host {
-        host.approve_pin(&req.pin);
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
-            "device_name": req.device_name,
-        })));
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(ref host) = st.win_host {
-        host.approve_pin(&req.pin);
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
-            "device_name": req.device_name,
-        })));
-    }
     if st.engine_managed {
         let payload = json!({
             "pin": req.pin.trim(),
@@ -1303,19 +1256,10 @@ async fn grant_full_perm(
     Json(req): Json<GrantPermReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&headers, &st.cfg.trust_token)?;
-    #[cfg(target_os = "macos")]
-    if st.mac_host.is_some() {
+    if st.core_host_ready.load(Ordering::Relaxed) {
         return Ok(Json(json!({
             "ok": true,
-            "engine": "fastdesk-host",
-            "perm": NATIVE_FULL_PERM
-        })));
-    }
-    #[cfg(target_os = "windows")]
-    if st.win_host.is_some() {
-        return Ok(Json(json!({
-            "ok": true,
-            "engine": "fastdesk-host",
+            "engine": "fastdesk-core",
             "perm": NATIVE_FULL_PERM
         })));
     }
@@ -3970,38 +3914,6 @@ async fn async_main() {
         .build()
         .expect("build reqwest client");
 
-    #[cfg(target_os = "macos")]
-    let mac_host: Option<Arc<fastdesk_host_mac::MacHostHandle>> = {
-        // On macOS, fastdesk-desktop owns :37989 in-process (TCC single-identity).
-        // Only start embedded host inside sidecar if :37989 is not already active.
-        let existing = detect_local_media_backend();
-        if existing.0 {
-            println!(
-                "FastDesk Native host already listening ({}:{}), skipping sidecar-embedded fastdesk-host-mac",
-                existing.1, existing.2
-            );
-            None
-        } else {
-            let host_port = fastdesk_host_mac::DEFAULT_MAC_HOST_PORT;
-            match fastdesk_host_mac::MacHostHandle::start(local_hostname(), host_port) {
-                Ok(h) => {
-                    println!(
-                        "FastDesk Native macOS Host active on :{} (HTTPS :{}, RTSP :{}, codecs=0x{:x})",
-                        h.media_port(),
-                        h.media_port().saturating_sub(5),
-                        h.media_port().saturating_add(21),
-                        h.codec_mask(),
-                    );
-                    Some(Arc::new(h))
-                }
-                Err(e) => {
-                    eprintln!("FastDesk Native macOS Host failed to start on :{host_port}: {e}");
-                    None
-                }
-            }
-        }
-    };
-
     let initial_paused = host_paused_flag_path(&path).is_file();
     let host_paused = Arc::new(AtomicBool::new(initial_paused));
     let (host_ctrl_tx, host_ctrl_rx) = tokio::sync::watch::channel(!initial_paused);
@@ -4012,7 +3924,7 @@ async fn async_main() {
     let engine_child_pid: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
 
     #[cfg(target_os = "windows")]
-    let (win_host, engine_managed): (Option<Arc<fastdesk_host_win::WinHostHandle>>, bool) = {
+    let engine_managed: bool = {
         if let Some(engine_exe) = embedded_engine::find_engine_exe() {
             match embedded_engine::prepare_and_start(
                 engine_exe,
@@ -4023,7 +3935,6 @@ async fn async_main() {
             ) {
                 Ok(()) => {
                     if !initial_paused {
-                        // Wait briefly for the headless embedded engine to bind :37989
                         for _ in 0..20 {
                             if detect_local_media_backend().0 {
                                 break;
@@ -4031,42 +3942,15 @@ async fn async_main() {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                         }
                     }
-                    (None, true)
+                    true
                 }
                 Err(e) => {
-                    eprintln!("Embedded streaming engine failed to prepare ({e}); falling back to built-in host-win");
-                    let host_port = fastdesk_host_win::DEFAULT_WIN_HOST_PORT;
-                    let h = fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port).ok().map(Arc::new);
-                    (h, false)
+                    eprintln!("Embedded streaming engine failed to prepare ({e}); continuing with FastDesk Core");
+                    false
                 }
             }
         } else {
-            let existing = detect_local_media_backend();
-            if existing.0 {
-                println!(
-                    "FastDesk Native host already listening ({}:{}), reusing existing instance",
-                    existing.1, existing.2
-                );
-                (None, false)
-            } else {
-                let host_port = fastdesk_host_win::DEFAULT_WIN_HOST_PORT;
-                match fastdesk_host_win::WinHostHandle::start(local_hostname(), host_port) {
-                    Ok(h) => {
-                        println!(
-                            "FastDesk Native Windows Host active on :{} (HTTPS :{}, RTSP :{}, codecs=0x{:x})",
-                            h.media_port(),
-                            h.media_port().saturating_sub(5),
-                            h.media_port().saturating_add(21),
-                            h.codec_mask(),
-                        );
-                        (Some(Arc::new(h)), false)
-                    }
-                    Err(e) => {
-                        eprintln!("FastDesk Native Windows Host failed to start on :{host_port}: {e}");
-                        (None, false)
-                    }
-                }
-            }
+            false
         }
     };
     #[cfg(not(target_os = "windows"))]
@@ -4096,10 +3980,6 @@ async fn async_main() {
         typed: Mutex::default(),
         terminals: terminal::TerminalManager::new(),
         self_update: Arc::new(self_update::SelfUpdateManager::new()),
-        #[cfg(target_os = "macos")]
-        mac_host,
-        #[cfg(target_os = "windows")]
-        win_host,
     });
 
     tokio::spawn(run_sidecar_zk_p2p(
@@ -4662,10 +4542,6 @@ mod tests {
             typed: Mutex::default(),
             terminals: terminal::TerminalManager::new(),
             self_update: Arc::new(self_update::SelfUpdateManager::new()),
-            #[cfg(target_os = "macos")]
-            mac_host: None,
-            #[cfg(target_os = "windows")]
-            win_host: None,
         })
     }
 
