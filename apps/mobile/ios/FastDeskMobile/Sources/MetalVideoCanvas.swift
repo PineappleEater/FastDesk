@@ -398,6 +398,22 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
     var externalScrollBezelWidth: CGFloat = 0
+    var backdrop: StreamBackdrop = .gray {
+        didSet {
+            if oldValue != backdrop {
+                backgroundColor = backdrop.uiColor
+            }
+        }
+    }
+    var targetFps: Int = 60 {
+        didSet {
+            if oldValue != targetFps {
+                updateRefreshPacemaker()
+            }
+        }
+    }
+    private var refreshPacemaker: CADisplayLink?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
@@ -508,7 +524,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         )
         super.init(frame: frame)
         dragHaptic.prepare()
-        backgroundColor = .systemGray6
+        backgroundColor = backdrop.uiColor
         isMultipleTouchEnabled = true
         clipsToBounds = true
 
@@ -522,6 +538,15 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
         let rawSelf = Unmanaged.passUnretained(self).toOpaque()
         RustCoreBridge.setVideoFrameCallback(rustVideoFrameTrampoline, userData: rawSelf)
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.stopRefreshPacemaker()
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.updateRefreshPacemaker()
+            }
+        ]
     }
 
     private func setupPeripheralAndGestureRecognizers() {
@@ -579,10 +604,36 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     deinit {
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+        stopRefreshPacemaker()
         RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
         stopLongPressTimer()
         pointerTimer?.invalidate()
         cursorWatch?.stop()
+    }
+
+    private func updateRefreshPacemaker() {
+        let shouldRun = window != nil && targetFps > 60 && UIApplication.shared.applicationState == .active
+        if shouldRun {
+            guard refreshPacemaker == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(keepHighRefreshRate(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            refreshPacemaker = link
+        } else {
+            stopRefreshPacemaker()
+        }
+    }
+
+    private func stopRefreshPacemaker() {
+        refreshPacemaker?.invalidate()
+        refreshPacemaker = nil
+    }
+
+    @objc private func keepHighRefreshRate(_ link: CADisplayLink) {
+        // Intentional no-op: keeps ProMotion display cadence elevated at 120 Hz while
+        // AVSampleBufferDisplayLayer presents incoming 120/144 fps video frames.
+        _ = link.targetTimestamp
     }
 
     func receiveRustVideoFrame(dataPtr: UnsafePointer<UInt8>, length: Int, flags: UInt8) {
@@ -605,6 +656,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateRefreshPacemaker()
         if window == nil {
             endGlide()
             momentum.stop()
@@ -1727,6 +1779,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var touchMode: TouchControlMode
     var streamSize: CGSize
     var externalScrollBezelWidth: CGFloat = 0
+    var backdrop: StreamBackdrop = .gray
+    var targetFps: Int = 60
     var remoteMac: Bool
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
@@ -1744,6 +1798,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.touchMode = touchMode
         v.streamSize = streamSize
         v.externalScrollBezelWidth = externalScrollBezelWidth
+        v.backdrop = backdrop
+        v.targetFps = targetFps
         v.focusScale = focusScale
         v.setTypingWindow(typingWindow)
         v.onInputEvents = onInputEvents
@@ -1763,6 +1819,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
         uiView.externalScrollBezelWidth = externalScrollBezelWidth
+        uiView.backdrop = backdrop
+        uiView.targetFps = targetFps
         uiView.focusScale = focusScale
         uiView.setTypingWindow(typingWindow)
         uiView.onInputEvents = onInputEvents

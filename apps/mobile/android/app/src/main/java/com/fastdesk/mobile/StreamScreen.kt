@@ -361,15 +361,48 @@ fun StreamScreen(
     val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
 
     var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
+    var backdrop by remember { mutableStateOf(StreamBackdrop.saved(prefs)) }
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
-        val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
-            ?: StreamPreset.BALANCED
-        mutableStateOf(StreamSessionOptions(
+        val (preset, migratedHighFps) = StreamPreset.fromSaved(prefs.getString("remote.quality", null))
+        val isPhone = context.resources.configuration.smallestScreenWidthDp < 600
+        val base = StreamSessionOptions(
             touchMode = TouchControlMode.entries.firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH,
             displayMode = if (fitWindow) DisplayModeOption.SUPER_SCREEN else DisplayModeOption.PHYSICAL,
             privacyScreen = fitWindow
-        ).withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
+        )
+        val initial = when {
+            migratedHighFps -> {
+                prefs.edit()
+                    .putString("remote.quality", StreamPreset.CUSTOM.name)
+                    .putInt("remote.fps", 120)
+                    .putInt("remote.bitrateKbps", 0)
+                    .putBoolean("remote.chroma444", false)
+                    .putInt("remote.resolutionWidth", 2560)
+                    .putInt("remote.resolutionHeight", 1440)
+                    .apply()
+                base.copy(preset = StreamPreset.CUSTOM, width = 2560, height = 1440, fps = 120, bitrateKbps = 0, chroma444 = false, dpiPercent = if (isPhone) 200 else 150)
+            }
+            preset == StreamPreset.CUSTOM -> {
+                val savedFps = prefs.getInt("remote.fps", 60)
+                val savedBr = prefs.getInt("remote.bitrateKbps", 0)
+                val savedW = prefs.getInt("remote.resolutionWidth", 2560)
+                val savedH = prefs.getInt("remote.resolutionHeight", 1600)
+                val w = if (savedW >= 640) savedW else 2560
+                val h = if (savedH >= 480) savedH else 1600
+                base.copy(
+                    preset = StreamPreset.CUSTOM,
+                    width = w,
+                    height = h,
+                    fps = if (savedFps in StreamQualityChoices.fpsOptions) savedFps else 60,
+                    bitrateKbps = if (savedBr in StreamQualityChoices.bitrateOptions) savedBr else 0,
+                    chroma444 = prefs.getBoolean("remote.chroma444", false),
+                    dpiPercent = if (w > 1920 && isPhone) 200 else 150
+                )
+            }
+            else -> base.withPreset(preset, phone = isPhone)
+        }
+        mutableStateOf(initial)
     }
     val capsAsEsc = remember { prefs.getBoolean(KeyMapping.CAPS_LOCK, false) }
     val swapMeta = remember { prefs.getBoolean(KeyMapping.META, true) }
@@ -576,6 +609,9 @@ fun StreamScreen(
     }
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
+    }
+    LaunchedEffect(options.fps) {
+        videoDecoder.updateTargetFps(options.fps)
     }
     val momentum = remember(inputDispatcher) {
         ScrollMomentum(context) { v, h ->
@@ -923,18 +959,16 @@ fun StreamScreen(
     var requestedFit by remember { mutableStateOf<DesktopSize?>(null) }
 
     // The phone may leave the Wi-Fi while it is connected.
-    val limit = if (usingCompatibleVideo) null else options.bitrateKbps(NetworkChangeNotifications.mobileData)
+    val limit = if (usingCompatibleVideo) null else options.effectiveBitrateKbps(NetworkChangeNotifications.mobileData)
     LaunchedEffect(limit) {
         if (limit != null) withContext(Dispatchers.IO) { NativeCore.coreSetBitrate(limit) }
     }
 
-    // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
+    // Connect via Native FastDesk Core (fastdesk-core/1) first; keep live FPS/Bitrate/Custom changes session-preserving.
     LaunchedEffect(
         options.width,
         options.height,
-        options.fps,
         options.chroma444,
-        options.preset,
         retryToken,
         reconnectCancelled
     ) {
@@ -1003,7 +1037,7 @@ fun StreamScreen(
             width = video.width,
             height = video.height,
             fps = video.fps,
-            bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData),
+            bitrate_kbps = video.effectiveBitrateKbps(NetworkChangeNotifications.mobileData),
             codec = video.videoCodec(),
             chroma444 = video.chroma444,
             ten_bit = video.chroma444,
@@ -1032,7 +1066,7 @@ fun StreamScreen(
                 // A wrong password must not go out with every retry: too many lock the account.
                 unlock_password = if (lockedMeanwhile || !sawDesktop) null else savedPassword(), fallback_moonlight = null, automatic = true,
                 network = NetworkChangeNotifications.kind, line = StreamLine.saved(prefs, peerKey).wire,
-                bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData)
+                bitrate_kbps = video.effectiveBitrateKbps(NetworkChangeNotifications.mobileData)
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -1680,7 +1714,7 @@ fun StreamScreen(
             grown?.join()
             if (stage != null) {
                 var waits = 0
-                while (switched && waits++ < 15 && keyframes() == before) delay(100)
+                while (switched && waits++ < 60 && keyframes() == before) delay(25)
                 stage.finish()
                 if (overview === stage) overview = null
             }
@@ -1945,7 +1979,7 @@ fun StreamScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (landscape) Color.Black else MaterialTheme.colorScheme.surface)
+            .background(if (backdrop == StreamBackdrop.BLACK) Color.Black else MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
@@ -2647,8 +2681,8 @@ fun StreamScreen(
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
-            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, ::clickKey, placed(it)) }
-            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, placed(it)) }
+            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, backdrop, ::clickKey, placed(it)) }
+            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
@@ -2770,7 +2804,7 @@ fun StreamScreen(
             }
             val canShowAllDisplays = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
                 (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
-            val allDisplaysRect = if (canShowAllDisplays && panel == null && overview == null && !keyboardVisible) {
+            val allDisplaysButtonRect = if (canShowAllDisplays && panel == null && !keyboardVisible) {
                 dockFor(
                     folded = dockFolded,
                     typing = keyboardVisible,
@@ -2780,6 +2814,7 @@ fun StreamScreen(
             } else {
                 null
             }
+            val allDisplaysRect = if (overview == null) allDisplaysButtonRect else null
             allDisplaysRect?.let { all ->
                 val label = words("全部显示器", "All displays")
                 Box(
@@ -2878,6 +2913,9 @@ fun StreamScreen(
                         fitWindow = fitWindow, onFitWindow = {
                             fitWindow = it
                             prefs.edit().putBoolean("remote.fitWindow", it).apply()
+                        }, backdrop = backdrop, onBackdrop = {
+                            backdrop = it
+                            prefs.edit().putString(StreamBackdrop.KEY, it.wire).apply()
                         }, fittedSize = fittedSize,
                         setZoom = { setZoom(it) },
                         fill = {
@@ -2961,7 +2999,19 @@ fun StreamScreen(
                 val x = canvas.left + (w - videoW * scale) / 2 + if (same) panX else 0f
                 val y = canvas.top + (h - videoH * scale) / 2 + if (same) panY else 0f
                 Rect(x, y, x + videoW * scale, y + videoH * scale)
-            }, dismiss = { closeOverview() }, select = { selectDisplay(it) })
+            }, dismiss = { closeOverview() }, select = { selectDisplay(it) },
+                landscape = landscape,
+                closeHotspot = if (landscape && canShowAllDisplays && panel == null && !keyboardVisible) {
+                    dockFor(
+                        folded = dockFolded,
+                        typing = keyboardVisible,
+                        showAllDisplays = true,
+                        avoidTopTrailing = micActive
+                    ).allDisplays
+                } else {
+                    null
+                }
+            )
         }
 
         // Full-screen embedded persistent terminal overlay (keeps desktop stream alive underneath)

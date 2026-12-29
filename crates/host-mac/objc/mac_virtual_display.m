@@ -417,7 +417,7 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
             pthread_mutex_unlock(&g_vdisp_mutex);
             return 0;
         }
-        int eff_fps = (fps >= 24 && fps <= 120) ? fps : 60;
+        int eff_fps = (fps < 24) ? 60 : (fps > 120 ? 120 : fps);
         int eff_w = width < 800 ? 800 : (width > 3840 ? 3840 : width);
         int eff_h = height < 480 ? 480 : (height > 3840 ? 3840 : height);
         // Enable 2x HiDPI when the half-size logical mode stays safely above macOS's minimum

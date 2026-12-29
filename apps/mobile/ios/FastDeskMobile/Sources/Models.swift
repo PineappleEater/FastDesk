@@ -74,27 +74,71 @@ enum DisplayModeOption: String, CaseIterable, Codable, Identifiable {
     }
 }
 
-enum StreamPreset: String, CaseIterable, Identifiable {
-    case smoothLowBandwidth = "smooth_low_bandwidth"
-    case balanced = "balanced"
-    case trueColorOffice = "true_color_office"
-    case lowLatencyGaming = "low_latency_gaming"
+enum StreamBackdrop: String, CaseIterable, Identifiable {
+    static let key = "remote.backdrop"
+
+    case gray = "gray"
+    case black = "black"
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .gray: return mobileActionLabel("灰色", "Gray")
+        case .black: return mobileActionLabel("纯黑", "Black")
+        }
+    }
+
+    var color: Color {
+        self == .black ? .black : Color(uiColor: .systemGray6)
+    }
+
+    var uiColor: UIColor {
+        self == .black ? .black : .systemGray6
+    }
+}
+
+enum StreamQualityChoices {
+    static let fpsOptions: [Int] = [30, 60, 120, 144]
+    static let bitrateOptions: [UInt32] = [0, 8_000, 15_000, 30_000, 50_000, 80_000, 120_000, 200_000]
+
+    static func bitrateLabel(_ kbps: UInt32) -> String {
+        kbps == 0 ? mobileActionLabel("自动", "Auto") : "\(kbps / 1000) Mbps"
+    }
+}
+
+enum StreamPreset: String, CaseIterable, Identifiable {
+    case custom = "custom"
+    case smoothLowBandwidth = "smooth_low_bandwidth"
+    case balanced = "balanced"
+    case trueColorOffice = "true_color_office"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .custom: return mobileActionLabel("自定义", "Custom")
         case .smoothLowBandwidth: return mobileActionLabel("流畅", "Smooth")
         case .balanced: return mobileActionLabel("均衡", "Balanced")
         case .trueColorOffice: return mobileActionLabel("清晰", "Sharp")
-        case .lowLatencyGaming: return mobileActionLabel("120 帧", "120 fps")
         }
+    }
+
+    static func fromSaved(_ raw: String) -> (preset: StreamPreset, migratedHighFps: Bool) {
+        if raw == "low_latency_gaming" { return (.custom, true) }
+        return (StreamPreset(rawValue: raw) ?? .balanced, false)
     }
 
     var defaultFps: Int {
         switch self {
-        case .balanced, .trueColorOffice, .smoothLowBandwidth: return 60
-        case .lowLatencyGaming: return 120
+        case .custom, .balanced, .trueColorOffice, .smoothLowBandwidth: return 60
+        }
+    }
+
+    var defaultBitrateKbps: UInt32 {
+        switch self {
+        case .smoothLowBandwidth: return 8_000
+        case .custom, .balanced, .trueColorOffice: return 0
         }
     }
 
@@ -102,8 +146,7 @@ enum StreamPreset: String, CaseIterable, Identifiable {
         switch self {
         case .trueColorOffice: return (3024, 1890)
         case .smoothLowBandwidth: return (1280, 720)
-        case .balanced: return (2560, 1600)
-        case .lowLatencyGaming: return (2560, 1440)
+        case .custom, .balanced: return (2560, 1600)
         }
     }
 
@@ -117,12 +160,14 @@ enum StreamPreset: String, CaseIterable, Identifiable {
     }
 
     /// The connection sets the limit by itself. Mobile data also costs money.
-    func bitrateKbps(on network: String) -> UInt32 {
+    func bitrateKbps(on network: String, fps: Int = 60) -> UInt32 {
         let metered = network == "cellular"
         switch self {
         case .balanced: return metered ? 20_000 : 200_000
         case .trueColorOffice: return metered ? 60_000 : 200_000
-        case .lowLatencyGaming: return metered ? 45_000 : 200_000
+        case .custom:
+            if fps >= 120 { return metered ? 45_000 : 200_000 }
+            return metered ? 20_000 : 200_000
         case .smoothLowBandwidth: return 8_000
         }
     }
@@ -349,11 +394,12 @@ struct DisplayScaleInfo: Codable {
 }
 
 struct StreamSessionOptions: Equatable {
-    var preset: StreamPreset = .trueColorOffice
+    var preset: StreamPreset = .balanced
     var resolutionWidth: Int = 2560
     var resolutionHeight: Int = 1600
-    var fps: Int = 120
-    var chroma444: Bool = true
+    var fps: Int = 60
+    var bitrateKbps: UInt32 = 0
+    var chroma444: Bool = false
     var displayMode: DisplayModeOption = .superScreen
     var targetDisplayId: String? = nil
     var privacyScreen: Bool = true
@@ -362,17 +408,55 @@ struct StreamSessionOptions: Equatable {
     var dpiPercent: UInt32 = 150
     var touchMode: TouchControlMode = .directTouch
 
+    func effectiveBitrateKbps(on network: String) -> UInt32 {
+        bitrateKbps > 0 ? bitrateKbps : preset.bitrateKbps(on: network, fps: fps)
+    }
+
+    func saveAsDefaults() {
+        let defaults = UserDefaults.standard
+        defaults.set(preset.rawValue, forKey: "remote.quality")
+        defaults.set(fps, forKey: "remote.fps")
+        defaults.set(Int(bitrateKbps), forKey: "remote.bitrateKbps")
+        defaults.set(chroma444, forKey: "remote.chroma444")
+        defaults.set(resolutionWidth, forKey: "remote.resolutionWidth")
+        defaults.set(resolutionHeight, forKey: "remote.resolutionHeight")
+    }
+
     @MainActor static func homeDefaults() -> Self {
-        let saved = UserDefaults.standard.string(forKey: "remote.quality") ?? ""
-        let preset = StreamPreset(rawValue: saved) ?? .balanced
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey: "remote.quality") ?? ""
+        let (preset, migratedHighFps) = StreamPreset.fromSaved(saved)
         var options = Self()
         options.preset = preset
-        options.fps = preset.defaultFps
-        options.chroma444 = preset.defaultChroma444
-        options.resolutionWidth = preset.resolution.width
-        options.resolutionHeight = preset.resolution.height
-        options.dpiPercent = preset.scaling
-        let fitWindow = UserDefaults.standard.object(forKey: "remote.fitWindow") as? Bool ?? true
+        if migratedHighFps {
+            options.fps = 120
+            options.resolutionWidth = 2560
+            options.resolutionHeight = 1440
+            options.bitrateKbps = 0
+            options.chroma444 = false
+            options.dpiPercent = 200
+            options.saveAsDefaults()
+        } else if preset == .custom {
+            let savedFps = defaults.integer(forKey: "remote.fps")
+            options.fps = StreamQualityChoices.fpsOptions.contains(savedFps) ? savedFps : 60
+            let savedBitrate = defaults.integer(forKey: "remote.bitrateKbps")
+            let br = savedBitrate > 0 ? UInt32(savedBitrate) : 0
+            options.bitrateKbps = StreamQualityChoices.bitrateOptions.contains(br) ? br : 0
+            options.chroma444 = defaults.bool(forKey: "remote.chroma444")
+            let savedW = defaults.integer(forKey: "remote.resolutionWidth")
+            let savedH = defaults.integer(forKey: "remote.resolutionHeight")
+            options.resolutionWidth = savedW >= 640 ? savedW : preset.resolution.width
+            options.resolutionHeight = savedH >= 480 ? savedH : preset.resolution.height
+            options.dpiPercent = options.resolutionWidth > 1920 && UIDevice.current.userInterfaceIdiom == .phone ? 200 : 150
+        } else {
+            options.fps = preset.defaultFps
+            options.bitrateKbps = preset.defaultBitrateKbps
+            options.chroma444 = preset.defaultChroma444
+            options.resolutionWidth = preset.resolution.width
+            options.resolutionHeight = preset.resolution.height
+            options.dpiPercent = preset.scaling
+        }
+        let fitWindow = defaults.object(forKey: "remote.fitWindow") as? Bool ?? true
         if !fitWindow {
             options.displayMode = .physical
             options.privacyScreen = false

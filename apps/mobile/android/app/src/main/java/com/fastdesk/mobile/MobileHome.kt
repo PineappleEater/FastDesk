@@ -175,8 +175,30 @@ internal fun HomePreferences() {
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var touch by remember { mutableStateOf(prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)) }
     var fit by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
+    var backdrop by remember { mutableStateOf(StreamBackdrop.saved(prefs)) }
     var follow by remember { mutableStateOf(FollowStyle.saved(prefs)) }
-    var quality by remember { mutableStateOf(prefs.getString("remote.quality", StreamPreset.BALANCED.name)) }
+    var quality by remember {
+        val (preset, migratedHighFps) = StreamPreset.fromSaved(prefs.getString("remote.quality", null))
+        if (migratedHighFps) {
+            prefs.edit()
+                .putString("remote.quality", StreamPreset.CUSTOM.name)
+                .putInt("remote.fps", 120)
+                .putInt("remote.bitrateKbps", 0)
+                .putBoolean("remote.chroma444", false)
+                .putInt("remote.resolutionWidth", 2560)
+                .putInt("remote.resolutionHeight", 1440)
+                .apply()
+        }
+        mutableStateOf(preset.name)
+    }
+    var defaultFps by remember {
+        val saved = prefs.getInt("remote.fps", 60)
+        mutableStateOf(if (saved in StreamQualityChoices.fpsOptions) saved else 60)
+    }
+    var defaultBitrate by remember {
+        val saved = prefs.getInt("remote.bitrateKbps", 0)
+        mutableStateOf(if (saved in StreamQualityChoices.bitrateOptions) saved else 0)
+    }
     val modes = TouchControlMode.entries
     val modeLabels = modes.map { it.name(landscape = false) }
     val choose: (Int) -> Unit = { index ->
@@ -188,15 +210,67 @@ internal fun HomePreferences() {
         Segments(modeLabels, modes.indexOfFirst { it.code == touch }.coerceAtLeast(0), select = choose)
         val current = StreamPreset.entries.firstOrNull { it.name == quality } ?: StreamPreset.BALANCED
         val settings = StreamSessionOptions().withPreset(current)
+        val summaryFps = if (current == StreamPreset.CUSTOM) defaultFps else settings.fps
+        val summaryBr = StreamQualityChoices.bitrateLabel(if (current == StreamPreset.CUSTOM) defaultBitrate else settings.bitrateKbps)
         SelectionRow(Icons.Outlined.HighQuality, R.string.stream_quality, StreamPreset.entries.map { it.title },
-            current.ordinal, if (fit) stringResource(R.string.mobile_adaptive) else "${settings.width} × ${settings.height} · ${settings.fps} Hz") {
-            quality = StreamPreset.entries[it].name
-            prefs.edit().putString("remote.quality", quality).apply()
+            current.ordinal, if (fit) "${stringResource(R.string.mobile_adaptive)} · $summaryFps Hz · $summaryBr"
+            else "${settings.width} × ${settings.height} · $summaryFps Hz · $summaryBr") {
+            val next = StreamPreset.entries[it]
+            quality = next.name
+            val ed = prefs.edit().putString("remote.quality", quality)
+            if (next != StreamPreset.CUSTOM) {
+                defaultFps = next.fps
+                defaultBitrate = next.defaultBitrateKbps
+                ed.putInt("remote.fps", next.fps)
+                    .putInt("remote.bitrateKbps", next.defaultBitrateKbps)
+                    .putBoolean("remote.chroma444", next.chroma444)
+            }
+            ed.apply()
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Box(Modifier.weight(1f)) {
+                Segments(
+                    StreamQualityChoices.fpsOptions.map { "$it" },
+                    StreamQualityChoices.fpsOptions.indexOf(defaultFps).coerceAtLeast(0)
+                ) { index ->
+                    val nextFps = StreamQualityChoices.fpsOptions[index]
+                    defaultFps = nextFps
+                    quality = StreamPreset.CUSTOM.name
+                    prefs.edit()
+                        .putString("remote.quality", quality)
+                        .putInt("remote.fps", nextFps)
+                        .apply()
+                }
+            }
+        }
+        PanelMenu(
+            words("码率", "Bitrate"),
+            StreamQualityChoices.bitrateOptions.map { StreamQualityChoices.bitrateLabel(it) },
+            StreamQualityChoices.bitrateOptions.indexOf(defaultBitrate).coerceAtLeast(0),
+            value = StreamQualityChoices.bitrateLabel(defaultBitrate)
+        ) { index ->
+            val nextBr = StreamQualityChoices.bitrateOptions[index]
+            defaultBitrate = nextBr
+            quality = StreamPreset.CUSTOM.name
+            prefs.edit()
+                .putString("remote.quality", quality)
+                .putInt("remote.bitrateKbps", nextBr)
+                .apply()
         }
         val phone = deviceWord()
         SwitchRow(words("画面适应$phone", "Fit the picture to the $phone"), fit) {
             fit = it
             prefs.edit().putBoolean("remote.fitWindow", it).apply()
+        }
+        PanelMenu(
+            words("边缘背景", "Edge backdrop"),
+            StreamBackdrop.entries.map { it.title },
+            StreamBackdrop.entries.indexOf(backdrop).coerceAtLeast(0),
+            value = backdrop.title
+        ) { index ->
+            backdrop = StreamBackdrop.entries[index]
+            prefs.edit().putString(StreamBackdrop.KEY, backdrop.wire).apply()
         }
         Text(words("放大时跟随鼠标", "Follow the mouse when enlarged"), style = MaterialTheme.typography.bodyMedium)
         val styles = FollowStyle.entries + null

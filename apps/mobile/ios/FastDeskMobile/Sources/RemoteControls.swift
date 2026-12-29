@@ -225,10 +225,18 @@ struct TrackpadControls: View {
 /// finger-centered optical bloom while pressed, fading out in place on lift.
 struct LeftMouseKey: View {
     let down: Bool
+    var backdrop: StreamBackdrop = .gray
     let canvas: () -> VideoCanvasUIView?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var touchPoint: CGPoint?
 
     var body: some View {
+        let onLightGray = backdrop == .gray && colorScheme == .light
+        let washEdge = onLightGray ? Color.primary.opacity(0.10) : Color.white.opacity(0.14)
+        let washFar = onLightGray ? Color.primary.opacity(0.015) : Color.white.opacity(0.02)
+        let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.12)
+        let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.48)
+        let bloomInner = onLightGray ? Color.accentColor.opacity(0.12) : Color.white.opacity(0.14)
         GeometryReader { proxy in
             let w = max(1, proxy.size.width)
             let h = max(1, proxy.size.height)
@@ -238,7 +246,7 @@ struct LeftMouseKey: View {
             ZStack {
                 // Layer 1: feathered full-zone ambient gradient wash (soft seam at top, fades toward canvas).
                 LinearGradient(
-                    colors: [Color.white.opacity(0.14), Color.accentColor.opacity(0.08), Color.white.opacity(0.02)],
+                    colors: [washEdge, Color.accentColor.opacity(onLightGray ? 0.10 : 0.08), washFar],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -257,7 +265,7 @@ struct LeftMouseKey: View {
 
                 // Layer 2: finger-centered optical light bloom (follows real touchX/touchY, retains position on fade-out).
                 RadialGradient(
-                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    colors: [Color.accentColor.opacity(0.24), bloomMid, .clear],
                     center: .center,
                     startRadius: 2,
                     endRadius: 58
@@ -267,7 +275,7 @@ struct LeftMouseKey: View {
                 .opacity(down ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    colors: [bloomCore, bloomInner, .clear],
                     center: .center,
                     startRadius: 1,
                     endRadius: 30
@@ -293,11 +301,19 @@ struct LeftMouseKey: View {
 struct RightScrollBezel: View {
     let inUse: Bool
     let stripY: CGFloat?
+    var backdrop: StreamBackdrop = .gray
     let canvas: () -> VideoCanvasUIView?
     let scroll: (Int16) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var touchPoint: CGPoint?
 
     var body: some View {
+        let onLightGray = backdrop == .gray && colorScheme == .light
+        let washFar = onLightGray ? Color.primary.opacity(0.015) : Color.white.opacity(0.02)
+        let washEdge = onLightGray ? Color.primary.opacity(0.09) : Color.white.opacity(0.11)
+        let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.12)
+        let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.48)
+        let bloomInner = onLightGray ? Color.accentColor.opacity(0.12) : Color.white.opacity(0.14)
         GeometryReader { proxy in
             let w = max(1, proxy.size.width)
             let h = max(1, proxy.size.height)
@@ -307,7 +323,7 @@ struct RightScrollBezel: View {
             ZStack {
                 // Layer 1: feathered full-bezel ambient gradient wash (soft fades at top/bottom curved tips).
                 LinearGradient(
-                    colors: [Color.white.opacity(0.02), Color.accentColor.opacity(0.06), Color.white.opacity(0.11)],
+                    colors: [washFar, Color.accentColor.opacity(onLightGray ? 0.09 : 0.06), washEdge],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -327,7 +343,7 @@ struct RightScrollBezel: View {
 
                 // Layer 2: finger-centered optical light bloom.
                 RadialGradient(
-                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    colors: [Color.accentColor.opacity(0.24), bloomMid, .clear],
                     center: .center,
                     startRadius: 2,
                     endRadius: 58
@@ -337,7 +353,7 @@ struct RightScrollBezel: View {
                 .opacity(inUse ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    colors: [bloomCore, bloomInner, .clear],
                     center: .center,
                     startRadius: 1,
                     endRadius: 30

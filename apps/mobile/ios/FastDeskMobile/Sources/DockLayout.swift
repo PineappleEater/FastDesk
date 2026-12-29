@@ -476,3 +476,59 @@ enum DisplayBoardLayout {
         return a.twoX < b.twoX
     }
 }
+
+/// Computes the visual positions and expanded hit areas for the All Displays overview header
+/// controls, plus the landscape same-position close hotspot matching the stream's All Displays button.
+struct DisplayOverviewCloseLayout: Equatable {
+    let fitVisualRect: CGRect
+    let closeVisualRect: CGRect
+    let closeHitRect: CGRect
+    let hotspotHitRect: CGRect?
+
+    init(in size: CGSize, trailingEdge: CGFloat, landscape: Bool, allDisplays: CGRect?) {
+        let w = max(1, size.width)
+        let h = max(1, size.height)
+        let trailing = max(8, trailingEdge)
+        let closeRect = CGRect(x: max(0, w - trailing - 44), y: 0, width: 44, height: 44)
+        let fitRect = CGRect(x: max(0, closeRect.minX - 12 - 44), y: 0, width: 44, height: 44)
+        let hitLeft = max(fitRect.maxX + 6, closeRect.minX - 6)
+        let expandedClose = CGRect(x: hitLeft, y: 0, width: max(44, w - hitLeft), height: min(h, 60))
+
+        fitVisualRect = fitRect
+        closeVisualRect = closeRect
+        closeHitRect = expandedClose
+
+        guard landscape, let rawAll = allDisplays else {
+            hotspotHitRect = nil
+            return
+        }
+        let screen = CGRect(x: 0, y: 0, width: w, height: h)
+        var spot = rawAll.insetBy(dx: -8, dy: -8).intersection(screen)
+        if !spot.isNull && spot.intersects(fitRect) {
+            let hRight = CGRect(x: fitRect.maxX + 4, y: spot.minY,
+                                width: spot.maxX - (fitRect.maxX + 4), height: spot.height)
+            let hLeft = CGRect(x: spot.minX, y: spot.minY,
+                               width: (fitRect.minX - 4) - spot.minX, height: spot.height)
+            let vBelow = CGRect(x: spot.minX, y: fitRect.maxY + 4,
+                                width: spot.width, height: spot.maxY - (fitRect.maxY + 4))
+            if rawAll.midX >= fitRect.midX && hRight.width >= 24 {
+                spot = hRight
+            } else if rawAll.midX < fitRect.midX && hLeft.width >= 24 {
+                spot = hLeft
+            } else if vBelow.height >= 24 {
+                spot = vBelow
+            } else if hRight.width >= 24 {
+                spot = hRight
+            } else if hLeft.width >= 24 {
+                spot = hLeft
+            } else {
+                spot = .null
+            }
+        }
+        if spot.isNull || spot.isEmpty || spot.width < 24 || spot.height < 24 || expandedClose.contains(spot) {
+            hotspotHitRect = nil
+        } else {
+            hotspotHitRect = spot
+        }
+    }
+}

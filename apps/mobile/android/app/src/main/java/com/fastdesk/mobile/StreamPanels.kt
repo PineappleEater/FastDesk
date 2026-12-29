@@ -370,16 +370,31 @@ internal fun DisplayPanel(
     peer: PeerDevice, core: Boolean, guest: Boolean, activeDisplay: String?, zoom: Float, switching: Boolean,
     baseUrl: String, trustToken: String,
     options: StreamSessionOptions, onOptions: ((StreamSessionOptions) -> StreamSessionOptions) -> Unit,
-    fitWindow: Boolean, onFitWindow: (Boolean) -> Unit, fittedSize: DesktopSize?,
+    fitWindow: Boolean, onFitWindow: (Boolean) -> Unit,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY, onBackdrop: (StreamBackdrop) -> Unit = {},
+    fittedSize: DesktopSize?,
     setZoom: (Float) -> Unit, fill: () -> Unit,
     showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, notice: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var scales by remember { mutableStateOf(listOf(100, 125, 150, 175, 200)) }
     val supportsVirtual = core && snapshot?.supports_virtual_display != false
     val supportsPrivacy = core && (snapshot?.supports_privacy_screen ?: peer.isWindows())
     val canFit = supportsVirtual && options.displayMode.isVirtualMode()
+
+    fun persist(next: StreamSessionOptions) {
+        prefs.edit()
+            .putString("remote.quality", next.preset.name)
+            .putInt("remote.fps", next.fps)
+            .putInt("remote.bitrateKbps", next.bitrateKbps)
+            .putBoolean("remote.chroma444", next.chroma444)
+            .putInt("remote.resolutionWidth", next.width)
+            .putInt("remote.resolutionHeight", next.height)
+            .apply()
+    }
 
     suspend fun refresh() {
         if (!core) return
@@ -483,7 +498,64 @@ internal fun DisplayPanel(
         }
         val small = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600
         Segments(StreamPreset.entries.map { it.title }, StreamPreset.entries.indexOf(options.preset)) { index ->
-            onOptions { it.withPreset(StreamPreset.entries[index], small) }
+            val picked = StreamPreset.entries[index]
+            if (picked == StreamPreset.CUSTOM) {
+                val next = options.copy(preset = StreamPreset.CUSTOM)
+                persist(next)
+                onOptions { next }
+            } else {
+                val next = options.withPreset(picked, small)
+                persist(next)
+                onOptions { next }
+                if (core && next.width == options.width && next.height == options.height && next.chroma444 == options.chroma444 && next.fps != options.fps) {
+                    val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                    val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                    scope.launch {
+                        call { NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, next.width, next.height, next.fps, dpi) }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Box(Modifier.weight(1f)) {
+                Segments(
+                    StreamQualityChoices.fpsOptions.map { "$it" },
+                    StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
+                ) { index ->
+                    val nextFps = StreamQualityChoices.fpsOptions[index]
+                    val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
+                    persist(next)
+                    onOptions { next }
+                    if (core) {
+                        val size = if (next.displayMode.isVirtualMode()) {
+                            fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
+                        } else {
+                            DesktopSize(next.width, next.height)
+                        }
+                        val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                        val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                        scope.launch {
+                            val done = call {
+                                NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
+                            }
+                            if (done?.ok != true) {
+                                notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        PanelMenu(
+            words("码率", "Bitrate"),
+            StreamQualityChoices.bitrateOptions.map { StreamQualityChoices.bitrateLabel(it) },
+            StreamQualityChoices.bitrateOptions.indexOf(options.bitrateKbps).coerceAtLeast(0),
+            value = StreamQualityChoices.bitrateLabel(options.bitrateKbps)
+        ) { index ->
+            val next = options.copy(preset = StreamPreset.CUSTOM, bitrateKbps = StreamQualityChoices.bitrateOptions[index])
+            persist(next)
+            onOptions { next }
         }
     }
     ValueSlider(words("缩放", "Zoom"), String.format(java.util.Locale.ROOT, "%.1f×", zoom)) { spoken ->
@@ -516,12 +588,18 @@ internal fun DisplayPanel(
                 value = currentLabel
             ) { index ->
                 val lim = FIT_LIMITS[index].first
-                onOptions { it.copy(width = lim, height = (lim * 9 / 16).coerceAtLeast(480)) }
+                onOptions {
+                    it.copy(preset = StreamPreset.CUSTOM, width = lim, height = (lim * 9 / 16).coerceAtLeast(480))
+                        .also(::persist)
+                }
             }
         } else {
             PanelMenu(words("分辨率", "Resolution"), RESOLUTIONS.map { "${it.first} × ${it.second}" },
                 RESOLUTIONS.indexOf(options.width to options.height), value = "${options.width} × ${options.height}") { index ->
-                onOptions { it.copy(width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second) }
+                onOptions {
+                    it.copy(preset = StreamPreset.CUSTOM, width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second)
+                        .also(::persist)
+                }
             }
         }
         if (peer.isWindows()) {
@@ -544,10 +622,20 @@ internal fun DisplayPanel(
             }
         }
         if (PictureFilter.available) FilterRows()
+        PanelMenu(
+            words("边缘背景", "Edge backdrop"),
+            StreamBackdrop.entries.map { it.title },
+            StreamBackdrop.entries.indexOf(backdrop).coerceAtLeast(0),
+            value = backdrop.title
+        ) { index ->
+            onBackdrop(StreamBackdrop.entries[index])
+        }
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             val label = words("彩色文字更清楚", "Sharper colored text")
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Switch(options.chroma444, onCheckedChange = { on -> onOptions { it.copy(chroma444 = on) } },
+            Switch(options.chroma444, onCheckedChange = { on ->
+                onOptions { it.copy(preset = StreamPreset.CUSTOM, chroma444 = on).also(::persist) }
+            },
                 modifier = Modifier.semantics { contentDescription = label })
         }
         TextButton(onClick = {

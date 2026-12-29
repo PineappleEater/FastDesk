@@ -1204,6 +1204,7 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
+    @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
     @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
@@ -1344,6 +1345,8 @@ struct StreamView: View {
                 touchMode: options.touchMode,
                 streamSize: videoSize,
                 externalScrollBezelWidth: dock.rightScroll?.width ?? 0,
+                backdrop: backdrop,
+                targetFps: streamHasVideo ? options.fps : 60,
                 remoteMac: peer.isMacOS,
                 focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
@@ -1532,7 +1535,9 @@ struct StreamView: View {
         .overlay {
             if showingOverview, let snapshot = displayChoices, let canvas = inputSession.canvas {
                 DisplayOverview(snapshot: snapshot, generation: streamGeneration, canvas: canvas,
-                                edges: edges, stage: overview, dismiss: closeOverview, select: selectDisplay)
+                                size: size, edges: edges, landscape: landscape,
+                                closeHotspot: landscape ? dock.allDisplays : nil,
+                                stage: overview, dismiss: closeOverview, select: selectDisplay)
             }
         }
     }
@@ -1549,7 +1554,7 @@ struct StreamView: View {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
             }
             if streamHasVideo, let key = dock.leftKey {
-                LeftMouseKey(down: padLight.contains(.leftKey)) { inputSession.canvas }
+                LeftMouseKey(down: padLight.contains(.leftKey), backdrop: backdrop) { inputSession.canvas }
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
@@ -1557,6 +1562,7 @@ struct StreamView: View {
                 RightScrollBezel(
                     inUse: padLight.contains(.strip),
                     stripY: stripY,
+                    backdrop: backdrop,
                     canvas: { inputSession.canvas },
                     scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
@@ -1883,7 +1889,7 @@ struct StreamView: View {
                     .allowsHitTesting(false)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(backdrop.color.ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in findHousing() }
@@ -1950,7 +1956,7 @@ struct StreamView: View {
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
-        .onChange(of: options.preset.bitrateKbps(on: link.kind)) { kbps in
+        .onChange(of: options.effectiveBitrateKbps(on: link.kind)) { kbps in
             // Also while it connects: the core keeps the limit for the session that starts.
             Task { try? await RustCoreBridge.coreSetBitrate(bitrateKbps: kbps) }
         }
@@ -2044,8 +2050,8 @@ struct StreamView: View {
             let switched = await switchDisplay(display)
             await grown
             if showingOverview {
-                for _ in 0..<30 where switched && inputSession.canvas?.decoder.keyframes == before {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
+                for _ in 0..<90 where switched && inputSession.canvas?.decoder.keyframes == before {
+                    try? await Task.sleep(nanoseconds: 16_000_000)
                 }
                 await overview.finish()
                 showingOverview = false
@@ -2719,7 +2725,7 @@ struct StreamView: View {
             width: UInt32(fitting?.width ?? options.resolutionWidth),
             height: UInt32(fitting?.height ?? options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.preset.bitrateKbps(on: link.kind),
+            bitrate_kbps: options.effectiveBitrateKbps(on: link.kind),
             codec: supportsHEVC ? "hevc" : "h264",
             chroma444: options.chroma444,
             ten_bit: options.chroma444,

@@ -401,6 +401,61 @@ enum LayoutTests {
             }
         }
         print("Verified DisplayBoardLayout and \(allBtnChecks) All Displays button placements")
+
+        // 6. Overview close hit target (unchanged visual X, enlarged tap area) & landscape same-position close hotspot.
+        var closeChecks = 0
+        for (size, hl, hr, top, bottom) in geometries {
+            let isLandscape = size.width > size.height
+            let frame = CGRect(origin: .zero, size: size)
+            for avoidTopTrailing in [false, true] {
+                if !isLandscape {
+                    let d = DockLayout(in: size, landscape: false, bottom: bottom, top: top,
+                                       showAllDisplays: true, avoidTopTrailing: avoidTopTrailing)
+                    let close = DisplayOverviewCloseLayout(in: size, trailingEdge: 0, landscape: false,
+                                                           allDisplays: d.allDisplays)
+                    precondition(close.closeVisualRect == CGRect(x: size.width - 8 - 44, y: 0, width: 44, height: 44))
+                    precondition(close.closeHitRect.contains(close.closeVisualRect))
+                    precondition(close.closeHitRect.width >= 50 && close.closeHitRect.height >= 60)
+                    precondition(!close.closeHitRect.intersects(close.fitVisualRect))
+                    precondition(close.hotspotHitRect == nil, "portrait should not add landscape hotspot")
+                    closeChecks += 1
+                    continue
+                }
+                for orbPos: (CGFloat?, CGFloat?) in [(nil, nil), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+                    for folded in [true, false] {
+                        for rightScrollBezel in [false, true] {
+                            let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                               bottom: bottom, mouseKey: true, rightScrollBezel: rightScrollBezel,
+                                               orbXFraction: orbPos.0, orbYFraction: orbPos.1,
+                                               folded: folded, top: top, showAllDisplays: true,
+                                               avoidTopTrailing: avoidTopTrailing)
+                            let btn = d.allDisplays!
+                            let trailing = hl > 0 ? 0 : hr
+                            let close = DisplayOverviewCloseLayout(in: size, trailingEdge: trailing, landscape: true,
+                                                                   allDisplays: btn)
+                            let expectedTrailing = max(8, trailing)
+                            precondition(close.closeVisualRect == CGRect(x: size.width - expectedTrailing - 44, y: 0, width: 44, height: 44))
+                            precondition(close.closeHitRect.contains(close.closeVisualRect))
+                            precondition(close.closeHitRect.width >= 50 && close.closeHitRect.height >= 60)
+                            precondition(frame.contains(close.closeHitRect))
+                            precondition(!close.closeHitRect.intersects(close.fitVisualRect))
+                            let center = CGPoint(x: btn.midX, y: btn.midY)
+                            let coveredByClose = close.closeHitRect.contains(center)
+                            let coveredByHotspot = close.hotspotHitRect?.contains(center) == true
+                            precondition(coveredByClose || coveredByHotspot || close.fitVisualRect.contains(center),
+                                         "landscape \(size) allDisplays center not covered: \(btn) close=\(close)")
+                            if let spot = close.hotspotHitRect {
+                                precondition(frame.contains(spot))
+                                precondition(!spot.intersects(close.fitVisualRect),
+                                             "landscape hotspot overlaps fit button: \(spot) vs \(close.fitVisualRect)")
+                            }
+                            closeChecks += 1
+                        }
+                    }
+                }
+            }
+        }
+        print("Verified \(closeChecks) DisplayOverviewCloseLayout checks")
     }
 
     static func checkPictureTop() {

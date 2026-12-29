@@ -562,7 +562,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         let prev_mode = self.cur_mode.lock().map(|g| *g).unwrap_or(DisplayMode::Physical);
         let wanted_cg = parse_cg_display_id(target_display_id.as_deref());
         let cur_cg = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-        let enc_fps = fps.clamp(30, 120);
+        let enc_fps = fps.clamp(30, 240);
 
         let mut old_ptr_stopped = false;
         let stop_old_capture = |this: &Self| {
@@ -586,11 +586,15 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                 (DisplayMode::Physical, 0)
             }
         } else {
-            // Stop SCStream before tearing down CGVirtualDisplay so ScreenCaptureKit releases
-            // its capture reference before WindowServer destroys the virtual display.
-            stop_old_capture(self);
-            old_ptr_stopped = true;
-            unsafe { fd_host_mac_vdisplay_teardown() };
+            // Only stop capture and tear down CGVirtualDisplay when a virtual display is actually
+            // active; skipping teardown avoids stalling physical-to-physical monitor switches.
+            if prev_mode.uses_virtual_display() || unsafe { fd_host_mac_vdisplay_id() } != 0 {
+                // Stop SCStream before tearing down CGVirtualDisplay so ScreenCaptureKit releases
+                // its capture reference before WindowServer destroys the virtual display.
+                stop_old_capture(self);
+                old_ptr_stopped = true;
+                unsafe { fd_host_mac_vdisplay_teardown() };
+            }
             (DisplayMode::Physical, 0)
         };
 
@@ -944,7 +948,7 @@ impl CoreMediaBackend for MacCoreBackend {
                 codec,
                 base_flags,
             });
-            let enc_fps = spec.fps.clamp(30, 120);
+            let enc_fps = spec.fps.clamp(30, 240);
             let want_virtual = !spec.secondary_display
                 && spec.display_mode.uses_virtual_display()
                 && unsafe { fd_host_mac_vdisplay_supported() };

@@ -505,13 +505,13 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
     cfg.width = (size_t)_width;
     cfg.height = (size_t)_height;
-    cfg.minimumFrameInterval = CMTimeMake(1, _fps);
+    cfg.minimumFrameInterval = CMTimeMake(1000, _fps * 1000 + 2500);
     cfg.showsCursor = YES;
     cfg.scalesToFit = YES;
     if (@available(macOS 14.0, *)) {
         cfg.preservesAspectRatio = YES;
     }
-    cfg.queueDepth = 3;
+    cfg.queueDepth = (_fps > 60) ? 5 : 3;
     cfg.capturesAudio = _captureAudio ? YES : NO;
     cfg.sampleRate = 48000;
     cfg.channelCount = 2;

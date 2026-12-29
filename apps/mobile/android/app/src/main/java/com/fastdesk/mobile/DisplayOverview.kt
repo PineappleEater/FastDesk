@@ -2,12 +2,14 @@ package com.fastdesk.mobile
 
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.widget.ImageView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,9 +35,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -52,6 +58,37 @@ import kotlin.math.roundToInt
 
 internal val CoreDisplaysSnapshotResp.visibleDisplays: List<RemoteDisplayInfo>
     get() = displays.filter { it.enabled && it.id.isNotEmpty() && it.width > 0 && it.height > 0 }
+
+/** Caches downscaled last-known frames per display within a stream generation so reopening
+ * All Displays shows instant previews instead of flashing a "Connecting…" placeholder. */
+internal object OverviewSnapshotCache {
+    private var generation = 0L
+    private val images = HashMap<String, Bitmap>()
+
+    @Synchronized fun get(gen: Long, id: String): Bitmap? {
+        if (gen == 0L || gen != generation || id.isEmpty()) return null
+        return images[id]?.takeIf { !it.isRecycled }
+    }
+
+    @Synchronized fun store(gen: Long, id: String, source: Bitmap?) {
+        if (gen == 0L || id.isEmpty() || source == null || source.isRecycled) return
+        val maxEdge = 960f
+        val largest = maxOf(source.width, source.height).toFloat()
+        val stored = if (largest > maxEdge) {
+            val scale = maxEdge / largest
+            val tw = (source.width * scale).roundToInt().coerceAtLeast(1)
+            val th = (source.height * scale).roundToInt().coerceAtLeast(1)
+            runCatching { Bitmap.createScaledBitmap(source, tw, th, true) }.getOrNull() ?: return
+        } else {
+            source.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        }
+        if (generation != gen) {
+            generation = gen
+            images.clear()
+        }
+        images[id] = stored
+    }
+}
 
 internal data class DisplayBoardPlacement(val desktop: Rect, val rects: Map<String, Rect>)
 
@@ -199,14 +236,15 @@ internal class OverviewStage(val snapshot: CoreDisplaysSnapshotResp) {
     }
 
     /** After the computer sends the chosen display as the main picture. */
-    suspend fun finish() { fade.animateTo(0f, tween(160)) }
+    suspend fun finish() { fade.animateTo(0f, tween(120)) }
 }
 
 /** [picture] is where a display lies in the stream below, in pixels of the same window. */
 @Composable
 internal fun DisplayOverview(
     stage: OverviewStage, generation: Long, primary: TextureView?, picture: (RemoteDisplayInfo) -> Rect,
-    dismiss: () -> Unit, select: (RemoteDisplayInfo) -> Unit
+    dismiss: () -> Unit, select: (RemoteDisplayInfo) -> Unit,
+    landscape: Boolean = false, closeHotspot: Rect? = null
 ) {
     val snapshot = stage.snapshot
     val screens = remember(snapshot) { snapshot.visibleDisplays }
@@ -219,30 +257,63 @@ internal fun DisplayOverview(
     var pan by remember { mutableStateOf(Offset.Zero) }
     var windowAt by remember { mutableStateOf(Offset.Zero) }
     var boardAt by remember { mutableStateOf<Offset?>(null) }
+    var fitBoundsDp by remember { mutableStateOf<Rect?>(null) }
+    var closeCenterDp by remember { mutableStateOf<Offset?>(null) }
     val open = stage.progress
     val surface = MaterialTheme.colorScheme.surface
-    LaunchedEffect(stage) { stage.open() }
-    Column(Modifier.fillMaxSize().onGloballyPositioned { windowAt = it.positionInRoot() }
+    val density = LocalDensity.current
+    LaunchedEffect(stage) {
+        runCatching { primary?.takeIf { it.isAvailable }?.bitmap }.getOrNull()?.let {
+            OverviewSnapshotCache.store(generation, snapshot.active_display_id, it)
+        }
+        stage.open()
+    }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { windowAt = it.positionInRoot() }
         .graphicsLayer { alpha = stage.fade.value }
         .drawBehind { drawRect(surface, alpha = open.value.coerceIn(0f, 1f)) }
-        .displayCutoutPadding().navigationBarsPadding()
         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-        Row(Modifier.fillMaxWidth().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.padding(start = 18.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.mobile_all_displays), Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium)
-            IconButton(onClick = { zoom = 1f; pan = Offset.Zero }) {
-                Icon(Icons.Outlined.ZoomOutMap, stringResource(R.string.mobile_reset_zoom))
+        Column(Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.padding(start = 18.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.mobile_all_displays), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium)
+                IconButton(
+                    onClick = { zoom = 1f; pan = Offset.Zero },
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        val origin = windowAt
+                        val d = density.density.coerceAtLeast(0.1f)
+                        fitBoundsDp = Rect(
+                            (b.left - origin.x) / d,
+                            (b.top - origin.y) / d,
+                            (b.right - origin.x) / d,
+                            (b.bottom - origin.y) / d
+                        )
+                    }
+                ) {
+                    Icon(Icons.Outlined.ZoomOutMap, stringResource(R.string.mobile_reset_zoom))
+                }
+                // Keep the visual X icon in the exact same position while an expanded overlay
+                // in the root Box handles the enlarged close hit area cleanly.
+                Box(
+                    Modifier.size(48.dp).onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        val origin = windowAt
+                        val d = density.density.coerceAtLeast(0.1f)
+                        closeCenterDp = Offset(
+                            ((b.left + b.right) * 0.5f - origin.x) / d,
+                            ((b.top + b.bottom) * 0.5f - origin.y) / d
+                        )
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.mobile_close_overview))
+                }
             }
-            IconButton(onClick = dismiss) {
-                Icon(Icons.Outlined.Close, stringResource(R.string.mobile_close_overview))
-            }
-        }
-        val moving by remember(stage) { derivedStateOf { stage.leaving || open.value < 1f } }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp)
-            .onGloballyPositioned { boardAt = it.positionInRoot() }.then(if (moving) Modifier else Modifier.clipToBounds())) {
-            val density = LocalDensity.current
-            val w = constraints.maxWidth.toFloat()
+            val moving by remember(stage) { derivedStateOf { stage.leaving || open.value < 1f } }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(8.dp)
+                .onGloballyPositioned { boardAt = it.positionInRoot() }.then(if (moving) Modifier else Modifier.clipToBounds())) {
+                val w = constraints.maxWidth.toFloat()
             val h = constraints.maxHeight.toFloat()
             val fit = minOf(w / width, h / height)
             val center = Offset(w, h) / 2f
@@ -312,7 +383,7 @@ internal fun DisplayOverview(
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .clickable(enabled = !stage.leaving) { select(screen) }) {
                             if (active) PrimaryMonitor(primary, moving && shown)
-                            else SecondaryMonitor(generation, screen.id)
+                            else SecondaryMonitor(generation, screen.id, stage.leaving || moving)
                             // The outline and the name only belong to the board.
                             Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
                                 .border(if (active) 2.dp else 1.dp,
@@ -324,6 +395,50 @@ internal fun DisplayOverview(
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                }
+            }
+        }
+        if (!stage.leaving) {
+            val fit = fitBoundsDp
+            val cc = closeCenterDp
+            if (cc != null) {
+                val minLeft = fit?.right?.plus(4f) ?: 0f
+                val hitLeft = (cc.x - 30f).coerceAtLeast(minLeft)
+                val hitTop = (cc.y - 30f).coerceAtLeast(0f)
+                val hitW = (cc.x + 40f - hitLeft).coerceAtLeast(48f)
+                val hitH = 64f
+                Box(
+                    Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .offset(x = hitLeft.dp, y = hitTop.dp)
+                        .size(hitW.dp, hitH.dp)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
+                )
+            }
+            if (landscape && closeHotspot != null) {
+                var spotLeft = (closeHotspot.left - 8f).coerceAtLeast(0f)
+                var spotTop = (closeHotspot.top - 8f).coerceAtLeast(0f)
+                var spotRight = closeHotspot.right + 8f
+                var spotBottom = closeHotspot.bottom + 8f
+                if (fit != null && Rect(spotLeft, spotTop, spotRight, spotBottom).overlaps(fit)) {
+                    if (closeHotspot.center.x >= fit.center.x && spotRight - (fit.right + 4f) >= 24f) {
+                        spotLeft = fit.right + 4f
+                    } else if (closeHotspot.center.x < fit.center.x && (fit.left - 4f) - spotLeft >= 24f) {
+                        spotRight = fit.left - 4f
+                    } else if (spotBottom - (fit.bottom + 4f) >= 24f) {
+                        spotTop = fit.bottom + 4f
+                    } else {
+                        spotRight = spotLeft
+                    }
+                }
+                if (spotRight - spotLeft >= 24f && spotBottom - spotTop >= 24f) {
+                    Box(
+                        Modifier
+                            .align(AbsoluteAlignment.TopLeft)
+                            .offset(x = spotLeft.dp, y = spotTop.dp)
+                            .size((spotRight - spotLeft).dp, (spotBottom - spotTop).dp)
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
+                    )
                 }
             }
         }
@@ -362,12 +477,19 @@ private fun PrimaryMonitor(source: TextureView?, large: Boolean) {
 }
 
 @Composable
-private fun SecondaryMonitor(generation: Long, id: String) {
+private fun SecondaryMonitor(generation: Long, id: String, hideStatus: Boolean) {
+    val cached = remember(generation, id) { OverviewSnapshotCache.get(generation, id) }
     var handle by remember(generation, id) { mutableStateOf<Long?>(null) }
+    var viewRef by remember(generation, id) { mutableStateOf<TextureView?>(null) }
     DisposableEffect(generation, id) {
         val opened = NativeCore.monitorOpen(generation, id)
         handle = opened
-        onDispose { if (opened != 0L) NativeCore.monitorClose(opened) }
+        onDispose {
+            runCatching { viewRef?.takeIf { it.isAvailable }?.bitmap }.getOrNull()?.let {
+                OverviewSnapshotCache.store(generation, id, it)
+            }
+            if (opened != 0L) NativeCore.monitorClose(opened)
+        }
     }
     val token = handle ?: return
     val decoder = remember(token) { MediaCodecVideoDecoder { NativeCore.monitorRefresh(token) } }
@@ -380,17 +502,27 @@ private fun SecondaryMonitor(generation: Long, id: String) {
             decoder.beginSession(token)
             while (isActive && !decoder.failed) {
                 if (!decoder.attached) { delay(16); continue }
+                val started = SystemClock.elapsedRealtime()
                 val packet = NativeCore.monitorNext(token)
                 if (!isActive) break
                 decoder.pump(packet, token)
-                if (packet == null) delay(16)
+                if (packet == null && SystemClock.elapsedRealtime() - started < 2L) delay(8)
             }
         }
     }
     LaunchedEffect(token) { delay(8000); unavailable = true }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (cached != null && !ready) {
+            Image(
+                bitmap = cached.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         AndroidView(factory = { context -> TextureView(context).apply {
             isOpaque = false
+            viewRef = this
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 private var surface: Surface? = null
                 override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -399,9 +531,17 @@ private fun SecondaryMonitor(generation: Long, id: String) {
                 override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
                 override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
                     decoder.textureUpdated()
-                    ready = decoder.presented
+                    if (!ready && decoder.presented) {
+                        ready = true
+                        runCatching { bitmap }.getOrNull()?.let {
+                            OverviewSnapshotCache.store(generation, id, it)
+                        }
+                    }
                 }
                 override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                    runCatching { bitmap }.getOrNull()?.let {
+                        OverviewSnapshotCache.store(generation, id, it)
+                    }
                     decoder.detachSurface()
                     surface?.release()
                     surface = null
@@ -409,7 +549,9 @@ private fun SecondaryMonitor(generation: Long, id: String) {
                 }
             }
         } }, modifier = Modifier.fillMaxSize().pictureFilter())
-        if (!ready) Text(stringResource(if (unavailable) R.string.mobile_tap_display else R.string.mobile_device_connecting),
-            style = MaterialTheme.typography.labelMedium)
+        if (!ready && cached == null && !hideStatus) Text(
+            stringResource(if (unavailable) R.string.mobile_tap_display else R.string.mobile_device_connecting),
+            style = MaterialTheme.typography.labelMedium
+        )
     }
 }

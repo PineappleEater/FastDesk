@@ -1,6 +1,56 @@
 import AVFoundation
+import CoreImage
 import SwiftUI
 import UIKit
+
+/// Caches downscaled last-known frames per display within a single stream generation so reopening
+/// All Displays shows instant previews instead of flashing a "Connecting…" placeholder.
+@MainActor
+final class OverviewSnapshotCache {
+    static let shared = OverviewSnapshotCache()
+    private nonisolated static let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+    private nonisolated static let queue = DispatchQueue(label: "fastdesk.overview.snapshot", qos: .utility)
+
+    private final class SendableBuffer: @unchecked Sendable {
+        let value: CVPixelBuffer
+        init(_ value: CVPixelBuffer) { self.value = value }
+    }
+
+    private var generation: UInt64 = 0
+    private var images: [String: UIImage] = [:]
+
+    func image(generation: UInt64, id: String) -> UIImage? {
+        guard generation != 0, self.generation == generation else { return nil }
+        return images[id]
+    }
+
+    func store(_ image: UIImage, generation: UInt64, id: String) {
+        guard generation != 0, !id.isEmpty else { return }
+        if self.generation != generation {
+            self.generation = generation
+            images.removeAll()
+        }
+        images[id] = image
+    }
+
+    nonisolated static func captureAsync(layer: AVSampleBufferDisplayLayer, generation: UInt64, id: String) {
+        guard generation != 0, !id.isEmpty, let raw = TapMagnet.shownPicture(layer) else { return }
+        let box = SendableBuffer(raw)
+        queue.async {
+            let ci = CIImage(cvPixelBuffer: box.value)
+            let extent = ci.extent
+            guard extent.width > 0, extent.height > 0 else { return }
+            let maxEdge: CGFloat = 960
+            let scale = min(1, maxEdge / max(extent.width, extent.height))
+            let scaled = scale < 1 ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ci
+            guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return }
+            let image = UIImage(cgImage: cg)
+            Task { @MainActor in
+                OverviewSnapshotCache.shared.store(image, generation: generation, id: id)
+            }
+        }
+    }
+}
 
 extension CoreDisplaysSnapshotModel {
     var visibleDisplays: [RemoteDisplayInfo] {
@@ -36,35 +86,70 @@ struct DisplayOverview: View {
     let snapshot: CoreDisplaysSnapshotModel
     let generation: UInt64
     let canvas: VideoCanvasUIView
+    let size: CGSize
     let edges: EdgeInsets
+    let landscape: Bool
+    let closeHotspot: CGRect?
     @ObservedObject var stage: OverviewStage
     let dismiss: () -> Void
     let select: (RemoteDisplayInfo) -> Void
     @State private var reset = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(mobileActionLabel("全部显示器", "All displays")).font(.headline)
-                Spacer()
-                Button { reset &+= 1 } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+        let closeLayout = DisplayOverviewCloseLayout(
+            in: size,
+            trailingEdge: edges.trailing,
+            landscape: landscape,
+            allDisplays: closeHotspot
+        )
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text(mobileActionLabel("全部显示器", "All displays")).font(.headline)
+                    Spacer()
+                    Button { reset &+= 1 } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(mobileActionLabel("显示完整画面", "Show the whole picture"))
+                    .accessibilityIdentifier("overview.fit")
+                    Image(systemName: "xmark")
+                        .frame(width: 44, height: 44)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .accessibilityLabel(mobileActionLabel("显示完整画面", "Show the whole picture"))
-                .accessibilityIdentifier("overview.fit")
-                Button(action: dismiss) { Image(systemName: "xmark").frame(width: 44, height: 44) }
-                    .accessibilityLabel(mobileActionLabel("关闭", "Close"))
-                    .accessibilityIdentifier("overview.close")
+                .padding(.leading, max(18, edges.leading))
+                .padding(.trailing, max(8, edges.trailing))
+                .buttonStyle(.plain)
+                .opacity(stage.open ? 1 : 0)
+                DisplayBoard(snapshot: snapshot, generation: generation, canvas: canvas, stage: stage, reset: reset, select: select)
+                    .padding(.horizontal, max(8, edges.leading))
+                    .padding(.bottom, max(8, edges.bottom))
             }
-            .padding(.leading, max(18, edges.leading))
-            .padding(.trailing, max(8, edges.trailing))
+            .background(Color(uiColor: .systemBackground).opacity(stage.open ? 1 : 0))
+
+            Button(action: dismiss) {
+                Color.clear
+                    .frame(width: closeLayout.closeHitRect.width, height: closeLayout.closeHitRect.height)
+                    .contentShape(Rectangle())
+            }
             .buttonStyle(.plain)
-            .opacity(stage.open ? 1 : 0)
-            DisplayBoard(snapshot: snapshot, generation: generation, canvas: canvas, stage: stage, reset: reset, select: select)
-                .padding(.horizontal, max(8, edges.leading))
-                .padding(.bottom, max(8, edges.bottom))
+            .offset(x: closeLayout.closeHitRect.minX, y: closeLayout.closeHitRect.minY)
+            .accessibilityLabel(mobileActionLabel("关闭", "Close"))
+            .accessibilityIdentifier("overview.close")
+
+            if let spot = closeLayout.hotspotHitRect {
+                Button(action: dismiss) {
+                    Color.clear
+                        .frame(width: spot.width, height: spot.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: spot.minX, y: spot.minY)
+                .accessibilityLabel(mobileActionLabel("关闭", "Close"))
+                .accessibilityIdentifier("overview.close.hotspot")
+            }
         }
-        .background(Color(uiColor: .systemBackground).opacity(stage.open ? 1 : 0))
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
         .allowsHitTesting(!stage.leaving)
         .onAppear {
             stage.leaving = false
@@ -103,7 +188,8 @@ private struct DisplayBoard: UIViewRepresentable {
 
 /// SwiftUI owns the frame of this view, so the animated transform is on the scroll view inside.
 private final class BoardView: UIView {
-    static let duration: TimeInterval = 0.36
+    static let duration: TimeInterval = 0.28
+    private static let leaveDuration: TimeInterval = 0.24
     private let scroll: BoardScrollView
     private weak var canvas: VideoCanvasUIView?
     private var entered = false
@@ -147,7 +233,7 @@ private final class BoardView: UIView {
         scroll.clipsToBounds = false
         scroll.isScrollEnabled = false
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            animate { [self] in
+            animate(duration: Self.leaveDuration) { [self] in
                 scroll.dim(true, except: display)
                 if still { scroll.alpha = display == nil ? 0 : 1 } else if let target { scroll.transform = transform(for: display, to: target) }
             } done: { done.resume() }
@@ -156,12 +242,12 @@ private final class BoardView: UIView {
 
     func fade() async {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            UIView.animate(withDuration: 0.16) { self.alpha = 0 } completion: { _ in done.resume() }
+            UIView.animate(withDuration: 0.12) { self.alpha = 0 } completion: { _ in done.resume() }
         }
     }
 
-    private func animate(_ change: @escaping () -> Void, done: @escaping () -> Void) {
-        UIView.animate(withDuration: still ? 0.2 : Self.duration, delay: 0, usingSpringWithDamping: still ? 1 : 0.92,
+    private func animate(duration: TimeInterval = BoardView.duration, _ change: @escaping () -> Void, done: @escaping () -> Void) {
+        UIView.animate(withDuration: still ? 0.16 : duration, delay: 0, usingSpringWithDamping: still ? 1 : 0.92,
                        initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction],
                        animations: change) { _ in done() }
     }
@@ -223,6 +309,9 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         addSubview(board)
         contentSize = desktop.size
         let visualGap = max(2, min(desktop.width, desktop.height) * 0.004)
+        if let activeId = snapshot.active_display_id {
+            OverviewSnapshotCache.captureAsync(layer: canvas.displayLayer, generation: generation, id: activeId)
+        }
         for display in displays {
             guard let rect = placement.rects[display.id] else { continue }
             let active = display.id == snapshot.active_display_id
@@ -248,7 +337,8 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
                 original = canvas
                 canvas.moveVideo(to: inner)
             } else {
-                feeds.append(MonitorVideo(generation: generation, id: display.id, tile: inner))
+                let cached = OverviewSnapshotCache.shared.image(generation: generation, id: display.id)
+                feeds.append(MonitorVideo(generation: generation, id: display.id, tile: inner, cachedImage: cached))
             }
             let caption = UILabel()
             caption.font = .systemFont(ofSize: min(inner.bounds.width, inner.bounds.height) / 14, weight: .medium)
@@ -301,6 +391,7 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         let kept = display ?? active
         for (id, tile) in tiles where id != kept { tile.alpha = away ? 0 : 1 }
         labels.values.joined().forEach { $0.alpha = away ? 0 : 1 }
+        feeds.forEach { $0.setStatusHidden(away) }
         if let tile = tiles[kept] { board.bringSubviewToFront(tile) }
     }
 
@@ -338,37 +429,68 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
 // The primary renderer never stops. Each additional display owns a separate
 // parser, renderer and cancellable receive queue for the life of this board.
 private final class MonitorVideo {
+    private let generation: UInt64
+    private let id: String
     private let token: UInt64
     private let layer = AVSampleBufferDisplayLayer()
     private let decoder: HardwareSampleVideoDecoder
     private let lock = NSLock()
     private var stopped = false
+    private weak var statusLabel: UILabel?
+    private weak var placeholderView: UIImageView?
 
-    init(generation: UInt64, id: String, tile: UIView) {
+    init(generation: UInt64, id: String, tile: UIView, cachedImage: UIImage?) {
+        self.generation = generation
+        self.id = id
         let handle = fastdesk_mobile_monitor_open(generation, id)
         token = handle
+        if let cachedImage {
+            let preview = UIImageView(image: cachedImage)
+            preview.frame = tile.bounds
+            preview.contentMode = .scaleAspectFit
+            preview.clipsToBounds = true
+            preview.isUserInteractionEnabled = false
+            tile.addSubview(preview)
+            placeholderView = preview
+        }
         layer.videoGravity = .resizeAspect
         layer.frame = tile.bounds
         tile.layer.addSublayer(layer)
         decoder = HardwareSampleVideoDecoder(layer: layer) { fastdesk_mobile_monitor_refresh(handle) }
-        let status = UILabel(frame: tile.bounds)
-        status.textAlignment = .center
-        status.font = .systemFont(ofSize: min(tile.bounds.width, tile.bounds.height) / 14)
-        status.text = mobileActionLabel("正在连接…", "Connecting…")
-        tile.addSubview(status)
-        DispatchQueue.main.asyncAfter(deadline: .now() + (handle == 0 ? 0 : 8)) { [weak status] in
-            status?.text = mobileActionLabel("轻点切换", "Tap to switch")
+        if cachedImage == nil {
+            let status = UILabel(frame: tile.bounds)
+            status.textAlignment = .center
+            status.font = .systemFont(ofSize: min(tile.bounds.width, tile.bounds.height) / 14)
+            status.text = mobileActionLabel("正在连接…", "Connecting…")
+            tile.addSubview(status)
+            statusLabel = status
+            DispatchQueue.main.asyncAfter(deadline: .now() + (handle == 0 ? 0 : 8)) { [weak status] in
+                status?.text = mobileActionLabel("轻点切换", "Tap to switch")
+            }
         }
         guard handle != 0 else { return }
-        DispatchQueue(label: "fastdesk.monitor", qos: .userInitiated).async { [weak self, weak status] in
+        DispatchQueue(label: "fastdesk.monitor", qos: .userInitiated).async { [weak self] in
             var waiting = true
             while let monitor = self, !monitor.isStopped {
                 if monitor.read() && waiting {
                     waiting = false
-                    DispatchQueue.main.async { [weak status] in status?.removeFromSuperview() }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.statusLabel?.removeFromSuperview()
+                        self?.statusLabel = nil
+                        self?.placeholderView?.removeFromSuperview()
+                        self?.placeholderView = nil
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        guard let self, !self.isStopped else { return }
+                        OverviewSnapshotCache.captureAsync(layer: self.layer, generation: self.generation, id: self.id)
+                    }
                 }
             }
         }
+    }
+
+    func setStatusHidden(_ hidden: Bool) {
+        statusLabel?.isHidden = hidden
     }
 
     private var isStopped: Bool {
@@ -378,10 +500,13 @@ private final class MonitorVideo {
     }
 
     private func read() -> Bool {
+        let start = CFAbsoluteTimeGetCurrent()
         let packet = fastdesk_mobile_monitor_next(token)
         defer { fastdesk_mobile_free_bytes(packet) }
         guard let data = packet.ptr, packet.len > 17 else {
-            Thread.sleep(forTimeInterval: 0.016)
+            if CFAbsoluteTimeGetCurrent() - start < 0.002 {
+                Thread.sleep(forTimeInterval: 0.008)
+            }
             return false
         }
         decoder.handleRustFrame(dataPtr: data.advanced(by: 17), length: packet.len - 17,
@@ -390,6 +515,9 @@ private final class MonitorVideo {
     }
 
     func stop() {
+        if Thread.isMainThread {
+            OverviewSnapshotCache.captureAsync(layer: layer, generation: generation, id: id)
+        }
         lock.lock()
         let close = !stopped && token != 0
         stopped = true

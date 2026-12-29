@@ -713,6 +713,7 @@ struct DisplayPanel: View {
     @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
     @AppStorage(PictureFilter.lookKey) private var look = PictureFilter.Look.original
     @AppStorage(PictureFilter.strengthKey) private var strength = PictureFilter.standardStrength
+    @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
     /// Fitted virtual-display long-edge presets so users can choose bigger text or more workspace under Fit phone/iPad.
@@ -731,19 +732,48 @@ struct DisplayPanel: View {
     var body: some View {
         VStack(spacing: 14) {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 if supportsVirtual {
                     Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
+                    .pickerStyle(.segmented)
                 }
                 Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 .onChange(of: options.preset, perform: apply)
+                HStack(spacing: 12) {
+                    Text(mobileActionLabel("帧率 (fps)", "Frame rate (fps)"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Picker(mobileActionLabel("帧率", "Frame rate"), selection: Binding(
+                        get: { options.fps },
+                        set: { applyFps($0) }
+                    )) {
+                        ForEach(StreamQualityChoices.fpsOptions, id: \.self) { fps in
+                            Text(verbatim: "\(fps)").tag(fps)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("stream.fps")
+                }
+                PanelMenu(
+                    title: mobileActionLabel("码率", "Bitrate"),
+                    value: StreamQualityChoices.bitrateLabel(options.bitrateKbps),
+                    selection: Binding(
+                        get: { options.bitrateKbps },
+                        set: { next in
+                            options.bitrateKbps = next
+                            options.preset = .custom
+                            options.saveAsDefaults()
+                        }
+                    ),
+                    choices: StreamQualityChoices.bitrateOptions.map { ($0, StreamQualityChoices.bitrateLabel($0)) }
+                )
             }
-            .pickerStyle(.segmented)
             zoomSlider
             Divider()
             details
@@ -942,6 +972,8 @@ struct DisplayPanel: View {
                         )
                         options.resolutionWidth = fitted?.width ?? nextLimit
                         options.resolutionHeight = fitted?.height ?? (nextLimit * 9 / 16)
+                        options.preset = .custom
+                        options.saveAsDefaults()
                         applySize()
                     }),
                     choices: Self.fitLimits.map { item in
@@ -961,6 +993,8 @@ struct DisplayPanel: View {
                               let size = raw.split(separator: "x").compactMap { Int($0) }
                               guard size.count == 2 else { return }
                               (options.resolutionWidth, options.resolutionHeight) = (size[0], size[1])
+                              options.preset = .custom
+                              options.saveAsDefaults()
                               applySize()
                           }),
                           choices: Self.resolutions.map { ($0, $0.replacingOccurrences(of: "x", with: " × ")) })
@@ -971,7 +1005,18 @@ struct DisplayPanel: View {
                           choices: scales.map { ($0, "\($0)%") })
             }
             filter
-            Toggle(isOn: Binding(get: { options.chroma444 }, set: { options.chroma444 = $0; restart() })) {
+            PanelMenu(
+                title: mobileActionLabel("边缘背景", "Edge backdrop"),
+                value: backdrop.title,
+                selection: $backdrop,
+                choices: StreamBackdrop.allCases.map { ($0, $0.title) }
+            )
+            Toggle(isOn: Binding(get: { options.chroma444 }, set: {
+                options.chroma444 = $0
+                options.preset = .custom
+                options.saveAsDefaults()
+                restart()
+            })) {
                 Text(mobileActionLabel("彩色文字更清楚", "Sharper colored text")).font(.subheadline)
             }
             .frame(minHeight: 44)
@@ -1041,12 +1086,30 @@ struct DisplayPanel: View {
         )
     }
 
+    private func applyFps(_ next: Int) {
+        options.fps = next
+        options.preset = .custom
+        options.saveAsDefaults()
+        guard core else { restart(); return }
+        Task {
+            do { try await sendDisplay() } catch {
+                notice(mobileActionLabel("帧率没有切换：\(error.localizedDescription)", "Could not change the frame rate: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     private func apply(_ preset: StreamPreset) {
+        guard preset != .custom else {
+            options.saveAsDefaults()
+            return
+        }
         let sharpnessChanged = options.chroma444 != preset.defaultChroma444
         options.fps = preset.defaultFps
+        options.bitrateKbps = preset.defaultBitrateKbps
         (options.resolutionWidth, options.resolutionHeight) = preset.resolution
         options.dpiPercent = preset.scaling
         options.chroma444 = preset.defaultChroma444
+        options.saveAsDefaults()
         guard core else { restart(); return }
         Task { try? await sendDisplay() }
         if sharpnessChanged { restart() }

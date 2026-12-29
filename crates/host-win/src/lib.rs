@@ -1517,7 +1517,7 @@ impl CoreMediaBackend for WinCoreBackend {
                 // Always preserve the secondary monitor's exact native aspect ratio
                 let eff_w = (rw.max(640) as u32) & !1;
                 let eff_h = (rh.max(480) as u32) & !1;
-                let eff_fps = spec.fps.clamp(30, 120);
+                let eff_fps = spec.fps.clamp(30, 240);
                 let c_dev = CString::new(target_id.as_str()).ok();
                 let dev_ptr = c_dev
                     .as_ref()
