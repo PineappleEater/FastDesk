@@ -409,9 +409,8 @@ class MobileLayoutTest {
             val d = DockLayout(w, h, false, 0f, bottom, mouseKey = true, folded = false, top = top, showAllDisplays = true)
             for ((isDisplay, isInput) in listOf(false to true, true to false, false to false)) {
                 val pRect = TutorialCardLayout.estimatedOpenPanelRect(d, false, h, isDisplay, isInput)
-                val baseH = if (isInput) 156f else 174f
-                val prefH = minOf(baseH, maxOf(138f, h * 0.26f))
-                val card = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, listOf(pRect), minOf(286f, w - 68f), prefH)
+                val prefH = minOf(210f, maxOf(150f, h * 0.30f))
+                val card = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, listOf(pRect), minOf(296f, w - 60f), prefH)
                 assertTrue("portrait $dims openPanel out of bounds: $card", screen.holds(card))
                 assertFalse("portrait $dims openPanel overlap: $card vs $pRect", card.overlaps(pRect))
                 val arrow = TutorialCardLayout.arrowAnchor(card, pRect)
@@ -426,9 +425,8 @@ class MobileLayoutTest {
                 val d = DockLayout(w, h, true, hl, 21f, mouseKey = true, folded = false, housingRight = hr, rightScrollBezel = true, showAllDisplays = true)
                 for ((isDisplay, isInput) in listOf(false to true, true to false, false to false)) {
                     val pRect = TutorialCardLayout.estimatedOpenPanelRect(d, true, h, isDisplay, isInput)
-                    val prefW = minOf(264f, maxOf(214f, w * 0.29f))
-                    val baseH = if (isInput) 182f else 196f
-                    val prefH = minOf(baseH, maxOf(142f, h * 0.62f))
+                    val prefW = minOf(278f, maxOf(226f, w * 0.30f))
+                    val prefH = minOf(236f, maxOf(160f, h * 0.68f))
                     val card = TutorialCardLayout.place(w, h, 0f, 21f, hl, hr, true, listOf(pRect), prefW, prefH)
                     assertTrue("landscape $w x $h openPanel out of bounds: $card", screen.holds(card))
                     val safeMinX = maxOf(12f, hl + 8f)

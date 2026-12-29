@@ -611,8 +611,8 @@ enum LayoutTests {
             let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0, bottom: bottom, mouseKey: true, folded: false, top: top, showAllDisplays: true)
             for (isDisplay, isInput) in [(false, true), (true, false), (false, false)] {
                 let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: d, landscape: false, screenHeight: size.height, isDisplay: isDisplay, isInput: isInput)
-                let baseH: CGFloat = isInput ? 156 : 174
-                let pref = CGSize(width: min(286, size.width - 68), height: min(baseH, max(138, size.height * 0.26)))
+                let maxH: CGFloat = isInput ? 210 : 210
+                let pref = CGSize(width: min(296, size.width - 60), height: min(maxH, max(150, size.height * 0.30)))
                 let card = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [pRect], preferredSize: pref)
                 precondition(screen.contains(card), "portrait \(size) openPanel card out of bounds: \(card)")
                 precondition(!card.intersects(pRect), "portrait \(size) openPanel overlap: \(card) vs \(pRect)")
@@ -628,8 +628,8 @@ enum LayoutTests {
                 let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr, bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false, top: 0, showAllDisplays: true)
                 for (isDisplay, isInput) in [(false, true), (true, false), (false, false)] {
                     let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: d, landscape: true, screenHeight: size.height, isDisplay: isDisplay, isInput: isInput)
-                    let baseH: CGFloat = isInput ? 182 : 196
-                    let pref = CGSize(width: min(264, max(214, size.width * 0.29)), height: min(baseH, max(142, size.height * 0.62)))
+                    let maxH: CGFloat = 236
+                    let pref = CGSize(width: min(278, max(226, size.width * 0.30)), height: min(maxH, max(160, size.height * 0.68)))
                     let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: hl, safeTrailing: hr, landscape: true, avoid: [pRect], preferredSize: pref)
                     precondition(screen.contains(card), "landscape \(size) hl=\(hl) hr=\(hr) openPanel card out of bounds: \(card)")
                     let safeMinX = max(12, hl + 8)

@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,7 +61,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v4.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v5.completed"
 }
 
 /** Live observable state & interaction tokens wired from StreamScreen so the interactive
@@ -379,7 +381,9 @@ private fun LiveInteractiveOverlay(
 
     val density = LocalDensity.current
     val insets = WindowInsets.safeDrawing
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var measuredCardRect by remember(stepIndex, landscape) { mutableStateOf<Rect?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { overlayCoords = it }) {
         val wDp = maxWidth.value
         val hDp = maxHeight.value
         val safeTop = insets.getTop(density) / density.density
@@ -397,27 +401,25 @@ private fun LiveInteractiveOverlay(
                 step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS
             )
         val prefW = when {
-            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(470f, wDp * 0.54f)
-            step == TutorialStep.GESTURES_AND_DONE -> minOf(326f, wDp - 44f)
-            step == TutorialStep.WELCOME -> minOf(280f, wDp - 68f)
-            landscape -> minOf(264f, maxOf(214f, wDp * 0.29f))
-            else -> minOf(286f, wDp - 68f)
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(500f, wDp * 0.56f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(340f, wDp - 40f)
+            step == TutorialStep.WELCOME -> minOf(296f, wDp - 60f)
+            landscape -> minOf(278f, maxOf(226f, wDp * 0.30f))
+            else -> minOf(296f, wDp - 60f)
         }
         val prefH = when {
-            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(268f, hDp - 76f)
-            step == TutorialStep.GESTURES_AND_DONE -> minOf(430f, hDp - 110f)
-            step == TutorialStep.WELCOME -> 138f
-            landscape -> {
-                val baseH = if ((step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS) && hasOpenPanel) 192f else if (hasOpenPanel) 176f else 132f
-                minOf(baseH, maxOf(124f, hDp * 0.60f))
-            }
-            else -> {
-                val baseH = if ((step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS) && hasOpenPanel) 172f else if (hasOpenPanel) 156f else 128f
-                minOf(baseH, maxOf(120f, hDp * 0.24f))
-            }
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(300f, hDp - 72f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(480f, hDp - 108f)
+            step == TutorialStep.WELCOME -> 210f
+            landscape -> minOf(if (hasOpenPanel) 236f else 220f, maxOf(160f, hDp * 0.68f))
+            else -> minOf(if (hasOpenPanel) 210f else 220f, maxOf(150f, hDp * 0.30f))
         }
         val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, arrowTargets.map { it.rect }, prefW, prefH)
-        val arrows = arrowTargets.map { TutorialCardLayout.arrowAnchor(cardRect, it.rect, it.slotOffset) }
+        val arrowCardRect = measuredCardRect?.takeIf {
+            it.width > 10f && it.height > 10f &&
+                Rect(cardRect.left - 4f, cardRect.top - 4f, cardRect.right + 4f, cardRect.bottom + 4f).contains(it.center)
+        } ?: cardRect
+        val arrows = arrowTargets.map { TutorialCardLayout.arrowAnchor(arrowCardRect, it.rect, it.slotOffset) }
 
         // Touch-passthrough even-odd scrim (NO clickable modifier so taps reach real UI!)
         Canvas(Modifier.fillMaxSize()) {
@@ -478,6 +480,12 @@ private fun LiveInteractiveOverlay(
                 )
         )
 
+        Box(
+            Modifier
+                .offset(x = cardRect.left.dp, y = cardRect.top.dp)
+                .size(cardRect.width.dp, cardRect.height.dp),
+            contentAlignment = Alignment.Center
+        ) {
         GuideCard(
             step = step,
             stepIndex = stepIndex,
@@ -497,9 +505,19 @@ private fun LiveInteractiveOverlay(
             onNext = onNext,
             onFinish = onFinish,
             modifier = Modifier
-                .offset(x = cardRect.left.dp, y = cardRect.top.dp)
-                .size(cardRect.width.dp, cardRect.height.dp)
+                .fillMaxWidth()
+                .heightIn(max = cardRect.height.dp)
+                .onGloballyPositioned { coords ->
+                    val root = overlayCoords ?: return@onGloballyPositioned
+                    if (!root.isAttached || !coords.isAttached) return@onGloballyPositioned
+                    val b = root.localBoundingBoxOf(coords, clipBounds = false)
+                    val d = density.density.coerceAtLeast(0.1f)
+                    if (b.width > 10f && b.height > 10f) {
+                        measuredCardRect = Rect(b.left / d, b.top / d, b.right / d, b.bottom / d)
+                    }
+                }
         )
+        }
     }
 }
 
@@ -647,22 +665,22 @@ private fun GuideCard(
     val waiting = isWaitingAction(step, ctx, dock, landscape, isLive)
     val scheme = MaterialTheme.colorScheme
 
-    val cardShape = RoundedRectangleShape(18.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Column(
         modifier
             .clip(cardShape)
             .background(scheme.surface.copy(alpha = 0.94f))
             .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
-            .padding(if (compact) 11.dp else 12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)
+            .padding(if (compact) 14.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
                 color = scheme.onSurface,
-                style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                fontSize = if (compact) 16.sp else 17.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
@@ -675,25 +693,26 @@ private fun GuideCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
-                    Text(words("已完成", "Done"), color = scheme.primary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(13.dp))
+                    Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else if (waiting) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
-                    Text(words("请操作", "Try it"), color = scheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    Box(Modifier.size(6.5.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
+                    Text(words("请操作", "Try it"), color = scheme.onSurfaceVariant, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
 
         Column(
-            Modifier.weight(1f, fill = true).fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+            Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 detail,
-                color = scheme.onSurfaceVariant,
-                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+                color = scheme.onSurface.copy(alpha = 0.78f),
+                fontSize = if (compact) 14.sp else 15.sp,
+                lineHeight = if (compact) 19.5.sp else 21.sp
             )
             StepAuxiliary(step, ctx, landscape, isTablet, isLive, compact, previewFilter, onPreviewFilter, onSelectFullTrackpad)
         }
@@ -702,13 +721,13 @@ private fun GuideCard(
             if (stepIndex > 0) {
                 Box(
                     Modifier
-                        .size(30.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(scheme.onSurface.copy(alpha = 0.08f))
                         .clickable(role = Role.Button, onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -725,7 +744,7 @@ private fun GuideCard(
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text(words("跳过此步", "Skip step"), color = scheme.onSurfaceVariant, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Text(words("跳过此步", "Skip step"), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -739,9 +758,9 @@ private fun PrimaryPill(label: String, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 7.dp)
+            .padding(horizontal = 18.dp, vertical = 8.dp)
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -784,8 +803,8 @@ private fun StepAuxiliary(
                             .padding(horizontal = 7.dp, vertical = 5.dp),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Text(k, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(v, color = scheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(k, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -823,14 +842,14 @@ private fun StepAuxiliary(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.onSurface.copy(alpha = alpha)))
-                            Text(name, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            Text(name, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
                 Text(
                     words("含 25%–100% 强度、30/60/120/144 fps、码率、4:4:4 及灰/黑边缘背景。", "25%–100% strength, 30/60/120/144 fps, bitrate, 4:4:4 & Gray/Black backdrop."),
                     color = scheme.onSurfaceVariant,
-                    fontSize = 9.5.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 2
                 )
             }
@@ -844,8 +863,8 @@ private fun StepAuxiliary(
                     words("远程工具", "Tools") to words("文件（含相册）· 终端 · 剪贴板", "Files · Term · Clipboard")
                 ).forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(k, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(66.dp))
-                        Text(v, color = scheme.onSurfaceVariant, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(k, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(74.dp))
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -872,9 +891,9 @@ private fun StepAuxiliary(
                                     .padding(if (compact) 7.dp else 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Icon(icon, null, tint = scheme.onSurface, modifier = Modifier.size(14.dp))
-                                Text(title, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sub, color = scheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Icon(icon, null, tint = scheme.onSurface, modifier = Modifier.size(15.dp))
+                                Text(title, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub, color = scheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
