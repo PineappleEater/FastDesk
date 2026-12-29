@@ -14,7 +14,7 @@ export function Quality({ lang }: { lang: Lang }) {
   const c = HOME[lang].quality;
   const box = useRef<HTMLDivElement>(null);
   const seen = useOnScreen(box, "-20% 0px -20% 0px");
-  const [scene, setScene] = useState<SceneId>("photo");
+  const [scene, setScene] = useState<SceneId>("game");
   const [spot, setSpot] = useState(0);
   const [held, hold] = useState(false);
   const spots = SPOTS[scene];

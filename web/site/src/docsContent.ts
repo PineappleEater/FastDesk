@@ -31,7 +31,6 @@ const REPO = "https://github.com/PineappleEater/FastDesk";
 const RELAY = "bash skills/fastdesk-relay-setup/scripts/setup-relay.sh --host ubuntu@203.0.113.10";
 const FIREWALL = "sudo ufw allow 3340/tcp && sudo ufw allow 3341/tcp";
 const HEALTH = "curl -s --max-time 5 http://203.0.113.10:3341/health";
-const GATEKEEPER = "xattr -cr /Applications/FastDesk.app";
 
 const zh: Doc = {
   title: "使用说明",
@@ -58,13 +57,12 @@ const zh: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "macOS", text: "第一次打开被拦住时，在“系统设置 → 隐私与安全性”最下面点“仍要打开”。要控制这台 Mac，还要允许“屏幕录制”和“辅助功能”。只用它控制别的电脑，不需要这两项。" },
+            { term: "macOS", text: "已通过 Apple 开发者签名与公证，下载后直接打开即可。要控制这台 Mac，还要允许“屏幕录制”和“辅助功能”。只用它控制别的电脑，不需要这两项。" },
             { term: "Windows", text: "用安装程序装，它会装好后台服务、虚拟显示器和防火墙规则，锁屏时也能连接。压缩包版本不用安装，适合只用来控制别的电脑。" },
-            { term: "iPhone / iPad", text: "尚未上架 App Store，请通过 AltStore、SideStore 或 Sideloadly 使用 Apple ID 安装。免费 Apple ID 的签名 7 天到期，SideStore 可以在 Wi-Fi 下续签。" },
+            { term: "iPhone / iPad", text: "可直接通过 TestFlight 公开测试链接 https://testflight.apple.com/join/6UjqsMYy 安装。也可以从 GitHub Releases 下载未签名 IPA，通过 AltStore、SideStore 或 Sideloadly 侧载。" },
             { term: "Android", text: "下载 APK 直接安装，系统询问时允许这个来源。以后应用里会提示更新，覆盖安装，配对不会丢。" },
           ],
         },
-        { kind: "code", title: "macOS 仍然打不开时，在终端运行一次", code: GATEKEEPER },
       ],
     },
     {
@@ -213,13 +211,12 @@ const en: Doc = {
         {
           kind: "terms",
           items: [
-            { term: "macOS", text: "If the first launch is blocked, choose Open Anyway at the bottom of System Settings → Privacy & Security. To control this Mac, also allow Screen Recording and Accessibility. You do not need them to control other computers." },
+            { term: "macOS", text: "Signed and notarized by Apple, so it opens directly after downloading. To control this Mac, also allow Screen Recording and Accessibility. You do not need them to control other computers." },
             { term: "Windows", text: "Use the installer. It sets up the background service, the virtual display and firewall rules, and lets you connect while the computer is locked. The ZIP needs no installation and suits a computer that only controls others." },
-            { term: "iPhone / iPad", text: "Not on the App Store yet. Install it with AltStore, SideStore or Sideloadly and your Apple ID. With a free Apple ID the signature lasts 7 days. SideStore can renew it over Wi-Fi." },
+            { term: "iPhone / iPad", text: "Install directly via the public TestFlight link https://testflight.apple.com/join/6UjqsMYy. You can also sideload the unsigned IPA from GitHub Releases with AltStore, SideStore or Sideloadly." },
             { term: "Android", text: "Install the APK and allow the source when Android asks. The app offers later versions itself and keeps your pairings." },
           ],
         },
-        { kind: "code", title: "If macOS still refuses to open it, run this once in Terminal", code: GATEKEEPER },
       ],
     },
     {

@@ -89,9 +89,6 @@ export interface SiteCopy {
   };
 }
 
-const PHOTO = "https://commons.wikimedia.org/wiki/File:Rainbow_Mountain_in_Zhangye_National_Geopark_in_Gansu_Province_in_China.jpg";
-const CC_BY = "https://creativecommons.org/licenses/by/3.0/";
-
 export const COPY: Record<Lang, SiteCopy> = {
   zh: {
     pageTitle: "FastDesk - 高画质开源远程桌面",
@@ -235,9 +232,9 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.26",
+      left: `FastDesk ${__APP_VERSION__}`,
       tagline: "高画质开源远程桌面",
-      credits: ["风景照片：", ["Raul-David Serban", PHOTO], "，", ["CC BY 3.0", CC_BY], "，有裁切。游戏画面：", ["Veloren 社区", "https://veloren.net"], "，GPL-3.0。"],
+      credits: ["游戏画面：", ["Veloren 社区", "https://veloren.net"], "，GPL-3.0。"],
       columns: [
         { title: "产品", links: [["画质", "/#quality"], ["触控操作", "/#phone"], ["外观", "/#look"], ["下载", "/#downloads"]] },
         { title: "支持", links: [["使用文档", "/docs"], ["常见问题", "/#faq"], ["更新记录", "https://github.com/PineappleEater/FastDesk/releases"], ["反馈问题", "https://github.com/PineappleEater/FastDesk/issues"]] },
@@ -387,9 +384,9 @@ export const COPY: Record<Lang, SiteCopy> = {
       },
     },
     footer: {
-      left: "FastDesk 0.3.26",
+      left: `FastDesk ${__APP_VERSION__}`,
       tagline: "High-quality remote desktop, open source",
-      credits: ["Landscape photo: ", ["Raul-David Serban", PHOTO], ", ", ["CC BY 3.0", CC_BY], ", cropped. Game picture: ", ["the Veloren community", "https://veloren.net"], ", GPL-3.0."],
+      credits: ["Game pictures: ", ["the Veloren community", "https://veloren.net"], ", GPL-3.0."],
       columns: [
         { title: "Product", links: [["Picture quality", "/#quality"], ["Touch control", "/#phone"], ["Appearance", "/#look"], ["Download", "/#downloads"]] },
         { title: "Support", links: [["User guide", "/docs"], ["FAQ", "/#faq"], ["Release notes", "https://github.com/PineappleEater/FastDesk/releases"], ["Report an issue", "https://github.com/PineappleEater/FastDesk/issues"]] },

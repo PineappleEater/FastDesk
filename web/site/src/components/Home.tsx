@@ -50,6 +50,7 @@ function Phones({ lang, theme }: Pick) {
   const { active, auto, length, pick } = useModes(on);
   const [gesture, show] = useState(-1);
   const at = c.items.findIndex((m) => m.id === active);
+  void at;
   return (
     <section id="phone" className="part wrap">
       <Head title={c.title}>{c.lead}</Head>
@@ -66,9 +67,8 @@ function Phones({ lang, theme }: Pick) {
             </button>
           ))}
         </div>
-        <div ref={stage} className="stage" aria-hidden="true">
-          <Scenery theme={theme} pan={(at - 1) * 4} />
-          <ModePhone lang={lang} active={active} playing={on} show={show} />
+        <div ref={stage} className="stage stage-studio" aria-hidden="true">
+          <ModePhone lang={lang} theme={theme} active={active} playing={on} show={show} />
         </div>
       </div>
       <Points rows={c.rows} />
@@ -87,8 +87,7 @@ function Swipes({ lang, theme }: Pick) {
     <div className="swipes">
       <h3>{c.title}</h3>
       <p>{c.lead}</p>
-      <div ref={stage} className="stage" aria-hidden="true">
-        <Scenery theme={theme} pan={3} />
+      <div ref={stage} className="stage stage-studio" aria-hidden="true">
         <SwipeDevices lang={lang} theme={theme} id={active} playing={on} />
       </div>
       <div className="swipes-list">
@@ -112,11 +111,11 @@ function Look({ lang, theme }: Pick) {
   return (
     <section id="look" className="part wrap">
       <Head title={c.title}>{c.lead}</Head>
-      <div className="stage look-stage"><Scenery theme={theme} pan={-3} /><LiveApp lang={lang} theme={theme} /></div>
+      <div className="stage stage-twilight look-stage"><LiveApp lang={lang} theme={theme} /></div>
       <p className="fine under">{c.live}</p>
       <Points rows={c.rows} className="four" />
       <div className="split">
-        <div className="stage"><Scenery theme={theme} pan={4} />{phone}</div>
+        <div className="stage stage-cinema">{phone}</div>
         <div className="split-text"><h3>{c.glass.title}</h3><p>{c.glass.body}</p>{tabs}</div>
       </div>
       <Filters lang={lang} theme={theme} />
@@ -191,7 +190,7 @@ export function Home({ lang, theme, os, onOpenDocs }: Pick & { os: PlatformKind;
 
       <section id="ipad" className="part wrap">
         <Head title={c.ipad.title}>{c.ipad.lead}</Head>
-        <div className="stage ipad-stage"><Scenery theme={theme} pan={-5} /><Tablet lang={lang} theme={theme} alt={c.ipad.alt} /></div>
+        <div className="stage stage-cinema ipad-stage"><Tablet lang={lang} theme={theme} alt={c.ipad.alt} /></div>
       </section>
 
       <Look lang={lang} theme={theme} />
@@ -214,7 +213,7 @@ export function Home({ lang, theme, os, onOpenDocs }: Pick & { os: PlatformKind;
             </div>
             <a className="link" href="/docs#ai" onClick={docs("ai")}>{c.ai.link}</a>
           </div>
-          <div className="stage"><Scenery theme={theme} pan={5} /><div className="ai-page"><img src={shot(`ai1-${lang}-${theme}`)} alt={c.ai.alt} width={932} height={860} loading="lazy" /></div></div>
+          <div className="stage stage-studio ai-stage"><div className="ai-page"><img src={shot(`ai1-${lang}-${theme}`)} alt={c.ai.alt} width={932} height={860} loading="lazy" /></div></div>
         </div>
       </section>
 

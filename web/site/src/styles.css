@@ -1,7 +1,7 @@
 /* MiSans covers Chinese and Latin. The files hold only the characters on this site: run scripts/subset-fonts.sh after changing text. */
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Regular.woff2?v=f70821c0") format("woff2"); font-weight: 400; font-display: swap; }
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Medium.woff2?v=da68113a") format("woff2"); font-weight: 500; font-display: swap; }
-@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Semibold.woff2?v=35ad0d36") format("woff2"); font-weight: 550 900; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Regular.woff2?v=a72b91aa") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Medium.woff2?v=948c2fae") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "MiSans"; src: url("/fonts/MiSans-Semibold.woff2?v=1fb4f05c") format("woff2"); font-weight: 550 900; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrainsMono-latin.woff2?v=18be4527") format("woff2"); font-weight: 100 800; font-display: swap; }
 
 :root {
@@ -43,8 +43,9 @@ main { overflow-x: clip; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 
 .wrap { width: min(1200px, 100% - 48px); margin-inline: auto; }
-.button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 24px; border-radius: 8px; background: var(--text-1); color: var(--bg-main); font-size: 16px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: opacity .15s; }
-.button:hover { opacity: .84; }
+.button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 24px; border-radius: 8px; background: var(--text-1); color: var(--bg-main); font-size: 16px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: opacity .15s, transform .15s, box-shadow .15s; }
+.button:hover { opacity: .86; }
+.button:active { transform: scale(.985); }
 .button.quiet { background: var(--bg-hover); color: var(--text-1); }
 .link { color: var(--text-1); font-weight: 500; text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 5px; text-decoration-thickness: 1px; transition: text-decoration-color .15s; }
 .link:hover { text-decoration-color: currentColor; }
@@ -56,9 +57,8 @@ main { overflow-x: clip; }
 .copy { min-height: 40px; padding: 0 16px; border: 0; border-radius: 7px; background: var(--bg-active); color: inherit; font: 500 14px/1 var(--font-sans); cursor: pointer; }
 .command .copy { grid-row: 1 / 3; grid-column: 2; }
 
-.site-nav { position: sticky; top: 0; z-index: 60; background: color-mix(in srgb, var(--bg-main) 90%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
-.site-nav { transition: background-color .3s, backdrop-filter .3s; }
-.site-nav.at-top { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.site-nav { position: sticky; top: 0; z-index: 60; background: color-mix(in srgb, var(--bg-main) 90%, transparent); border-bottom: 1px solid var(--border); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); transition: background-color .3s, border-color .3s, backdrop-filter .3s; }
+.site-nav.at-top { background: transparent; border-bottom-color: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .site-nav-row { display: flex; align-items: center; height: 68px; gap: 40px; font-size: 15.5px; }
 .brand { display: flex; align-items: center; gap: 9px; font-size: 20px; font-weight: 600; color: var(--text-1); text-decoration: none; }
 .site-nav nav { display: flex; gap: 30px; }

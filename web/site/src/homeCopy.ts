@@ -17,9 +17,9 @@ const zh = {
     lead: "FastDesk 完整传输画面中的色彩信息，无论是风景照片、游戏画面还是设计图纸，都能保留丰富的细节与准确的颜色。",
     label: "画面类型",
     scenes: [
-      { id: "photo" as SceneId, name: "风景", text: "10-bit 色深可呈现超过十亿种颜色，天空、岩层与阴影之间过渡自然。" },
       { id: "game" as SceneId, name: "游戏", text: "高码率保留快速运动画面中的细节，配合最高 144 Hz 的刷新率，视角转动依然清晰连贯。" },
       { id: "plan" as SceneId, name: "设计图纸", text: "4:4:4 让仅有一个像素宽的彩色线条保持原有颜色，适合制图、设计与文字工作。" },
+      { id: "photo" as SceneId, name: "风景", text: "10-bit 色深可呈现超过十亿种颜色，暮色天际、薄雾与层叠山影之间过渡自然。" },
     ],
     versus: { game: "常规 10 Mbps", plan: "常规 4:2:0" } as Partial<Record<SceneId, string>>,
     ours: { game: "FastDesk，200 Mbps", plan: "FastDesk，4:4:4" } as Partial<Record<SceneId, string>>,
@@ -57,7 +57,7 @@ const zh = {
     ],
     rows: [
       ["按钮吸附", "点击位置略有偏差时，自动对准附近的按钮。适用于 iPhone 和 iPad。"],
-      ["剪贴板互通", "在手机与电脑之间直接复制和粘贴。"],
+      ["远程麦克风", "一键将手机麦克风接管为电脑麦克风，切出应用自动暂停并归还。"],
       ["原生输入法", "使用手机自带的输入法，确认候选词后发送至电脑。"],
       ["完整按键", "键盘上方提供 Esc、Ctrl、Alt、Win、方向键与 F1–F12。"],
       ["操作时放大", "移动指针或输入文字时，自动放大指针附近的画面。适用于 iPhone 和 iPad。"],
@@ -103,6 +103,8 @@ const zh = {
     filter: {
       title: "画面滤镜",
       body: "五种滤镜适应不同的光线与使用场景，强度可调，仅在当前设备上生效。",
+      sourceLabel: "预览画面",
+      sources: ["桌面", "游戏"],
       label: "滤镜",
       strength: "强度",
       names: ["原画", "锐化", "暖色", "深色", "鲜艳", "单色"],
@@ -164,7 +166,7 @@ const zh = {
       ["是否需要注册账号？", "不需要。扫描二维码并核对配对码，即可完成设备配对。"],
       ["哪些设备可以被远程控制？", "Windows 10、Windows 11，以及搭载 Apple 芯片、运行 macOS 13 或更高版本的 Mac。iPhone、iPad 与 Android 设备用于控制电脑。"],
       ["远程画面会经过服务器吗？", "FastDesk 优先建立点对点连接。无法直连时，加密后的数据由中继服务器转发，中继无法读取内容。您也可以关闭中继，或使用自己的服务器。"],
-      ["首次打开时为什么会出现安全提示？", "macOS 安装包尚未经过 Apple 公证，iOS 安装包尚未上架 App Store。安装方法请参阅使用文档，所有安装包均提供 SHA-256 校验值。"],
+      ["首次打开时为什么会出现安全提示？", "macOS 安装包已通过 Apple 开发者签名与公证，可直接打开；iPhone 与 iPad 可通过 TestFlight 公开测试直接安装。Windows 安装包暂未购买代码签名证书，首次运行若出现 SmartScreen 提示，选择“更多信息 → 仍要运行”即可。所有安装包均提供 SHA-256 校验值。"],
     ] as Row[],
   },
 };
@@ -182,9 +184,9 @@ const en: typeof zh = {
     lead: "FastDesk sends the complete color information of every frame. Photos, games and design work keep their detail and their true colors.",
     label: "Type of picture",
     scenes: [
-      { id: "photo", name: "Photos", text: "10-bit color reproduces over a billion shades, with natural transitions between sky, rock and shadow." },
       { id: "game", name: "Games", text: "A high bitrate preserves detail in fast motion. At up to 144 Hz, the view stays clear as it turns." },
       { id: "plan", name: "Drawings", text: "With 4:4:4, colored lines a single pixel wide keep their color. Ideal for drafting, design and text." },
+      { id: "photo", name: "Photos", text: "10-bit color reproduces over a billion shades, with natural transitions across twilight skies, mist and layered ridges." },
     ],
     versus: { game: "Standard 10 Mbps", plan: "Standard 4:2:0" },
     ours: { game: "FastDesk, 200 Mbps", plan: "FastDesk, 4:4:4" },
@@ -222,7 +224,7 @@ const en: typeof zh = {
     ],
     rows: [
       ["Button snapping", "A tap slightly off target finds the nearest button. For iPhone and iPad."],
-      ["Shared clipboard", "Copy and paste directly between phone and computer."],
+      ["Remote microphone", "Use your phone as your computer's microphone with one tap. Pauses and restores automatically when you switch apps."],
       ["Native keyboard", "Type with your phone's own keyboard in any language."],
       ["Complete keys", "Esc, Ctrl, Alt, Win, arrow keys and F1–F12 above the keyboard."],
       ["Zoom while working", "Enlarges the area around the pointer as you move or type. For iPhone and iPad."],
@@ -268,6 +270,8 @@ const en: typeof zh = {
     filter: {
       title: "Display filters",
       body: "Five filters for different light and different tasks. Adjust the strength; only the device in front of you is affected.",
+      sourceLabel: "Preview scene",
+      sources: ["Desktop", "Game"],
       label: "Filter",
       strength: "Strength",
       names: ["Original", "Sharpen", "Warm", "Dark", "Vivid", "Mono"],
@@ -329,7 +333,7 @@ const en: typeof zh = {
       ["Do I need an account?", "No. Scan the QR code and compare the pairing number to pair two devices."],
       ["Which devices can be controlled remotely?", "Windows 10, Windows 11, and Macs with Apple silicon running macOS 13 or later. iPhone, iPad and Android devices are used to control computers."],
       ["Does the picture pass through a server?", "FastDesk connects devices directly whenever possible. Otherwise a relay forwards the encrypted data and cannot read it. You can turn relaying off or use your own server."],
-      ["Why is there a security prompt on first launch?", "The macOS app is not notarized by Apple yet, and the iOS app is not on the App Store yet. See the user guide for installation. SHA-256 checksums are provided for every download."],
+      ["Why is there a security prompt on first launch?", "The macOS app is signed and notarized by Apple and opens directly, and iPhone/iPad can be installed directly via TestFlight public beta. The Windows installer does not yet have a commercial code-signing certificate; if SmartScreen prompts on first run, choose More info → Run anyway. SHA-256 checksums are provided for every download."],
     ],
   },
 };
