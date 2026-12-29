@@ -81,7 +81,7 @@ struct StreamDock: View {
             content()
                 .opacity(revealed ? 1 : 0)
                 .scaleEffect(revealed ? 1 : 0.78)
-                .offset(y: revealed ? 0 : -10)
+                .offset(y: revealed ? 0 : -6)
                 .animation(.spring(response: 0.32, dampingFraction: 0.78).delay(Double(index) * 0.025), value: revealed)
         } else {
             content()

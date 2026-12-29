@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -3123,11 +3124,18 @@ private fun BoxScope.StreamControls(
             StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
         }
     } else {
-        expandedDock.bar?.let { bar ->
-            val foldArea = expandedDock.fold
-            val opensBelow = foldArea == null || bar.top >= foldArea.bottom
-            val opensAbove = foldArea != null && bar.bottom <= foldArea.top
-            val opensRight = foldArea != null && bar.left >= foldArea.right
+        val foldArea = expandedDock.fold
+        val barArea = expandedDock.bar
+        val opensBelow = foldArea == null || barArea == null || barArea.top >= foldArea.bottom
+        val opensAbove = foldArea != null && barArea != null && barArea.bottom <= foldArea.top
+        val opensRight = foldArea != null && barArea != null && barArea.left >= foldArea.right
+        val collapseIcon = when {
+            opensBelow -> Icons.Outlined.KeyboardArrowUp
+            opensAbove -> Icons.Outlined.KeyboardArrowDown
+            opensRight -> Icons.AutoMirrored.Outlined.KeyboardArrowLeft
+            else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
+        }
+        barArea?.let { bar ->
             val barEnter = when {
                 opensBelow -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Top) + fadeIn(tween(180))
                 opensAbove -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Bottom) + fadeIn(tween(180))
@@ -3139,12 +3147,6 @@ private fun BoxScope.StreamControls(
                 opensAbove -> shrinkVertically(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Bottom) + fadeOut(tween(140))
                 opensRight -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Start) + fadeOut(tween(140))
                 else -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.End) + fadeOut(tween(140))
-            }
-            val collapseIcon = when {
-                opensBelow -> Icons.Outlined.KeyboardArrowUp
-                opensAbove -> Icons.Outlined.KeyboardArrowDown
-                opensRight -> Icons.AutoMirrored.Outlined.KeyboardArrowLeft
-                else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
             }
             Box(placed(bar)) {
                 AnimatedVisibility(visible = !folded, enter = barEnter, exit = barExit) {
@@ -3159,55 +3161,31 @@ private fun BoxScope.StreamControls(
                     )
                 }
             }
-            if (foldArea != null) {
-                val label = words("收起控制栏", "Hide the controls")
-                AnimatedVisibility(
-                    visible = !folded,
-                    enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f), initialScale = 0.78f) + fadeIn(tween(150)),
-                    exit = scaleOut(tween(130), targetScale = 0.78f) + fadeOut(tween(120)),
-                    modifier = placed(foldArea)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .remoteSurface(CircleShape)
-                            .clickable(role = Role.Button) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                fold()
-                            }
-                            .semantics { contentDescription = label },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(collapseIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
         }
-        if (dock.fold != null) {
+        if (foldArea != null) {
             val wDp = rootSizePx.width / density.density
             val hDp = rootSizePx.height / density.density
             val bounds = DockLayout.orbBounds(wDp, hDp, bottomDp)
             val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(1f)
             val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
-            val baseX = dock.fold.left
-            val baseY = dock.fold.top
+            val baseX = foldArea.left
+            val baseY = foldArea.top
+            val activeDragX = if (folded) orbDragX else 0f
+            val activeDragY = if (folded) orbDragY else 0f
             val resolved = DockLayout.resolveOrbOrigin(
-                rawX = baseX + orbDragX / density.density,
-                rawY = baseY + orbDragY / density.density,
+                rawX = baseX + activeDragX / density.density,
+                rawY = baseY + activeDragY / density.density,
                 width = wDp,
                 height = hDp,
                 bottom = bottomDp,
-                cutoutRect = dock.cutoutRect
+                cutoutRect = expandedDock.cutoutRect
             )
-            val expandLabel = words("展开控制栏", "Show the controls")
+            val handleLabel = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
             val latestBaseX by rememberUpdatedState(baseX)
             val latestBaseY by rememberUpdatedState(baseY)
-            val latestCutout by rememberUpdatedState(dock.cutoutRect)
-            AnimatedVisibility(
-                visible = folded,
-                enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f), initialScale = 0.75f) + fadeIn(tween(150)),
-                exit = scaleOut(tween(130), targetScale = 0.75f) + fadeOut(tween(120)),
+            val latestCutout by rememberUpdatedState(expandedDock.cutoutRect)
+            // Single persistent 44dp circle serves as both draggable orb and stationary collapse button.
+            Box(
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset {
@@ -3217,65 +3195,64 @@ private fun BoxScope.StreamControls(
                         )
                     }
                     .graphicsLayer {
-                        val s = if (orbDragging) 1.08f else 1f
+                        val s = if (folded && orbDragging) 1.08f else 1f
                         scaleX = s
                         scaleY = s
                     }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(DockLayout.ORB_SIZE.dp)
-                        .clip(CircleShape)
-                        .remoteSurface(CircleShape)
-                        .pointerInput(rootSizePx, bottomDp) {
-                            var accumX = 0f
-                            var accumY = 0f
-                            detectDragGestures(
-                                onDragStart = {
-                                    accumX = 0f
-                                    accumY = 0f
-                                    onOrbDragStart()
-                                },
-                                onDragEnd = {
-                                    val final = DockLayout.resolveOrbOrigin(
-                                        rawX = latestBaseX + accumX / density.density,
-                                        rawY = latestBaseY + accumY / density.density,
-                                        width = wDp,
-                                        height = hDp,
-                                        bottom = bottomDp,
-                                        cutoutRect = latestCutout
-                                    )
-                                    onOrbDragEnd(
-                                        ((final.x - bounds.minX) / spanX).coerceIn(0f, 1f),
-                                        ((final.y - bounds.minY) / spanY).coerceIn(0f, 1f)
-                                    )
-                                },
-                                onDragCancel = {
-                                    accumX = 0f
-                                    accumY = 0f
-                                    onOrbDragCancel()
-                                },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    accumX += dragAmount.x
-                                    accumY += dragAmount.y
-                                    onOrbDrag(dragAmount.x, dragAmount.y)
-                                }
-                            )
-                        }
-                        .clickable(role = Role.Button) {
-                            if (!orbDragging) {
-                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                fold()
+                    .size(DockLayout.ORB_SIZE.dp)
+                    .clip(CircleShape)
+                    .remoteSurface(CircleShape)
+                    .pointerInput(rootSizePx, bottomDp, folded) {
+                        if (!folded) return@pointerInput
+                        var accumX = 0f
+                        var accumY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                accumX = 0f
+                                accumY = 0f
+                                onOrbDragStart()
+                            },
+                            onDragEnd = {
+                                val final = DockLayout.resolveOrbOrigin(
+                                    rawX = latestBaseX + accumX / density.density,
+                                    rawY = latestBaseY + accumY / density.density,
+                                    width = wDp,
+                                    height = hDp,
+                                    bottom = bottomDp,
+                                    cutoutRect = latestCutout
+                                )
+                                onOrbDragEnd(
+                                    ((final.x - bounds.minX) / spanX).coerceIn(0f, 1f),
+                                    ((final.y - bounds.minY) / spanY).coerceIn(0f, 1f)
+                                )
+                            },
+                            onDragCancel = {
+                                accumX = 0f
+                                accumY = 0f
+                                onOrbDragCancel()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                accumX += dragAmount.x
+                                accumY += dragAmount.y
+                                onOrbDrag(dragAmount.x, dragAmount.y)
                             }
+                        )
+                    }
+                    .clickable(role = Role.Button) {
+                        if (!folded || !orbDragging) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            fold()
                         }
-                        .semantics { contentDescription = expandLabel },
-                    contentAlignment = Alignment.Center
-                ) {
+                    }
+                    .semantics { contentDescription = handleLabel },
+                contentAlignment = Alignment.Center
+            ) {
+                Crossfade(targetState = folded, animationSpec = tween(160), label = "orb icon") { isFolded ->
                     Icon(
-                        Icons.Outlined.Tune,
+                        if (isFolded) Icons.Outlined.Tune else collapseIcon,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(if (isFolded) 20.dp else 24.dp),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }

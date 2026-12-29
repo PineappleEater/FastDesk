@@ -1421,7 +1421,7 @@ struct StreamView: View {
                 if !Task.isCancelled { trace.backdrop = nil }
             }
 
-            controls(dock, landscape: landscape, size: size, edges: edges)
+            controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .center) {
@@ -1533,8 +1533,9 @@ struct StreamView: View {
 
     /// The bar beside the picture and the panel that belongs to it.
     @ViewBuilder
-    private func controls(_ dock: DockLayout, landscape: Bool, size: CGSize, edges: EdgeInsets) -> some View {
+    private func controls(_ dock: DockLayout, landscape: Bool, typing: Bool, size: CGSize, edges: EdgeInsets) -> some View {
         let dockSpring: Animation? = accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)
+        let expandedDock = landscape && !typing ? self.dock(in: size, landscape: true, edges: edges, folded: false, typing: false) : dock
         ZStack(alignment: .topLeading) {
             if panel != nil {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
@@ -1556,32 +1557,28 @@ struct StreamView: View {
                 .modifier(Placed(scrollBezel))
                 .allowsHitTesting(panel == nil)
             }
-            let barAnchor: UnitPoint = {
-                guard let bar = dock.bar, let fold = dock.fold else { return .top }
-                if bar.minY >= fold.maxY { return .top }
-                if bar.maxY <= fold.minY { return .bottom }
-                if bar.minX >= fold.maxX { return .topLeading }
-                return .topTrailing
-            }()
-            if let bar = dock.bar {
-                StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
-                           rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
-                    .modifier(Placed(bar))
-                    .transition(landscape
-                        ? .asymmetric(
-                            insertion: .scale(scale: 0.72, anchor: barAnchor).combined(with: .opacity),
-                            removal: .scale(scale: 0.72, anchor: barAnchor).combined(with: .opacity))
-                        : .opacity)
-            }
-            if let fold = dock.fold {
-                if landscape && dockFolded {
-                    landscapeDockOrb(dock, in: size, edges: edges)
-                        .transition(.scale(scale: 0.78).combined(with: .opacity))
-                } else {
-                    collapseButton(chevron: collapseChevron(bar: dock.bar, fold: fold))
-                        .modifier(Placed(fold))
-                        .transition(.scale(scale: 0.78, anchor: barAnchor).combined(with: .opacity))
+            if !landscape {
+                if let bar = dock.bar {
+                    StreamDock(landscape: false, ready: streamHasVideo, open: panel, toggle: togglePanel,
+                               rotate: { rotateStream(landscape: false) }, keyboard: toggleNativeKeyboard)
+                        .modifier(Placed(bar))
+                        .transition(.opacity)
                 }
+            } else if !typing, let bar = expandedDock.bar, let fold = expandedDock.fold {
+                // Anchor the transition INSIDE the bar's own pinned bounds so right-side bars unfold
+                // straight out of the orb without ever scaling across the full-screen container.
+                ZStack {
+                    if !dockFolded {
+                        StreamDock(landscape: true, ready: streamHasVideo, open: panel, toggle: togglePanel,
+                                   rotate: { rotateStream(landscape: true) }, keyboard: toggleNativeKeyboard)
+                            .transition(landscapeBarTransition(bar: bar, fold: fold))
+                    }
+                }
+                .frame(width: bar.width, height: bar.height)
+                .offset(x: bar.minX, y: bar.minY)
+                .animation(dockSpring, value: dockFolded)
+
+                landscapeDockHandle(expandedDock, fold: fold, in: size, edges: edges)
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
@@ -1594,10 +1591,25 @@ struct StreamView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: panel)
-        .animation(dockSpring, value: dockFolded)
         .onChange(of: dockFolded) { _ in
             dockOrbDragOffset = .zero
             dockOrbDragging = false
+        }
+    }
+
+    private func landscapeBarTransition(bar: CGRect, fold: CGRect) -> AnyTransition {
+        if bar.minY >= fold.maxY {
+            return .modifier(active: UnfoldTransitionModifier(x: 1, y: 0.12, anchor: .top, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .top, opacity: 1))
+        } else if bar.maxY <= fold.minY {
+            return .modifier(active: UnfoldTransitionModifier(x: 1, y: 0.12, anchor: .bottom, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .bottom, opacity: 1))
+        } else if bar.minX >= fold.maxX {
+            return .modifier(active: UnfoldTransitionModifier(x: 0.12, y: 1, anchor: .leading, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .leading, opacity: 1))
+        } else {
+            return .modifier(active: UnfoldTransitionModifier(x: 0.12, y: 1, anchor: .trailing, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .trailing, opacity: 1))
         }
     }
 
@@ -1609,56 +1621,52 @@ struct StreamView: View {
         return "chevron.right"
     }
 
-    private func collapseButton(chevron: String) -> some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            closePanel()
-            releaseInputState()
-            withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
-                dockFolded = true
-            }
-        } label: {
-            Image(systemName: chevron)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: DockLayout.orbSize, height: DockLayout.orbSize)
-                .remoteSurface(Circle(), interactive: true)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(mobileActionLabel("收起控制栏", "Hide the controls"))
-        .accessibilityIdentifier("stream.fold")
-    }
-
+    /// Single persistent 44×44 control that serves as both the draggable orb (when folded) and
+    /// the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
     @ViewBuilder
-    private func landscapeDockOrb(_ dock: DockLayout, in size: CGSize, edges: EdgeInsets) -> some View {
+    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, in size: CGSize, edges: EdgeInsets) -> some View {
         let orbSize = DockLayout.orbSize
         let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom)
         let spanX = max(1, bounds.maxX - bounds.minX)
         let spanY = max(1, bounds.maxY - bounds.minY)
-        let baseOrigin = dock.fold?.origin ?? CGPoint(x: bounds.minX, y: bounds.minY)
+        let baseOrigin = fold.origin
+        let activeOffset = dockFolded ? dockOrbDragOffset : .zero
         let resolved = DockLayout.resolveOrbOrigin(
-            rawX: baseOrigin.x + dockOrbDragOffset.width,
-            rawY: baseOrigin.y + dockOrbDragOffset.height,
+            rawX: baseOrigin.x + activeOffset.width,
+            rawY: baseOrigin.y + activeOffset.height,
             in: size,
             bottom: edges.bottom,
-            cutoutRect: dock.cutoutRect
+            cutoutRect: expandedDock.cutoutRect
         )
+        let symbol = dockFolded ? "switch.2" : collapseChevron(bar: expandedDock.bar, fold: fold)
+        let label = dockFolded
+            ? mobileActionLabel("展开控制栏", "Show the controls")
+            : mobileActionLabel("收起控制栏", "Hide the controls")
 
         Button {
-            guard !dockOrbDragging else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            releaseInputState()
-            withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
-                dockFolded = false
+            if dockFolded {
+                guard !dockOrbDragging else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                releaseInputState()
+                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                    dockFolded = false
+                }
+            } else {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                closePanel()
+                releaseInputState()
+                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                    dockFolded = true
+                }
             }
         } label: {
-            Image(systemName: "switch.2")
-                .font(.system(size: 17, weight: .semibold))
+            Image(systemName: symbol)
+                .font(.system(size: dockFolded ? 17 : 15, weight: .semibold))
                 .foregroundStyle(Color.primary)
                 .frame(width: orbSize, height: orbSize)
                 .remoteSurface(Circle(), interactive: true)
-                .scaleEffect(dockOrbDragging ? 1.08 : 1.0)
+                .scaleEffect(dockFolded && dockOrbDragging ? 1.08 : 1.0)
+                .animation(.easeOut(duration: 0.16), value: dockFolded)
                 .animation(.easeOut(duration: 0.14), value: dockOrbDragging)
                 .contentShape(Circle())
         }
@@ -1668,16 +1676,18 @@ struct StreamView: View {
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
                 .onChanged { value in
+                    guard dockFolded else { return }
                     dockOrbDragging = true
                     dockOrbDragOffset = value.translation
                 }
                 .onEnded { value in
+                    guard dockFolded else { return }
                     let final = DockLayout.resolveOrbOrigin(
                         rawX: baseOrigin.x + value.translation.width,
                         rawY: baseOrigin.y + value.translation.height,
                         in: size,
                         bottom: edges.bottom,
-                        cutoutRect: dock.cutoutRect
+                        cutoutRect: expandedDock.cutoutRect
                     )
                     dockOrbXFraction = Double((final.x - bounds.minX) / spanX)
                     dockOrbYFraction = Double((final.y - bounds.minY) / spanY)
@@ -1685,7 +1695,7 @@ struct StreamView: View {
                     dockOrbDragging = false
                 }
         )
-        .accessibilityLabel(mobileActionLabel("展开控制栏", "Show the controls"))
+        .accessibilityLabel(label)
         .accessibilityIdentifier("stream.fold")
     }
 
@@ -2797,6 +2807,18 @@ struct StreamView: View {
 }
 
 /// Puts a view into a rectangle of the enclosing window.
+private struct UnfoldTransitionModifier: ViewModifier {
+    let x: CGFloat
+    let y: CGFloat
+    let anchor: UnitPoint
+    let opacity: Double
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: x, y: y, anchor: anchor)
+            .opacity(opacity)
+    }
+}
+
 private struct Placed: ViewModifier {
     let rect: CGRect
     init(_ rect: CGRect) { self.rect = rect }
