@@ -1209,8 +1209,12 @@ struct StreamView: View {
     @State private var tutorialLeftClickToken = 0
     @State private var tutorialRightClickToken = 0
     @State private var tutorialScrollToken = 0
+    @State private var tutorialMoveToken = 0
+    @State private var tutorialDragToken = 0
     @State private var tutorialFilterToken = 0
     @State private var tutorialKeyboardToken = 0
+    @State private var tutorialThreeFingerToken = 0
+    @State private var tutorialLeftHeld = false
     @State private var tutorialFrames: [String: CGRect] = [:]
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
@@ -1474,14 +1478,17 @@ struct StreamView: View {
                         leftClickToken: tutorialLeftClickToken,
                         rightClickToken: tutorialRightClickToken,
                         scrollToken: tutorialScrollToken,
+                        moveToken: tutorialMoveToken,
+                        dragToken: tutorialDragToken,
                         filterToken: tutorialFilterToken,
                         keyboardToken: tutorialKeyboardToken,
+                        threeFingerToken: tutorialThreeFingerToken,
                         measuredFrames: tutorialFrames
                     ),
                     onClosePanel: { closePanel() },
-                    onSelectFullTrackpad: {
-                        options.touchMode = .fullTrackpad
-                        savedTouchMode = TouchControlMode.fullTrackpad.rawValue
+                    onSetTouchMode: { mode in
+                        options.touchMode = mode
+                        savedTouchMode = mode.rawValue
                     },
                     onFinish: {
                         tutorialCompleted = true
@@ -2469,11 +2476,23 @@ struct StreamView: View {
         if showingTutorial {
             for ev in events {
                 switch ev {
-                case .mouseButton(let pressed, let button) where pressed:
-                    if button == 1 { tutorialLeftClickToken &+= 1 }
-                    else if button == 3 { tutorialRightClickToken &+= 1 }
+                case .mouseButton(let pressed, let button):
+                    if button == 1 {
+                        tutorialLeftHeld = pressed
+                        if pressed { tutorialLeftClickToken &+= 1 }
+                    } else if button == 3 && pressed {
+                        tutorialRightClickToken &+= 1
+                    }
+                case .mouseMoveRel(let dx, let dy) where dx != 0 || dy != 0:
+                    tutorialMoveToken &+= 1
+                    if tutorialLeftHeld { tutorialDragToken &+= 1 }
+                case .mouseMoveAbs:
+                    tutorialMoveToken &+= 1
+                    if tutorialLeftHeld { tutorialDragToken &+= 1 }
                 case .highResScroll(let dv, let dh) where dv != 0 || dh != 0:
                     tutorialScrollToken &+= 1
+                case .keyboard(_, let down, _) where down && !systemKeyboardActive:
+                    tutorialThreeFingerToken &+= 1
                 default:
                     break
                 }

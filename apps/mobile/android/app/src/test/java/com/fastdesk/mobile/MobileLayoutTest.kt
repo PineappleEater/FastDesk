@@ -444,5 +444,23 @@ class MobileLayoutTest {
                 }
             }
         }
+        for ((dims, top, bottom) in portraitSizes) {
+            val (w, h) = dims
+            val d = DockLayout(w, h, false, 0f, bottom, mouseKey = true, folded = false, top = top, showAllDisplays = true)
+            val emptyCard = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, emptyList(), minOf(316f, w - 48f), 150f, preferTop = true)
+            assertEquals("portrait preferTop empty should dock at top", maxOf(top, 8f) + 48f, emptyCard.top, 0.01f)
+            assertTrue("portrait preferTop should leave center clear: $emptyCard", emptyCard.bottom <= h * 0.5f)
+            val barCard = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, listOf(d.bar!!), minOf(316f, w - 48f), 150f, preferTop = true)
+            assertFalse("portrait preferTop bar overlap", barCard.overlaps(d.bar!!))
+            assertTrue("portrait preferTop bar card blocked center: $barCard", barCard.bottom <= h * 0.5f)
+        }
+        for ((w, h, depth) in landscapeSizes) {
+            val d = DockLayout(w, h, true, depth, 21f, mouseKey = true, folded = false, housingRight = 0f, rightScrollBezel = true, showAllDisplays = true)
+            val emptyCard = TutorialCardLayout.place(w, h, 0f, 21f, depth, 0f, true, emptyList(), minOf(284f, maxOf(226f, w * 0.31f)), 150f, preferTop = true)
+            assertTrue("landscape preferTop empty should dock at top band: $emptyCard", emptyCard.top == 12f || emptyCard.top == 56f)
+            val lkCard = TutorialCardLayout.place(w, h, 0f, 21f, depth, 0f, true, listOf(d.leftKey!!), minOf(284f, maxOf(226f, w * 0.31f)), 150f, preferTop = true)
+            assertFalse("landscape preferTop leftKey overlap", lkCard.overlaps(d.leftKey!!))
+            assertTrue("landscape preferTop leftKey card drifted down: $lkCard", lkCard.top <= 120f)
+        }
     }
 }

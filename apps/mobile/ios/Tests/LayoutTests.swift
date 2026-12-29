@@ -648,5 +648,25 @@ enum LayoutTests {
             }
         }
         print("Verified \(panelChecks) Tutorial open-panel non-overlap checks")
+
+        var topChecks = 0
+        for (size, top, bottom) in portraitSizes {
+            let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0, bottom: bottom, mouseKey: true, folded: false, top: top, showAllDisplays: true)
+            let emptyCard = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [], preferredSize: CGSize(width: min(316, size.width - 48), height: 150), preferTop: true)
+            precondition(emptyCard.minY == max(top, 8) + 48, "portrait preferTop empty card should dock at top: \(emptyCard)")
+            precondition(emptyCard.maxY <= size.height * 0.5, "portrait preferTop card should leave center desktop clear: \(emptyCard) vs \(size)")
+            let barCard = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [d.bar!], preferredSize: CGSize(width: min(316, size.width - 48), height: 150), preferTop: true)
+            precondition(!barCard.intersects(d.bar!) && barCard.maxY <= size.height * 0.5, "portrait preferTop bar card blocked center: \(barCard)")
+            topChecks += 1
+        }
+        for (size, depth) in landscapeSizes {
+            let d = DockLayout(in: size, landscape: true, housingLeft: depth, housingRight: 0, bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false, top: 0, showAllDisplays: true)
+            let emptyCard = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: [], preferredSize: CGSize(width: min(284, max(226, size.width * 0.31)), height: 150), preferTop: true)
+            precondition(emptyCard.minY == 12 || emptyCard.minY == 56, "landscape preferTop empty card should dock at top band: \(emptyCard)")
+            let lkCard = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: [d.leftKey!], preferredSize: CGSize(width: min(284, max(226, size.width * 0.31)), height: 150), preferTop: true)
+            precondition(!lkCard.intersects(d.leftKey!) && lkCard.minY <= 120, "landscape preferTop leftKey card drifted down: \(lkCard)")
+            topChecks += 1
+        }
+        print("Verified \(topChecks) Tutorial preferTop checks")
     }
 }

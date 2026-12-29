@@ -440,8 +440,12 @@ fun StreamScreen(
     var tutorialLeftClickToken by remember { mutableIntStateOf(0) }
     var tutorialRightClickToken by remember { mutableIntStateOf(0) }
     var tutorialScrollToken by remember { mutableIntStateOf(0) }
+    var tutorialMoveToken by remember { mutableIntStateOf(0) }
+    var tutorialDragToken by remember { mutableIntStateOf(0) }
     var tutorialFilterToken by remember { mutableIntStateOf(0) }
     var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
+    var tutorialThreeFingerToken by remember { mutableIntStateOf(0) }
+    var tutorialLeftHeld by remember { mutableStateOf(false) }
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val tutorialFrames = remember { mutableStateMapOf<String, Rect>() }
     fun recordAnchor(key: String, coords: LayoutCoordinates) {
@@ -748,11 +752,21 @@ fun StreamScreen(
         if (showTutorial) {
             for (ev in events) {
                 when (ev.kind) {
-                    "mouse_button" -> if (ev.action == BUTTON_ACTION_PRESS) {
-                        if (ev.button == BUTTON_LEFT) tutorialLeftClickToken += 1
-                        else if (ev.button == BUTTON_RIGHT) tutorialRightClickToken += 1
+                    "mouse_button" -> {
+                        if (ev.button == BUTTON_LEFT) {
+                            val down = ev.action == BUTTON_ACTION_PRESS
+                            tutorialLeftHeld = down
+                            if (down) tutorialLeftClickToken += 1
+                        } else if (ev.button == BUTTON_RIGHT && ev.action == BUTTON_ACTION_PRESS) {
+                            tutorialRightClickToken += 1
+                        }
+                    }
+                    "mouse_move_rel", "mouse_move_abs" -> {
+                        tutorialMoveToken += 1
+                        if (tutorialLeftHeld) tutorialDragToken += 1
                     }
                     "scroll", "high_res_scroll", "hscroll" -> tutorialScrollToken += 1
+                    "keyboard" -> if (ev.down && !systemKeyboardActive) tutorialThreeFingerToken += 1
                 }
             }
         }
@@ -3120,14 +3134,17 @@ fun StreamScreen(
                     leftClickToken = tutorialLeftClickToken,
                     rightClickToken = tutorialRightClickToken,
                     scrollToken = tutorialScrollToken,
+                    moveToken = tutorialMoveToken,
+                    dragToken = tutorialDragToken,
                     filterToken = tutorialFilterToken,
                     keyboardToken = tutorialKeyboardToken,
+                    threeFingerToken = tutorialThreeFingerToken,
                     measuredFrames = tutorialFrames.toMap()
                 ),
                 onClosePanel = { panel = null },
-                onSelectFullTrackpad = {
-                    options = options.copy(touchMode = TouchControlMode.FULL_TRACKPAD)
-                    prefs.edit().putInt("remote.touch.layout", TouchControlMode.FULL_TRACKPAD.code).apply()
+                onSetTouchMode = { mode ->
+                    options = options.copy(touchMode = mode)
+                    prefs.edit().putInt("remote.touch.layout", mode.code).apply()
                 },
                 onFinish = {
                     tutorialCompleted = true
