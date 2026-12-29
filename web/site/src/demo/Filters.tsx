@@ -86,15 +86,20 @@ export function Filters({ lang, theme }: { lang: Lang; theme: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const draw = useRef<Draw | null>(null);
   const [ready, setReady] = useState(0);
+  const [source, setSource] = useState<"desk" | "game">("desk");
   const [mode, setMode] = useState(4);
   const [strength, setStrength] = useState(65);
-  const picture = `/shots/desk-${lang}-${theme}.webp`;
+  const picture = source === "game" ? "/shots/game-coast.webp" : `/shots/desk-${lang}-${theme}.webp`;
   const image = useRef<HTMLImageElement>(null);
   const load = () => {
-    draw.current = prepare(canvas.current!, image.current!);
+    if (!canvas.current || !image.current || !image.current.naturalWidth) return;
+    draw.current = prepare(canvas.current, image.current);
     setReady((n) => n + 1);
   };
-  useEffect(() => { if (image.current!.complete && image.current!.naturalWidth) load(); }, [picture]);
+  useEffect(() => {
+    draw.current = null;
+    if (image.current?.complete && image.current.naturalWidth) load();
+  }, [picture]);
   useEffect(() => draw.current?.(mode, strength / 100), [mode, strength, ready]);
   return (
     <div className="filters">
@@ -105,6 +110,11 @@ export function Filters({ lang, theme }: { lang: Lang; theme: string }) {
       <div className="filters-text">
         <h3>{c.title}</h3>
         <p>{c.body}</p>
+        <div className="tabs filter-sources" role="group" aria-label={c.sourceLabel}>
+          {(["desk", "game"] as const).map((id, i) => (
+            <button key={id} type="button" aria-pressed={source === id} onClick={() => setSource(id)}>{c.sources[i]}</button>
+          ))}
+        </div>
         <div className="choices" role="group" aria-label={c.label}>
           {c.names.map((name, i) => <button key={name} type="button" aria-pressed={i === mode} onClick={() => setMode(i)}>{name}</button>)}
         </div>

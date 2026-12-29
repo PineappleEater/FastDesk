@@ -7,7 +7,7 @@ import { Finger, Picture, PhoneFrame, shot } from "./Phone";
 
 /* One phone for each way to control the computer. Every step says how long it stays and which gesture it shows. */
 
-type SceneProps = { lang: Lang; playing: boolean; show: (gesture: number) => void };
+type SceneProps = { lang: Lang; theme: "light" | "dark"; playing: boolean; show: (gesture: number) => void };
 type Beat = readonly [ms: number, gesture: number];
 const times = (beats: readonly Beat[]) => beats.map((b) => b[0]);
 const title = (lang: Lang) => ({ web: lang === "zh" ? "浏览器" : "Browser", sheet: lang === "zh" ? "十二月开支" : "December expenses" });
@@ -22,7 +22,7 @@ function useBeats(beats: readonly Beat[], list: readonly number[], playing: bool
 // Slide to scroll, tap and hold to select a sentence, tap the game in the taskbar.
 const DIRECT: readonly Beat[] = [[700, -1], [380, 0], [750, 0], [650, 0], [600, 1], [150, 1], [170, 1], [1150, 1], [1100, 1], [650, 2], [200, 2], [1900, 2], [500, -1]];
 const DIRECT_MS = times(DIRECT);
-function Direct({ lang, playing, show }: SceneProps) {
+function Direct({ lang, theme, playing, show }: SceneProps) {
   const step = useBeats(DIRECT, DIRECT_MS, playing, 8, show);
   const root = useRef<HTMLDivElement>(null);
   const [line, setLine] = useState({ from: [40, 330], to: [380, 350], top: 270 });
@@ -48,7 +48,7 @@ function Direct({ lang, playing, show }: SceneProps) {
         </Picture>
         <span className={`p-copy ${step === 8 ? "on" : ""}`} style={{ top: line.top - 66 }}>{lang === "zh" ? "复制" : "Copy"}</span>
       </div>
-      <img className="p-ui" src={shot(`ui-touch-${lang}-light`)} alt="" loading="lazy" />
+      <img className="p-ui" src={shot(`ui-touch-${lang}-${theme}`)} alt="" loading="lazy" />
       <span className={`finger ${(step >= 1 && step <= 2) || (step >= 4 && step <= 7) || step === 9 || step === 10 ? "on" : ""} ${[2, 5, 7, 10].includes(step) ? "down" : ""} ${step === 7 ? "slow" : ""}`} style={{ translate: `${x}px ${y}px` }} />
     </>
   );
@@ -57,7 +57,7 @@ function Direct({ lang, playing, show }: SceneProps) {
 // Move on the pad, press the left key, move again, press the right key, scroll with the strip.
 const PAD: readonly Beat[] = [[700, -1], [350, 0], [850, 0], [320, 1], [260, 1], [260, 1], [900, 1], [350, 0], [800, 0], [350, 1], [260, 1], [260, 1], [1400, 1], [450, 2], [800, 2], [350, 2], [800, 2], [850, 2], [350, -1]];
 const PAD_MS = times(PAD);
-function Pad({ lang, playing, show }: SceneProps) {
+function Pad({ lang, theme, playing, show }: SceneProps) {
   const step = useBeats(PAD, PAD_MS, playing, 12, show);
   const names = title(lang);
   const sheet = step >= 6 && step <= 17;
@@ -74,7 +74,7 @@ function Pad({ lang, playing, show }: SceneProps) {
         <Menu lang={lang} x={182} y={204} on={step === 12} />
       </Picture>
       <Cursor className={left || right ? "press" : ""} x={pointer[0]} y={pointer[1]} />
-      <img className="p-ui" src={shot(`ui-pad-${lang}-light`)} alt="" loading="lazy" />
+      <img className="p-ui" src={shot(`ui-pad-${lang}-${theme}`)} alt="" loading="lazy" />
       <span className={`m-key ${left || right ? "on" : ""} ${right ? "right" : ""}`} />
       <Finger x={finger[0]} y={finger[1]} on={(step >= 1 && step <= 11 && step !== 6) || (step >= 13 && step <= 16)} down={[2, 4, 5, 8, 10, 11, 14, 16].includes(step)} />
     </>
@@ -84,7 +84,7 @@ function Pad({ lang, playing, show }: SceneProps) {
 // The finger stays low while the pointer reaches a small icon at the top.
 const FULL: readonly Beat[] = [[700, -1], [400, 0], [1000, 0], [450, 1], [200, 1], [1500, 1], [400, 0], [850, 0], [450, 2], [220, 2], [2000, 2], [500, -1]];
 const FULL_MS = times(FULL);
-function Full({ lang, playing, show }: SceneProps) {
+function Full({ lang, theme, playing, show }: SceneProps) {
   const step = useBeats(FULL, FULL_MS, playing, 10, show);
   const names = title(lang);
   const finger = step < 2 || step === 11 ? [130, 730] : step < 6 ? [280, 560] : step === 6 ? [270, 560] : [210, 640];
@@ -98,7 +98,7 @@ function Full({ lang, playing, show }: SceneProps) {
         <Menu lang={lang} x={161} y={204} on={step === 10} />
       </Picture>
       <Cursor className={step === 4 || step === 9 ? "press" : ""} x={pointer[0]} y={pointer[1]} />
-      <img className="p-ui" src={shot(`ui-touch-${lang}-light`)} alt="" loading="lazy" />
+      <img className="p-ui" src={shot(`ui-touch-${lang}-${theme}`)} alt="" loading="lazy" />
       <Finger x={finger[0]} y={finger[1]} on={step >= 1 && step <= 9 && step !== 3 && step !== 5} down={[2, 4, 7, 9].includes(step)} />
       <Finger x={finger[0] + 66} y={finger[1] - 34} on={two} down={step === 9} />
     </>
@@ -112,12 +112,12 @@ export const MODES: ModeId[] = ["direct", "pad", "full"];
 export const useModes = (playing: boolean) => useRounds(MODES, LENGTH, playing);
 
 /** One phone that shows all three modes; only the chosen one is visible. */
-export function ModePhone({ lang, active, playing, show }: { lang: Lang; active: ModeId; playing: boolean; show: (gesture: number) => void }) {
+export function ModePhone({ lang, theme, active, playing, show }: { lang: Lang; theme: "light" | "dark"; active: ModeId; playing: boolean; show: (gesture: number) => void }) {
   return (
-    <PhoneFrame>
+    <PhoneFrame night={theme === "dark"}>
       {MODES.map((id) => {
         const Scene = SCENE[id];
-        return <div key={id} className={`m-scene ${id === active ? "on" : ""}`}><Scene lang={lang} playing={playing && id === active} show={id === active ? show : quiet} /></div>;
+        return <div key={id} className={`m-scene ${id === active ? "on" : ""}`}><Scene lang={lang} theme={theme} playing={playing && id === active} show={id === active ? show : quiet} /></div>;
       })}
     </PhoneFrame>
   );

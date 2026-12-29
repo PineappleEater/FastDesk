@@ -46,27 +46,27 @@ export function Page({ lang, marked = 0, scroll = 0 }: Props & { marked?: number
   const t = pick(lang);
   return (
     <>
-      <div className="d-url">←&nbsp; →<span>travel.example.com/{t("丹霞", "danxia")}</span></div>
+      <div className="d-url">←&nbsp; →<span>atlas.example.com/{t("暮色", "twilight")}</span></div>
       <div className="d-doc">
         <div className="d-page" style={{ transform: `translateY(${-scroll}px)` }}>
           <div className="d-photo top" />
-          <h4>{t("张掖七彩丹霞", "The painted hills of Zhangye")}</h4>
+          <h4>{t("暮色中的层叠山脊", "Layered Ridges at Twilight")}</h4>
           <small>{t("更新于 12 月 20 日", "Updated 20 December")}</small>
-          <p>{t("彩色的砂岩和矿物层层堆积，随后被抬升，又经过风和雨水的雕刻，形成红、黄、白相间的山体。", "Layers of colored sandstone and minerals were lifted up, then carved by wind and rain into bands of red, yellow and white.")}</p>
-          <h5>{t("最佳时间", "When to go")}</h5>
-          <p><mark style={{ backgroundSize: `${marked * 100}% 100%` }}>{t("六月到九月最合适，雨后初晴和日落前后的颜色最鲜艳。", "June to September is best. Colors are strongest after rain and around sunset.")}</mark></p>
+          <p>{t("日落之后，低空散射的珊瑚红与洋红霞光掠过远近交错的山脊，近处山谷则沉入深邃的紫罗兰色暮影。", "After sunset, low coral and magenta light grazes the intersecting ridges while nearer valleys settle into deep violet shadow.")}</p>
+          <h5>{t("光线层次", "Layers of light")}</h5>
+          <p><mark style={{ backgroundSize: `${marked * 100}% 100%` }}>{t("日落后十五到三十分钟内，天际会同时呈现琥珀金、绯红与暮紫色渐变。", "Fifteen to thirty minutes after sundown, the horizon holds amber, crimson and deep violet at once.")}</mark></p>
           <div className="d-photos"><div className="d-photo a" /><div className="d-photo b" /></div>
-          <h5>{t("游览路线", "Getting around")}</h5>
-          <p>{t("景区内有观光车，沿途停靠多个观景台。从停靠点步行到台顶，大约需要十到二十分钟。", "Shuttle buses stop at several viewing platforms. The walk up from each stop takes ten to twenty minutes.")}</p>
+          <h5>{t("取景位置", "Viewpoint")}</h5>
+          <p>{t("选择朝西的高处山垭，用中长焦压缩远近四五重山脉的交错轮廓。", "From a west-facing pass, a short telephoto lens compresses four or five overlapping ridgelines into clean planes.")}</p>
           <div className="d-photo c" />
-          <h5>{t("拍摄建议", "Taking pictures")}</h5>
-          <p>{t("使用偏振镜压低天空亮度，山体的条纹会更清晰。", "A polarizing filter darkens the sky and brings out the bands in the rock.")}</p>
-          <h5>{t("随身物品", "What to bring")}</h5>
+          <h5>{t("曝光控制", "Exposure")}</h5>
+          <p>{t("以天际亮部为准略微欠曝，能够保留云层的洋红过渡与暗部山体的层次。", "Exposing slightly for the bright sky preserves the magenta cloud gradients and deep violet separation in the hills.")}</p>
+          <h5>{t("随行装备", "Field gear")}</h5>
           <table><tbody>
-            <tr><th>{t("物品", "Item")}</th><th>{t("用途", "Why")}</th></tr>
-            <tr><td>{t("饮用水", "Water")}</td><td>{t("沿途补给较少", "Few shops on the way")}</td></tr>
-            <tr><td>{t("防晒帽", "Hat")}</td><td>{t("观景台没有遮挡", "No shade on the platforms")}</td></tr>
-            <tr><td>{t("外套", "Jacket")}</td><td>{t("日落后降温明显", "Cold after sunset")}</td></tr>
+            <tr><th>{t("装备", "Item")}</th><th>{t("用途", "Why")}</th></tr>
+            <tr><td>{t("中长焦镜头", "Telephoto lens")}</td><td>{t("压缩远近山脊层次", "Compresses distant ridges")}</td></tr>
+            <tr><td>{t("三脚架", "Tripod")}</td><td>{t("暮色慢门长曝光", "Slow shutter at dusk")}</td></tr>
+            <tr><td>{t("渐变滤镜", "Graduated filter")}</td><td>{t("平衡天际与山谷光比", "Balances sky and valley")}</td></tr>
           </tbody></table>
           <div className="d-photo d" />
         </div>

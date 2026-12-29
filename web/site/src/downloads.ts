@@ -5,10 +5,10 @@ export type PlatformKind = "mac" | "windows" | "android" | "ios";
 const RELEASES = "https://github.com/PineappleEater/FastDesk/releases/latest/download";
 export const REPO = "https://github.com/PineappleEater/FastDesk";
 
-// Set to the real Apple TestFlight Public Link (`https://testflight.apple.com/join/<code>`)
-// once Beta App Review approves external testing. Leave empty until live so the site never
-// publishes a broken or fabricated URL.
-const RAW_TESTFLIGHT_URL = (import.meta.env.VITE_IOS_TESTFLIGHT_URL ?? "").trim();
+// Default to the live Apple TestFlight Public Link (`https://testflight.apple.com/join/6UjqsMYy`).
+// VITE_IOS_TESTFLIGHT_URL may override it at build time.
+const DEFAULT_TESTFLIGHT_URL = "https://testflight.apple.com/join/6UjqsMYy";
+const RAW_TESTFLIGHT_URL = (import.meta.env.VITE_IOS_TESTFLIGHT_URL ?? DEFAULT_TESTFLIGHT_URL).trim();
 export const IOS_TESTFLIGHT_URL = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9_-]+$/.test(RAW_TESTFLIGHT_URL)
   ? RAW_TESTFLIGHT_URL
   : "";
@@ -42,8 +42,8 @@ export const DOWNLOADS: DownloadItem[] = [
     button: { zh: "下载 macOS 版", en: "Download for macOS" },
     needs: { zh: "macOS 13 及以上，Apple 芯片", en: "macOS 13 or later, Apple silicon" },
     note: {
-      zh: "尚未经过 Apple 公证，首次打开时请在“系统设置 → 隐私与安全性”中选择允许。",
-      en: "Not notarized by Apple yet. On first launch, allow it in System Settings → Privacy & Security.",
+      zh: "已通过 Apple 开发者签名与公证，下载后直接打开。",
+      en: "Signed and notarized by Apple. Open directly after downloading.",
     },
   },
   {
