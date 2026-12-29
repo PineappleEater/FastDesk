@@ -1,21 +1,24 @@
 import CoreGraphics
 import Foundation
 
-/// Places the five controls beside a running desktop, never over it. They are a row at
-/// the bottom in portrait and a column at the left in landscape, in the same order.
+/// Places the five controls for a running desktop: a bottom row in portrait, and a
+/// floating top-left horizontal bar (folding into a draggable orb) in landscape with the
+/// left mouse key preserved in the bottom-left area.
 struct DockLayout {
-    /// The row or column of buttons. Nil while typing or folded away.
+    /// The horizontal row of five buttons. Nil while typing or folded into the orb.
     let bar: CGRect?
-    /// The left mouse key under the column.
+    /// The left mouse key in the bottom-left area in landscape.
     let leftKey: CGRect?
-    /// Folds the column away and brings it back. Landscape only.
+    /// Collapse button next to the top-left bar when expanded, or default top-left orb frame when folded. Landscape only.
     let fold: CGRect?
-    /// The rest of the window, for the picture and the pad.
+    /// The desktop canvas area (stays constant whether the landscape bar is expanded or folded).
     let canvas: CGRect
-    /// The area a panel may use. It rests against the bar.
+    /// The area a panel may use. Rests above the bar in portrait and below the top-left bar in landscape.
     let panel: CGRect
 
     static let thickness: CGFloat = 56
+    static let landscapeBarHeight: CGFloat = 48
+    static let orbSize: CGFloat = 44
     private static let gap: CGFloat = 8
 
     /// `housing` is the depth of a camera on the left edge, `bottom` the home indicator.
@@ -38,27 +41,39 @@ struct DockLayout {
             panel = CGRect(x: (all.width - wide) / 2, y: 12, width: wide, height: max(1, y - gap - 12))
             return
         }
+        // Landscape: top-left horizontal 5-button bar (folds into a draggable orb) + bottom-left mouse key.
+        let x = max(gap, housing)
+        let topY: CGFloat = 10
+        let barH = Self.landscapeBarHeight
+        let orb = Self.orbSize
+        let bottomMargin = max(gap, bottom - 10)
+        let availForKey = max(0, all.height - (topY + barH + gap) - bottomMargin)
+        let hasKey = mouseKey && availForKey >= 56
+        let keyHeight = hasKey ? min(120, availForKey) : 0
+        leftKey = hasKey
+            ? CGRect(x: x, y: all.height - bottomMargin - keyHeight, width: Self.thickness, height: keyHeight)
+            : nil
+        let canvasLeft = hasKey ? min(x + Self.thickness + gap, all.width - 1) : 0
+        canvas = CGRect(x: canvasLeft, y: 0, width: all.width - canvasLeft, height: all.height)
+
+        let panelY = topY + barH + gap
+        let panelX = max(x, canvasLeft)
+        panel = CGRect(
+            x: panelX,
+            y: panelY,
+            width: max(1, min(all.width - panelX - 12, 420)),
+            height: max(1, all.height - panelY - 12)
+        )
+
         if folded {
-            // Below the camera, above the corner where Windows keeps its Start button.
-            fold = CGRect(x: 0, y: min(all.height - 44, all.height * 0.78 - 22), width: 44, height: 44)
-            (bar, leftKey, canvas, panel) = (nil, nil, all, all)
+            bar = nil
+            fold = CGRect(x: x, y: topY, width: orb, height: orb)
             return
         }
-        // The column, the mouse key and the fold button stand together in the middle of the edge.
-        let margin: CGFloat = 16
-        let x = max(gap, housing)
-        let room = max(1, all.height - margin - 4 - 44 - gap)
-        let hasKey = mouseKey && room >= 228 + gap + 60
-        let height = min(hasKey ? 258 : 288, hasKey ? room - gap - 60 : room)
-        let keyHeight = hasKey ? min(120, room - height - gap) : 0
-        let group = height + (hasKey ? gap + keyHeight : 0)
-        let y = max(margin, min((all.height - group) / 2, margin + room - group))
-        let column = CGRect(x: x, y: y, width: Self.thickness, height: height)
-        bar = column
-        leftKey = hasKey ? CGRect(x: x, y: column.maxY + gap, width: Self.thickness, height: keyHeight) : nil
-        fold = CGRect(x: x, y: y + group + 4, width: Self.thickness, height: 44)
-        let left = min(column.maxX + gap, all.width - 1)
-        canvas = CGRect(x: left, y: 0, width: all.width - left, height: all.height)
-        panel = CGRect(x: left, y: 12, width: max(1, min(all.width - left - 12, 420)), height: max(1, all.height - 24))
+        let collapseGap: CGFloat = 6
+        let maxBarW = max(1, all.width - x - collapseGap - orb - gap)
+        let barW = min(maxBarW, 268)
+        bar = CGRect(x: x, y: topY, width: barW, height: barH)
+        fold = CGRect(x: x + barW + collapseGap, y: topY + (barH - orb) / 2, width: orb, height: orb)
     }
 }

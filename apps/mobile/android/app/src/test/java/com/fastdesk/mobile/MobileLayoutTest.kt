@@ -127,7 +127,7 @@ class MobileLayoutTest {
         }
     }
 
-    /** The controls stay on screen, apart from each other and off the picture. */
+    /** The controls stay on screen, apart from each other and off the panel. */
     @Test fun dockNeverCoversThePicture() {
         fun Rect.holds(other: Rect) = left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
         for ((w, h) in listOf(320f to 548f, 360f to 740f, 411f to 860f, 800f to 1180f,
@@ -139,20 +139,34 @@ class MobileLayoutTest {
                 val bar = dock.bar!!
                 val parts = listOfNotNull(bar, dock.leftKey, dock.fold)
                 assertEquals(wide, dock.fold != null)
-                // Phones 360 dp wide still get their mouse key.
-                assertEquals(mouseKey && wide && h >= 360f, dock.leftKey != null)
+                assertEquals(mouseKey && wide, dock.leftKey != null)
                 parts.forEachIndexed { index, part ->
                     assertTrue("$w x $h $part", screen.holds(part) && part.width >= 44f && part.height >= 44f)
-                    assertFalse("$w x $h $part", part.overlaps(dock.canvas) || part.overlaps(dock.panel))
+                    assertFalse("$w x $h $part", part.overlaps(dock.panel))
+                    if (!wide) assertFalse("$w x $h $part", part.overlaps(dock.canvas))
                     parts.drop(index + 1).forEach { assertFalse("$w x $h", part.overlaps(it)) }
                 }
-                assertTrue(((if (wide) bar.height else bar.width) - 8f) / 5 >= if (wide && h < 400f) 44f else 48f)
-                if (!wide) assertEquals(w / 2, bar.center.x, 0.01f)
-                assertTrue(bar.left >= housing && screen.holds(dock.panel) && screen.holds(dock.canvas))
+                // Both portrait and landscape bars are horizontal five-button strips.
+                assertTrue(((bar.width - 8f) / 5f) >= 44f)
+                if (!wide) {
+                    assertEquals(w / 2, bar.center.x, 0.01f)
+                } else {
+                    assertTrue(bar.left >= housing && bar.top <= 16f)
+                    assertTrue(dock.fold!!.left > bar.right)
+                    dock.leftKey?.let { key ->
+                        assertFalse(key.overlaps(dock.canvas))
+                        assertTrue(key.bottom > h * 0.6f)
+                    }
+                }
+                assertTrue(screen.holds(dock.panel) && screen.holds(dock.canvas))
 
                 val folded = DockLayout(w, h, wide, housing, 24f, mouseKey, folded = true)
-                assertEquals(wide, folded.canvas == screen)
-                assertTrue(folded.leftKey == null && folded.fold.let { it == null || screen.holds(it) })
+                assertEquals(dock.canvas, folded.canvas)
+                if (wide) {
+                    assertNull(folded.bar)
+                    assertTrue(folded.fold != null && screen.holds(folded.fold!!))
+                    assertEquals(mouseKey, folded.leftKey != null)
+                }
                 val typing = DockLayout(w, h, wide, housing, 24f, mouseKey, typing = true)
                 assertTrue(typing.bar == null && typing.fold == null && typing.canvas == screen)
             }

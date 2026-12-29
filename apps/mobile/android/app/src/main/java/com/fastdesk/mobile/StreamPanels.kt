@@ -52,8 +52,8 @@ internal enum class StreamPanel(private val zh: String, private val en: String) 
     val title: String get() = words(zh, en)
 }
 
-/** The five controls of a running desktop. The two on the left change what you see, the two
- * on the right change how you work. The control center sits between them. */
+/** The five controls of a running desktop: horizontal at the bottom in portrait and
+ * horizontal at the top-left in landscape, in the same order. */
 @Composable
 internal fun StreamDock(
     landscape: Boolean, ready: Boolean, open: StreamPanel?, toggle: (StreamPanel) -> Unit,
@@ -71,19 +71,20 @@ internal fun StreamDock(
             .clickable(ready, role = Role.Button) { press(action) }
             .semantics { contentDescription = title; selected = active }.padding(horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, null, Modifier.size(if (landscape) 23.dp else 22.dp), tint = color)
+            Icon(icon, null, Modifier.size(if (landscape) 20.dp else 22.dp), tint = color)
             if (!landscape) FitText(title, MaterialTheme.typography.labelMedium, color = color)
         }
     }
     val center: @Composable (Modifier) -> Unit = { slot ->
         val active = open == StreamPanel.CONTROLS
+        val circleMax = if (landscape) 38.dp else 48.dp
         Box(slot, contentAlignment = Alignment.Center) {
-            Box(Modifier.sizeIn(maxWidth = 48.dp, maxHeight = 48.dp).aspectRatio(1f).clip(CircleShape)
+            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f).clip(CircleShape)
                 .background(if (active) scheme.primary else scheme.onSurface.copy(alpha = .12f))
                 .clickable(role = Role.Button) { press { toggle(StreamPanel.CONTROLS) } }
                 .semantics { contentDescription = StreamPanel.CONTROLS.title; selected = active },
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Tune, null, Modifier.size(22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
+                Icon(Icons.Outlined.Tune, null, Modifier.size(if (landscape) 19.dp else 22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
             }
         }
     }
@@ -97,8 +98,7 @@ internal fun StreamDock(
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1f))) {
-        if (landscape) Column(modifier.glass(CircleShape).padding(vertical = 4.dp)) { items(Modifier.weight(1f).fillMaxWidth()) }
-        else Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) { items(Modifier.weight(1f).fillMaxHeight()) }
+        Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) { items(Modifier.weight(1f).fillMaxHeight()) }
     }
 }
 

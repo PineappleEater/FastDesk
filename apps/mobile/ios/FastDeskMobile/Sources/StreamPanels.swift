@@ -3,8 +3,8 @@ import UIKit
 
 enum StreamPanel { case display, controls, input }
 
-/// The five controls of a running desktop. The two on the left change what you see,
-/// the two on the right change how you work. The control center sits between them.
+/// The five controls of a running desktop. Horizontal at the bottom in portrait and
+/// horizontal at the top-left in landscape, in the same order.
 struct StreamDock: View {
     let landscape: Bool
     let ready: Bool
@@ -12,35 +12,70 @@ struct StreamDock: View {
     let toggle: (StreamPanel) -> Void
     let rotate: () -> Void
     let keyboard: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
 
     var body: some View {
-        let layout = landscape ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-        layout {
-            panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
-            item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
-                .disabled(!ready).accessibilityIdentifier("stream.rotate")
-            Button { press { toggle(.controls) } } label: {
-                Image(systemName: "switch.2")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 48, height: 48)
-                    .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
-                    .foregroundStyle(open == .controls ? Color.white : Color.primary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            cascaded(0) {
+                panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
             }
-            .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
-            .accessibilityIdentifier("stream.controls")
-            .accessibilityAddTraits(open == .controls ? .isSelected : [])
-            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
-            item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
-                .disabled(!ready).accessibilityIdentifier("stream.keyboard")
+            cascaded(1) {
+                item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
+                    .disabled(!ready).accessibilityIdentifier("stream.rotate")
+            }
+            cascaded(2) {
+                Button { press { toggle(.controls) } } label: {
+                    let circleSize: CGFloat = landscape ? 38 : 48
+                    Image(systemName: "switch.2")
+                        .font(.system(size: landscape ? 17 : 20, weight: .medium))
+                        .frame(width: circleSize, height: circleSize)
+                        .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
+                        .foregroundStyle(open == .controls ? Color.white : Color.primary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
+                .accessibilityIdentifier("stream.controls")
+                .accessibilityAddTraits(open == .controls ? .isSelected : [])
+            }
+            cascaded(3) {
+                panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
+            }
+            cascaded(4) {
+                item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
+                    .disabled(!ready).accessibilityIdentifier("stream.keyboard")
+            }
         }
         .buttonStyle(.plain)
-        .padding(landscape ? .vertical : .horizontal, 4)
+        .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .remoteSurface(Capsule())
         // Like a system tab bar, the bar keeps its size. The panels follow the text size.
         .dynamicTypeSize(...DynamicTypeSize.large)
+        .onAppear {
+            guard landscape && !reduceMotion else {
+                revealed = true
+                return
+            }
+            revealed = false
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                revealed = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cascaded<Content: View>(_ index: Int, @ViewBuilder content: () -> Content) -> some View {
+        if landscape && !reduceMotion {
+            content()
+                .opacity(revealed ? 1 : 0)
+                .scaleEffect(revealed ? 1 : 0.78)
+                .offset(x: revealed ? 0 : -10)
+                .animation(.spring(response: 0.32, dampingFraction: 0.78).delay(Double(index) * 0.025), value: revealed)
+        } else {
+            content()
+        }
     }
 
     private func panel(_ kind: StreamPanel, _ icon: String, _ title: String) -> some View {
@@ -51,7 +86,7 @@ struct StreamDock: View {
         Button { press(action) } label: {
             Group {
                 if landscape {
-                    Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                    Image(systemName: icon).font(.system(size: 18, weight: .medium))
                 } else {
                     VStack(spacing: 2) {
                         Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)

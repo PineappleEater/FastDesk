@@ -159,7 +159,7 @@ enum LayoutTests {
         print("Verified \(cases.count) layouts and six host names")
     }
 
-    /// The controls stay on screen, apart from each other and off the picture.
+    /// The controls stay on screen, apart from each other and off the panel.
     static func checkDock() {
         var checks = 0
         for size in [CGSize(width: 320, height: 548), CGSize(width: 375, height: 647), CGSize(width: 440, height: 897),
@@ -175,19 +175,31 @@ enum LayoutTests {
                     for (index, part) in parts.enumerated() {
                         precondition(screen.contains(part), "\(size) \(part)")
                         precondition(part.width >= 44 && part.height >= 44)
-                        precondition(!part.intersects(dock.canvas) && !part.intersects(dock.panel), "\(size) \(part)")
+                        precondition(!part.intersects(dock.panel), "\(size) \(part)")
+                        if !wide { precondition(!part.intersects(dock.canvas), "\(size) \(part)") }
                         for other in parts.dropFirst(index + 1) { precondition(!part.intersects(other), "\(size)") }
                     }
                     let bar = dock.bar!
-                    precondition((wide ? bar.height : bar.width) / 5 >= 44)
-                    // The middle button is in the middle of the window.
-                    if !wide { precondition(abs(bar.midX - size.width / 2) < 0.01) }
-                    if wide && size.height >= 420 && !mouseKey { precondition(abs(bar.midY - size.height / 2) < 0.01) }
+                    // Both portrait and landscape bars are horizontal five-button strips.
+                    precondition(bar.width / 5 >= 44)
+                    if !wide {
+                        precondition(abs(bar.midX - size.width / 2) < 0.01)
+                    } else {
+                        precondition(bar.minX >= housing && bar.minY <= 16)
+                        precondition(dock.fold!.minX > bar.maxX)
+                        if let key = dock.leftKey {
+                            precondition(!key.intersects(dock.canvas) && key.maxY > size.height * 0.6)
+                        }
+                    }
                     precondition(screen.contains(dock.panel) && screen.contains(dock.canvas))
-                    if mouseKey && wide { precondition(dock.leftKey!.height >= 48, "\(size)") }
+                    if mouseKey && wide { precondition(dock.leftKey!.height >= 56, "\(size)") }
 
-                    let folded = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, folded: true)
-                    precondition((folded.canvas == screen) == wide)
+                    let folded = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, mouseKey: mouseKey, folded: true)
+                    precondition(folded.canvas == dock.canvas)
+                    if wide {
+                        precondition(folded.bar == nil && folded.fold != nil && screen.contains(folded.fold!))
+                        precondition((folded.leftKey != nil) == mouseKey)
+                    }
                     let typing = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, typing: true)
                     precondition(typing.bar == nil && typing.fold == nil && typing.canvas == screen)
                     checks += 1

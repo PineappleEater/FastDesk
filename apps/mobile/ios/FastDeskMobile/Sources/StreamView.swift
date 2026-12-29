@@ -1204,6 +1204,10 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
+    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = 0.0
+    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = 0.0
+    @State private var dockOrbDragOffset: CGSize = .zero
+    @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
 
@@ -1403,7 +1407,7 @@ struct StreamView: View {
                 if !Task.isCancelled { trace.backdrop = nil }
             }
 
-            controls(dock, landscape: landscape)
+            controls(dock, landscape: landscape, size: size, edges: edges)
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .center) {
@@ -1507,50 +1511,124 @@ struct StreamView: View {
 
     /// The bar beside the picture and the panel that belongs to it.
     @ViewBuilder
-    private func controls(_ dock: DockLayout, landscape: Bool) -> some View {
+    private func controls(_ dock: DockLayout, landscape: Bool, size: CGSize, edges: EdgeInsets) -> some View {
+        let dockSpring: Animation? = accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)
         ZStack(alignment: .topLeading) {
             if panel != nil {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
-            }
-            if let bar = dock.bar {
-                StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
-                           rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
-                    .modifier(Placed(bar))
-                    .transition(.opacity)
             }
             if streamHasVideo, let key = dock.leftKey {
                 LeftMouseKey(down: padLight.contains(.leftKey)) { inputSession.canvas }
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
-            if let fold = dock.fold { foldButton.modifier(Placed(fold)) }
+            if let bar = dock.bar {
+                StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
+                           rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
+                    .modifier(Placed(bar))
+                    .transition(landscape
+                        ? .asymmetric(
+                            insertion: .scale(scale: 0.72, anchor: .leading).combined(with: .opacity),
+                            removal: .scale(scale: 0.72, anchor: .leading).combined(with: .opacity))
+                        : .opacity)
+            }
+            if let fold = dock.fold {
+                if landscape && dockFolded {
+                    landscapeDockOrb(in: size, edges: edges)
+                        .transition(.scale(scale: 0.78).combined(with: .opacity))
+                } else {
+                    collapseButton
+                        .modifier(Placed(fold))
+                        .transition(.scale(scale: 0.78, anchor: .leading).combined(with: .opacity))
+                }
+            }
             if let panel {
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
-                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
+                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .topLeading : .bottom)
                     .transition(.opacity)
                     .id(panel)
                     .modifier(Placed(dock.panel))
             }
         }
         .animation(.easeInOut(duration: 0.18), value: panel)
+        .animation(dockSpring, value: dockFolded)
+        .onChange(of: dockFolded) { _ in
+            dockOrbDragOffset = .zero
+            dockOrbDragging = false
+        }
     }
 
-    private var foldButton: some View {
+    private var collapseButton: some View {
         Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             closePanel()
             releaseInputState()
-            withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) { dockFolded.toggle() }
+            withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                dockFolded = true
+            }
         } label: {
-            Image(systemName: dockFolded ? "chevron.right" : "chevron.left")
+            Image(systemName: "chevron.left")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(dockFolded ? Color.primary : Color.secondary)
-                .frame(width: 28, height: 44)
-                .background { if dockFolded { Color.clear.remoteSurface(Capsule()) } }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: dockFolded ? .leading : .center)
-                .contentShape(Rectangle())
+                .foregroundStyle(Color.primary)
+                .frame(width: DockLayout.orbSize, height: DockLayout.orbSize)
+                .remoteSurface(Circle(), interactive: true)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(dockFolded ? mobileActionLabel("展开控制栏", "Show the controls") : mobileActionLabel("收起控制栏", "Hide the controls"))
+        .accessibilityLabel(mobileActionLabel("收起控制栏", "Hide the controls"))
+        .accessibilityIdentifier("stream.fold")
+    }
+
+    @ViewBuilder
+    private func landscapeDockOrb(in size: CGSize, edges: EdgeInsets) -> some View {
+        let orbSize = DockLayout.orbSize
+        let minX = max(8, housingLeft ? edges.leading : 0)
+        let maxX = max(minX, size.width - max(8, !housingLeft ? edges.trailing : 0) - orbSize)
+        let minY = max(edges.top, 10)
+        let maxY = max(minY, size.height - max(edges.bottom, 10) - orbSize)
+        let spanX = max(1, maxX - minX)
+        let spanY = max(1, maxY - minY)
+        let baseX = minX + spanX * CGFloat(min(max(dockOrbXFraction, 0.0), 1.0))
+        let baseY = minY + spanY * CGFloat(min(max(dockOrbYFraction, 0.0), 1.0))
+        let x = min(max(baseX + dockOrbDragOffset.width, minX), maxX)
+        let y = min(max(baseY + dockOrbDragOffset.height, minY), maxY)
+
+        Button {
+            guard !dockOrbDragging else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            releaseInputState()
+            withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                dockFolded = false
+            }
+        } label: {
+            Image(systemName: "switch.2")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: orbSize, height: orbSize)
+                .remoteSurface(Circle(), interactive: true)
+                .scaleEffect(dockOrbDragging ? 1.08 : 1.0)
+                .animation(.easeOut(duration: 0.14), value: dockOrbDragging)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .frame(width: orbSize, height: orbSize)
+        .offset(x: x, y: y)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .onChanged { value in
+                    dockOrbDragging = true
+                    dockOrbDragOffset = value.translation
+                }
+                .onEnded { value in
+                    let finalX = min(max(baseX + value.translation.width, minX), maxX)
+                    let finalY = min(max(baseY + value.translation.height, minY), maxY)
+                    dockOrbXFraction = Double((finalX - minX) / spanX)
+                    dockOrbYFraction = Double((finalY - minY) / spanY)
+                    dockOrbDragOffset = .zero
+                    dockOrbDragging = false
+                }
+        )
+        .accessibilityLabel(mobileActionLabel("展开控制栏", "Show the controls"))
         .accessibilityIdentifier("stream.fold")
     }
 

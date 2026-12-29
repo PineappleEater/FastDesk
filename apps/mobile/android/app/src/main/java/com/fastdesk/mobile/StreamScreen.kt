@@ -23,9 +23,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -34,6 +39,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -381,6 +387,11 @@ fun StreamScreen(
 
     var panel by remember { mutableStateOf<StreamPanel?>(null) }
     var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
+    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", 0f).coerceIn(0f, 1f)) }
+    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", 0f).coerceIn(0f, 1f)) }
+    var dockOrbDragX by remember { mutableFloatStateOf(0f) }
+    var dockOrbDragY by remember { mutableFloatStateOf(0f) }
+    var dockOrbDragging by remember { mutableStateOf(false) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -2662,15 +2673,56 @@ fun StreamScreen(
                     }
                 }
             }
-            StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
-                releaseTouches()
-                panel = next
-            }, close = { panel = null }, rotate = rotate, keyboard = { latestToggleSystemKeyboard() }, fold = {
-                panel = null
-                releaseTouches()
-                dockFolded = !dockFolded
-                prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
-            }) { kind ->
+            val expandedDock = dockFor(folded = false, typing = keyboardVisible)
+            StreamControls(
+                dock = dock,
+                expandedDock = expandedDock,
+                rootSizePx = rootSizePx,
+                housingDp = housing,
+                landscape = landscape,
+                ready = controlsReady,
+                folded = dockFolded,
+                orbXFraction = dockOrbXFraction,
+                orbYFraction = dockOrbYFraction,
+                orbDragX = dockOrbDragX,
+                orbDragY = dockOrbDragY,
+                orbDragging = dockOrbDragging,
+                onOrbDragStart = { dockOrbDragging = true },
+                onOrbDrag = { dx, dy ->
+                    dockOrbDragX += dx
+                    dockOrbDragY += dy
+                },
+                onOrbDragEnd = { fx, fy ->
+                    dockOrbXFraction = fx
+                    dockOrbYFraction = fy
+                    dockOrbDragX = 0f
+                    dockOrbDragY = 0f
+                    dockOrbDragging = false
+                    prefs.edit()
+                        .putFloat("remote.dock.orb.x", fx)
+                        .putFloat("remote.dock.orb.y", fy)
+                        .apply()
+                },
+                onOrbDragCancel = {
+                    dockOrbDragX = 0f
+                    dockOrbDragY = 0f
+                    dockOrbDragging = false
+                },
+                panel = panel,
+                choose = { next ->
+                    releaseTouches()
+                    panel = next
+                },
+                close = { panel = null },
+                rotate = rotate,
+                keyboard = { latestToggleSystemKeyboard() },
+                fold = {
+                    panel = null
+                    releaseTouches()
+                    dockFolded = !dockFolded
+                    prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
+                }
+            ) { kind ->
                 when (kind) {
                     StreamPanel.DISPLAY -> DisplayPanel(
                         peer = peer, core = isCoreEngine, guest = liveLinkMode == "guest",
@@ -2951,10 +3003,32 @@ private fun CopyButton(finger: Offset, canvas: android.graphics.Rect, modifier: 
 /** The bar beside the picture and the panel that belongs to it. */
 @Composable
 private fun BoxScope.StreamControls(
-    dock: DockLayout, landscape: Boolean, ready: Boolean, folded: Boolean, panel: StreamPanel?,
-    choose: (StreamPanel?) -> Unit, close: () -> Unit, rotate: () -> Unit, keyboard: () -> Unit, fold: () -> Unit,
+    dock: DockLayout,
+    expandedDock: DockLayout,
+    rootSizePx: IntSize,
+    housingDp: Float,
+    landscape: Boolean,
+    ready: Boolean,
+    folded: Boolean,
+    orbXFraction: Float,
+    orbYFraction: Float,
+    orbDragX: Float,
+    orbDragY: Float,
+    orbDragging: Boolean,
+    onOrbDragStart: () -> Unit,
+    onOrbDrag: (Float, Float) -> Unit,
+    onOrbDragEnd: (Float, Float) -> Unit,
+    onOrbDragCancel: () -> Unit,
+    panel: StreamPanel?,
+    choose: (StreamPanel?) -> Unit,
+    close: () -> Unit,
+    rotate: () -> Unit,
+    keyboard: () -> Unit,
+    fold: () -> Unit,
     content: @Composable (StreamPanel) -> Unit
 ) {
+    val density = LocalDensity.current
+    val view = LocalView.current
     // Swallows the whole gesture, so that closing a panel never reaches the computer.
     if (panel != null) Box(Modifier.fillMaxSize().pointerInput(Unit) {
         awaitEachGesture {
@@ -2967,22 +3041,154 @@ private fun BoxScope.StreamControls(
             close()
         }
     })
-    dock.bar?.let { bar ->
-        StreamDock(landscape, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
-    }
-    dock.fold?.let { area ->
-        val label = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
-        Box(placed(area).clickable(role = Role.Button, onClick = fold).semantics { contentDescription = label }, contentAlignment = if (folded) AbsoluteAlignment.CenterLeft else Alignment.Center) {
-            Box((if (folded) Modifier.remoteSurface(CircleShape) else Modifier).size(28.dp, 44.dp),
-                contentAlignment = Alignment.Center) {
-                Icon(if (folded) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                    null, tint = if (folded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!landscape) {
+        dock.bar?.let { bar ->
+            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
+        }
+    } else {
+        expandedDock.bar?.let { bar ->
+            val foldArea = expandedDock.fold
+            val groupLeft = bar.left
+            val groupTop = bar.top
+            val groupRight = foldArea?.right ?: bar.right
+            val groupBottom = maxOf(bar.bottom, foldArea?.bottom ?: bar.bottom)
+            Box(placed(Rect(groupLeft, groupTop, groupRight, groupBottom))) {
+                AnimatedVisibility(
+                    visible = !folded,
+                    enter = expandHorizontally(
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                        expandFrom = Alignment.Start
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkHorizontally(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f),
+                        shrinkTowards = Alignment.Start
+                    ) + fadeOut(tween(140))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StreamDock(
+                            landscape = true,
+                            ready = ready,
+                            open = panel,
+                            toggle = { choose(if (panel == it) null else it) },
+                            rotate = rotate,
+                            keyboard = keyboard,
+                            modifier = Modifier.size(bar.width.dp, bar.height.dp)
+                        )
+                        if (foldArea != null) {
+                            val label = words("收起控制栏", "Hide the controls")
+                            Box(
+                                modifier = Modifier
+                                    .size(DockLayout.ORB_SIZE.dp)
+                                    .clip(CircleShape)
+                                    .remoteSurface(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        fold()
+                                    }
+                                    .semantics { contentDescription = label },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (dock.fold != null) {
+            val orbPx = with(density) { DockLayout.ORB_SIZE.dp.toPx() }
+            val minXPx = with(density) { maxOf(DockLayout.GAP, housingDp).dp.toPx() }
+            val maxXPx = (rootSizePx.width - with(density) { DockLayout.GAP.dp.toPx() } - orbPx).coerceAtLeast(minXPx)
+            val minYPx = with(density) { 10.dp.toPx() }
+            val maxYPx = (rootSizePx.height - with(density) { 10.dp.toPx() } - orbPx).coerceAtLeast(minYPx)
+            val spanXPx = (maxXPx - minXPx).coerceAtLeast(1f)
+            val spanYPx = (maxYPx - minYPx).coerceAtLeast(1f)
+            val baseXPx = minXPx + spanXPx * orbXFraction
+            val baseYPx = minYPx + spanYPx * orbYFraction
+            val clampedDx = (baseXPx + orbDragX).coerceIn(minXPx, maxXPx) - baseXPx
+            val clampedDy = (baseYPx + orbDragY).coerceIn(minYPx, maxYPx) - baseYPx
+            val expandLabel = words("展开控制栏", "Show the controls")
+            val latestOrbX by rememberUpdatedState(orbXFraction)
+            val latestOrbY by rememberUpdatedState(orbYFraction)
+            AnimatedVisibility(
+                visible = folded,
+                enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f), initialScale = 0.75f) + fadeIn(tween(150)),
+                exit = scaleOut(tween(130), targetScale = 0.75f) + fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset { IntOffset(baseXPx.roundToInt(), baseYPx.roundToInt()) }
+                    .graphicsLayer {
+                        translationX = clampedDx
+                        translationY = clampedDy
+                        val s = if (orbDragging) 1.08f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(DockLayout.ORB_SIZE.dp)
+                        .clip(CircleShape)
+                        .remoteSurface(CircleShape)
+                        .pointerInput(rootSizePx, housingDp) {
+                            var accumX = 0f
+                            var accumY = 0f
+                            detectDragGestures(
+                                onDragStart = {
+                                    accumX = 0f
+                                    accumY = 0f
+                                    onOrbDragStart()
+                                },
+                                onDragEnd = {
+                                    val finalX = (minXPx + spanXPx * latestOrbX + accumX).coerceIn(minXPx, maxXPx)
+                                    val finalY = (minYPx + spanYPx * latestOrbY + accumY).coerceIn(minYPx, maxYPx)
+                                    onOrbDragEnd(
+                                        ((finalX - minXPx) / spanXPx).coerceIn(0f, 1f),
+                                        ((finalY - minYPx) / spanYPx).coerceIn(0f, 1f)
+                                    )
+                                },
+                                onDragCancel = {
+                                    accumX = 0f
+                                    accumY = 0f
+                                    onOrbDragCancel()
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accumX += dragAmount.x
+                                    accumY += dragAmount.y
+                                    onOrbDrag(dragAmount.x, dragAmount.y)
+                                }
+                            )
+                        }
+                        .clickable(role = Role.Button) {
+                            if (!orbDragging) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                fold()
+                            }
+                        }
+                        .semantics { contentDescription = expandLabel },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Tune,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
     }
     var shown by remember { mutableStateOf(StreamPanel.CONTROLS) }
     SideEffect { panel?.let { shown = it } }
-    Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.CenterLeft else Alignment.BottomCenter) {
+    Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.TopLeft else Alignment.BottomCenter) {
         AnimatedVisibility(panel != null,
             enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             val kind = panel ?: shown
