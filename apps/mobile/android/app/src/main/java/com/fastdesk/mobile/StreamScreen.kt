@@ -443,6 +443,7 @@ fun StreamScreen(
     var tutorialMoveToken by remember { mutableIntStateOf(0) }
     var tutorialDragToken by remember { mutableIntStateOf(0) }
     var tutorialFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialScrollToFilterToken by remember { mutableIntStateOf(0) }
     var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
     var tutorialThreeFingerToken by remember { mutableIntStateOf(0) }
     var tutorialLeftHeld by remember { mutableStateOf(false) }
@@ -1265,7 +1266,19 @@ fun StreamScreen(
         }
     }
 
+    LaunchedEffect(panel) {
+        if (panel != StreamPanel.DISPLAY) {
+            tutorialFrames.remove("display.filter")
+            tutorialScrollToFilterToken = 0
+        }
+        if (panel == null) tutorialFrames.remove("panel.open")
+    }
+
     LaunchedEffect(options.touchMode) {
+        if (options.touchMode != TouchControlMode.TRACKPAD_RELATIVE) {
+            tutorialFrames.remove("pad.surface")
+            tutorialFrames.remove("pad.scrollStrip")
+        }
         releaseKeyboard()
         releaseTouches()
         prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
@@ -2752,7 +2765,7 @@ fun StreamScreen(
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, placed(canvas))
+            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, onAnchor = { key, coords -> recordAnchor(key, coords) }, modifier = placed(canvas))
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
@@ -3014,6 +3027,7 @@ fun StreamScreen(
                     dockFolded = !dockFolded
                     prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
                 },
+                displayScrollToken = tutorialScrollToFilterToken,
                 onAnchor = { key, coords -> recordAnchor(key, coords) }
             ) { kind ->
                 when (kind) {
@@ -3037,7 +3051,8 @@ fun StreamScreen(
                             applyViewport(maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE) / zoom, -panX, -panY)
                         },
                         showAll = { releaseTouches(); panel = null; overview = OverviewStage(it) },
-                        select = { selectDisplay(it) }, notice = { showToast(it) })
+                        select = { selectDisplay(it) }, notice = { showToast(it) },
+                        onAnchor = { key, coords -> recordAnchor(key, coords) })
                     StreamPanel.CONTROLS -> ControlPanel(
                         peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge,
                         line = streamStatus?.line?.takeIf { isCoreEngine && pictureReady && liveLinkMode != "guest" },
@@ -3142,12 +3157,14 @@ fun StreamScreen(
                     measuredFrames = tutorialFrames.toMap()
                 ),
                 onClosePanel = { panel = null },
+                onRevealFilter = { tutorialScrollToFilterToken += 1 },
                 onSetTouchMode = { mode ->
                     options = options.copy(touchMode = mode)
                     prefs.edit().putInt("remote.touch.layout", mode.code).apply()
                 },
                 onFinish = {
                     tutorialCompleted = true
+                    tutorialScrollToFilterToken = 0
                     showTutorial = false
                     prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
                 }
@@ -3400,6 +3417,7 @@ private fun BoxScope.StreamControls(
     rotate: () -> Unit,
     keyboard: () -> Unit,
     fold: () -> Unit,
+    displayScrollToken: Int = 0,
     onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     content: @Composable (StreamPanel) -> Unit
 ) {
@@ -3599,6 +3617,7 @@ private fun BoxScope.StreamControls(
             key(kind) {
                 PanelSurface(
                     kind.title,
+                    scrollToEndToken = if (kind == StreamPanel.DISPLAY) displayScrollToken else 0,
                     modifier = (if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier)
                         .onGloballyPositioned { onAnchor("panel.open", it) }
                 ) {

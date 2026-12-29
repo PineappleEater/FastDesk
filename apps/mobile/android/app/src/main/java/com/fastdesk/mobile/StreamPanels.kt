@@ -118,10 +118,22 @@ internal fun StreamDock(
 
 /** One layer beside the bar. It is as tall as its content and scrolls only when the window is short. */
 @Composable
-internal fun PanelSurface(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun PanelSurface(
+    title: String,
+    scrollToEndToken: Int = 0,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val scrollState = rememberScrollState()
+    LaunchedEffect(scrollToEndToken) {
+        if (scrollToEndToken > 0) {
+            delay(80)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(modifier.fillMaxWidth().remoteSurface(Corner.large).semantics { paneTitle = title }
-            .verticalScroll(rememberScrollState()).padding(16.dp),
+            .verticalScroll(scrollState).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
@@ -381,7 +393,8 @@ internal fun DisplayPanel(
     backdrop: StreamBackdrop = StreamBackdrop.GRAY, onBackdrop: (StreamBackdrop) -> Unit = {},
     fittedSize: DesktopSize?,
     setZoom: (Float) -> Unit, fill: () -> Unit,
-    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, notice: (String) -> Unit
+    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, notice: (String) -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
@@ -628,7 +641,11 @@ internal fun DisplayPanel(
                 }
             }
         }
-        if (PictureFilter.available) FilterRows()
+        if (PictureFilter.available) {
+            Column(Modifier.fillMaxWidth().onGloballyPositioned { onAnchor("display.filter", it) }) {
+                FilterRows()
+            }
+        }
         PanelMenu(
             words("边缘背景", "Edge backdrop"),
             StreamBackdrop.entries.map { it.title },

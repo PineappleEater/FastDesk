@@ -1212,6 +1212,7 @@ struct StreamView: View {
     @State private var tutorialMoveToken = 0
     @State private var tutorialDragToken = 0
     @State private var tutorialFilterToken = 0
+    @State private var tutorialScrollToFilterToken = 0
     @State private var tutorialKeyboardToken = 0
     @State private var tutorialThreeFingerToken = 0
     @State private var tutorialLeftHeld = false
@@ -1486,12 +1487,14 @@ struct StreamView: View {
                         measuredFrames: tutorialFrames
                     ),
                     onClosePanel: { closePanel() },
+                    onRevealFilter: { tutorialScrollToFilterToken &+= 1 },
                     onSetTouchMode: { mode in
                         options.touchMode = mode
                         savedTouchMode = mode.rawValue
                     },
                     onFinish: {
                         tutorialCompleted = true
+                        tutorialScrollToFilterToken = 0
                         withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
                     }
                 )
@@ -1699,7 +1702,11 @@ struct StreamView: View {
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 let displayMaxHeight = min(dock.panel.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
-                PanelSurface(maxHeight: panel == .display ? displayMaxHeight : nil) { content(of: panel, dock: dock, landscape: landscape) }
+                PanelSurface(
+                    maxHeight: panel == .display ? displayMaxHeight : nil,
+                    scrollTargetId: panel == .display ? "display.filter" : nil,
+                    scrollTrigger: panel == .display ? tutorialScrollToFilterToken : 0
+                ) { content(of: panel, dock: dock, landscape: landscape) }
                     .tutorialAnchor("panel.open")
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
                            alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
@@ -1896,6 +1903,7 @@ struct StreamView: View {
     private func closePanel() -> Bool {
         guard panel != nil else { return false }
         panel = nil
+        tutorialScrollToFilterToken = 0
         return true
     }
 

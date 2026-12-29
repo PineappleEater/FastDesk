@@ -132,12 +132,30 @@ struct StreamDock: View {
 /// One layer above the bar. It is as tall as its content and scrolls when tall or when capped.
 struct PanelSurface<Content: View>: View {
     var maxHeight: CGFloat? = nil
+    var scrollTargetId: String? = nil
+    var scrollTrigger: Int = 0
     @ViewBuilder let content: Content
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             content.padding(16)
-            ScrollView(.vertical, showsIndicators: true) { content.padding(16) }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) { content.padding(16) }
+                    .onChange(of: scrollTrigger) { trigger in
+                        guard trigger > 0, let id = scrollTargetId else { return }
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onAppear {
+                        guard scrollTrigger > 0, let id = scrollTargetId else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                    }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: maxHeight)
         .clipShape(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
@@ -1044,17 +1062,20 @@ struct DisplayPanel: View {
         }
     }
 
-    @ViewBuilder
     private var filter: some View {
-        PanelMenu(title: mobileActionLabel("画面滤镜", "Display filter"), value: look.title,
-                  selection: Binding(get: { look }, set: { look = $0; filterChanged() }),
-                  choices: PictureFilter.Look.allCases.map { ($0, $0.title) })
-        if look != .original {
-            let title = mobileActionLabel("滤镜强度", "Filter intensity")
-            ValueSlider(title: title, text: strength.formatted(.percent.precision(.fractionLength(0)))) {
-                Slider(value: Binding(get: { strength }, set: { strength = $0; filterChanged() }), in: 0.25...1, step: 0.05) { Text(title) }
+        VStack(spacing: 4) {
+            PanelMenu(title: mobileActionLabel("画面滤镜", "Display filter"), value: look.title,
+                      selection: Binding(get: { look }, set: { look = $0; filterChanged() }),
+                      choices: PictureFilter.Look.allCases.map { ($0, $0.title) })
+            if look != .original {
+                let title = mobileActionLabel("滤镜强度", "Filter intensity")
+                ValueSlider(title: title, text: strength.formatted(.percent.precision(.fractionLength(0)))) {
+                    Slider(value: Binding(get: { strength }, set: { strength = $0; filterChanged() }), in: 0.25...1, step: 0.05) { Text(title) }
+                }
             }
         }
+        .id("display.filter")
+        .tutorialAnchor("display.filter")
     }
 
     private func filterChanged() {

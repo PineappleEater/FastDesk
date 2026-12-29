@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum RemoteTutorial {
-    static let completedKey = "remote.tutorial.v6.completed"
+    static let completedKey = "remote.tutorial.v7.completed"
 }
 
 /// Collects real rendered view frames in the `"streamStage"` coordinate space so
@@ -36,7 +36,7 @@ extension View {
 }
 
 /// Live observable state and interaction counters wired from `StreamView` so the
-/// 4-chapter, 14-step walkthrough advances automatically when the user performs each real action.
+/// 4-chapter, 15-step walkthrough advances automatically when the user performs each real action.
 struct TutorialLiveContext: Equatable {
     var panel: StreamPanel?
     var touchMode: TouchControlMode
@@ -72,9 +72,10 @@ private enum TutorialStep: Int, CaseIterable {
     case landscapeRightScroll = 8
     case gestureZoomAndDrag = 9
     case gestureThreeFinger = 10
-    case displayAndFilters = 11
-    case controlCenter = 12
-    case orbDisplaysAndDone = 13
+    case displayQuality = 11
+    case displayFilter = 12
+    case controlCenter = 13
+    case orbDisplaysAndDone = 14
 
     static var total: Int { allCases.count }
 
@@ -88,8 +89,8 @@ private enum TutorialStep: Int, CaseIterable {
             return mobileActionLabel("二 · 横屏侧边键与滚轮", "2 · Landscape Edge Keys")
         case .gestureZoomAndDrag, .gestureThreeFinger:
             return mobileActionLabel("三 · 滑动与多指手势", "3 · Scroll & Gestures")
-        case .displayAndFilters, .controlCenter, .orbDisplaysAndDone:
-            return mobileActionLabel("四 · 显示、控制与多屏", "4 · Display & Controls")
+        case .displayQuality, .displayFilter, .controlCenter, .orbDisplaysAndDone:
+            return mobileActionLabel("四 · 画质、滤镜与多屏", "4 · Quality, Filters & Displays")
         }
     }
 
@@ -99,7 +100,7 @@ private enum TutorialStep: Int, CaseIterable {
 
     var isOpenCanvasStep: Bool {
         switch self {
-        case .modeDirect, .modeTrackpadTry, .gestureZoomAndDrag, .gestureThreeFinger:
+        case .modeDirect, .gestureZoomAndDrag, .gestureThreeFinger:
             return true
         default:
             return false
@@ -113,6 +114,23 @@ private struct TutorialTarget: Equatable {
     let slotOffset: CGFloat
     let showScrollDot: Bool
     let isCanvas: Bool
+    let showArrow: Bool
+
+    init(
+        rect: CGRect,
+        cornerRadius: CGFloat,
+        slotOffset: CGFloat = 0,
+        showScrollDot: Bool = false,
+        isCanvas: Bool = false,
+        showArrow: Bool = true
+    ) {
+        self.rect = rect
+        self.cornerRadius = cornerRadius
+        self.slotOffset = slotOffset
+        self.showScrollDot = showScrollDot
+        self.isCanvas = isCanvas
+        self.showArrow = showArrow
+    }
 }
 
 private struct EvenOddCutoutShape: Shape {
@@ -212,7 +230,7 @@ private struct MinimalCurvedArrowView: View {
     }
 }
 
-/// 4-chapter, 14-step hands-on Apple-style walkthrough.
+/// 4-chapter, 15-step hands-on Apple-style walkthrough.
 /// Interactive cards dock cleanly at the top (`preferTop: true`) leaving the main desktop
 /// unobstructed; open-canvas gesture steps drop the dimming veil completely.
 struct RemoteTutorialOverlay: View {
@@ -223,12 +241,14 @@ struct RemoteTutorialOverlay: View {
     var liveContext: TutorialLiveContext? = nil
     var initialStep: Int = 0
     var onClosePanel: () -> Void = {}
+    var onRevealFilter: () -> Void = {}
     var onSetTouchMode: (TouchControlMode) -> Void = { _ in }
     let onFinish: () -> Void
 
     @State private var stepIndex = 0
     @State private var measuredCardRect: CGRect? = nil
     @State private var stepCompleted = false
+    @State private var revealedFilterForStep = false
     @State private var advanceTask: Task<Void, Never>?
     @State private var arrowProgress: CGFloat = 0
     @State private var pulse = false
@@ -300,6 +320,7 @@ struct RemoteTutorialOverlay: View {
         .onChange(of: stepIndex) { _ in
             measuredCardRect = nil
             stepCompleted = false
+            revealedFilterForStep = false
             captureBaselines()
             triggerStepAnimation()
             handleStepEntry()
@@ -312,6 +333,16 @@ struct RemoteTutorialOverlay: View {
         }
         .onChange(of: liveContext) { ctx in
             guard let ctx else { return }
+            if step == .displayFilter {
+                if ctx.panel == .display && !revealedFilterForStep {
+                    revealedFilterForStep = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        onRevealFilter()
+                    }
+                } else if ctx.panel != .display {
+                    revealedFilterForStep = false
+                }
+            }
             evaluateLiveCompletion(ctx)
         }
         .accessibilityElement(children: .contain)
@@ -345,6 +376,12 @@ struct RemoteTutorialOverlay: View {
         guard liveContext != nil else { return }
         if step == .modeDirect && liveContext?.touchMode != .directTouch {
             onSetTouchMode(.directTouch)
+        }
+        if step == .displayFilter && liveContext?.panel == .display && !revealedFilterForStep {
+            revealedFilterForStep = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                onRevealFilter()
+            }
         }
         if step == .rotateLandscape && landscape {
             completeCurrentStep(closePanelOnAdvance: false)
@@ -404,14 +441,17 @@ struct RemoteTutorialOverlay: View {
             if ctx.keyboardToken > baseKeyboard || ctx.threeFingerToken > baseThreeFinger {
                 completeCurrentStep(closePanelOnAdvance: false)
             }
-        case .displayAndFilters:
-            let changed = ctx.filterToken > baseFilterToken
-                || ctx.backdrop != baseBackdrop
+        case .displayQuality:
+            let changed = ctx.backdrop != baseBackdrop
                 || ctx.fps != baseFps
                 || ctx.preset != basePreset
                 || ctx.bitrateKbps != baseBitrate
                 || ctx.fitWindow != baseFitWindow
             if changed {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .displayFilter:
+            if ctx.filterToken > baseFilterToken {
                 completeCurrentStep(closePanelOnAdvance: true)
             }
         case .orbDisplaysAndDone:
@@ -466,7 +506,7 @@ struct RemoteTutorialOverlay: View {
     private func goToBack() {
         advanceTask?.cancel()
         if stepIndex > 0 {
-            if step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayAndFilters || step == .controlCenter {
+            if step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayQuality || step == .controlCenter {
                 onClosePanel()
             }
             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
@@ -504,7 +544,12 @@ struct RemoteTutorialOverlay: View {
         }
 
         let targets = liveTargets(dock: dock, ctx: ctx, size: size, edges: edges)
-        let arrowTargets = targets.filter { !$0.isCanvas }
+        let arrowTargets = targets.filter { !$0.isCanvas && $0.showArrow }
+        var avoidRects = targets.map(\.rect)
+        if step == .modeTrackpadTry && landscape {
+            if let bar = dock.bar { avoidRects.append(bar) }
+            if let fold = dock.fold { avoidRects.append(fold) }
+        }
         let preferred = preferredLiveCardSize(step: step, ctx: ctx, size: size, landscape: landscape)
         let cardRect = TutorialCardLayout.place(
             in: size,
@@ -513,7 +558,7 @@ struct RemoteTutorialOverlay: View {
             safeLeading: edges.leading,
             safeTrailing: edges.trailing,
             landscape: landscape,
-            avoid: arrowTargets.map(\.rect),
+            avoid: avoidRects,
             preferredSize: preferred,
             preferTop: step.prefersTop
         )
@@ -581,6 +626,45 @@ struct RemoteTutorialOverlay: View {
                         .frame(width: size.width, height: size.height, alignment: .topLeading)
                 }
 
+                // Delicate non-hit-testing touch cue on Direct Touch open-canvas step.
+                if step == .modeDirect && dock.canvas.maxY > cardRect.maxY + 72 {
+                    let cueY = min(max(cardRect.maxY + 48, size.height * 0.56), dock.canvas.maxY - 40)
+                    let cueX = dock.canvas.midX
+                    ZStack {
+                        Circle()
+                            .strokeBorder(Color.white.opacity(pulse ? 0.72 : 0.24), lineWidth: 1.5)
+                            .frame(width: pulse ? 42 : 24, height: pulse ? 42 : 24)
+                        Circle()
+                            .fill(Color.white.opacity(0.86))
+                            .frame(width: 9, height: 9)
+                            .shadow(color: .black.opacity(0.35), radius: 3)
+                    }
+                    .position(x: cueX, y: cueY)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                }
+
+                // Inner accent spotlight clipped to the open Display panel bounds around `画面滤镜`.
+                if step == .displayFilter, ctx.panel == .display,
+                   let f = ctx.measuredFrames["display.filter"],
+                   let p = ctx.measuredFrames["panel.open"] {
+                    let vis = f.intersection(p.insetBy(dx: 4, dy: 4))
+                    if !vis.isNull && vis.width > 40 && vis.height >= 24 {
+                        let ring = vis.insetBy(dx: -4, dy: -2)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.09))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                            )
+                            .frame(width: ring.width, height: ring.height)
+                            .padding(.leading, ring.minX)
+                            .padding(.top, ring.minY)
+                            .frame(width: size.width, height: size.height, alignment: .topLeading)
+                            .allowsHitTesting(false)
+                    }
+                }
+
                 topChrome(dock: dock, ctx: ctx, edges: edges, width: size.width, compact: landscape)
 
                 // Content-hugging Apple TipKit popover card tucked at TOP (leaving center desktop clear).
@@ -602,26 +686,26 @@ struct RemoteTutorialOverlay: View {
 
     private func preferredLiveCardSize(step: TutorialStep, ctx: TutorialLiveContext?, size: CGSize, landscape: Bool) -> CGSize {
         if step == .welcome {
-            return CGSize(width: min(312, size.width - 52), height: 220)
+            return CGSize(width: min(320, size.width - 44), height: 246)
         }
-        let hasOpenPanel = ctx?.panel != nil && (step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayAndFilters || step == .controlCenter)
+        let hasOpenPanel = ctx?.panel != nil && (step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayQuality || step == .displayFilter || step == .controlCenter)
         if landscape {
-            let maxW = min(step == .orbDisplaysAndDone ? 304 : 284, max(226, size.width * 0.31))
-            let maxH: CGFloat = hasOpenPanel ? 236 : (step == .gestureThreeFinger || step == .orbDisplaysAndDone ? 248 : 210)
+            let maxW = min(step == .orbDisplaysAndDone || step == .modeTrackpadTry ? 304 : 284, max(226, size.width * 0.34))
+            let maxH: CGFloat = hasOpenPanel ? 236 : (step == .gestureThreeFinger || step == .orbDisplaysAndDone || step == .modeTrackpadTry ? 248 : 210)
             return CGSize(width: maxW, height: min(maxH, max(150, size.height * 0.66)))
         }
-        let maxW = min(316, size.width - 48)
-        let maxH: CGFloat = hasOpenPanel ? 210 : (step == .gestureThreeFinger || step == .orbDisplaysAndDone ? 240 : 210)
-        return CGSize(width: maxW, height: min(maxH, max(144, size.height * 0.30)))
+        let maxW = min(322, size.width - 40)
+        let maxH: CGFloat = hasOpenPanel ? 210 : (step == .gestureThreeFinger || step == .orbDisplaysAndDone || step == .modeTrackpadTry ? 244 : 210)
+        return CGSize(width: maxW, height: min(maxH, max(144, size.height * 0.36)))
     }
 
     private func liveTargets(dock: DockLayout, ctx: TutorialLiveContext, size: CGSize, edges: EdgeInsets) -> [TutorialTarget] {
         let w = size.width
         let h = size.height
         let m = ctx.measuredFrames
-        func rectTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -2, radius: CGFloat = 14) -> [TutorialTarget] {
+        func rectTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -2, radius: CGFloat = 14, showArrow: Bool = true) -> [TutorialTarget] {
             guard let r = m[key] ?? fallback else { return [] }
-            return [TutorialTarget(rect: r.insetBy(dx: inset, dy: inset), cornerRadius: radius, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            return [TutorialTarget(rect: r.insetBy(dx: inset, dy: inset), cornerRadius: radius, slotOffset: 0, showScrollDot: false, isCanvas: false, showArrow: showArrow)]
         }
         func circleTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -3) -> [TutorialTarget] {
             guard let r = m[key] ?? fallback else { return [] }
@@ -634,8 +718,41 @@ struct RemoteTutorialOverlay: View {
         }
 
         switch step {
-        case .welcome, .modeDirect, .modeTrackpadTry, .gestureZoomAndDrag, .gestureThreeFinger:
+        case .welcome, .modeDirect, .gestureZoomAndDrag, .gestureThreeFinger:
             return []
+        case .modeTrackpadTry:
+            let fallbackPad = TrackpadLayout(in: dock.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: landscape, typing: false)
+            let padFrame: CGRect? = m["pad.surface"] ?? {
+                guard fallbackPad.visible else { return nil }
+                if landscape {
+                    let rx = dock.canvas.maxX - fallbackPad.right + fallbackPad.margin
+                    let rw = max(44, fallbackPad.right - fallbackPad.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+                    return CGRect(x: rx, y: dock.canvas.minY + 8, width: rw, height: max(44, dock.canvas.height - 16))
+                } else {
+                    let py = dock.canvas.maxY - fallbackPad.surface
+                    let pw = max(44, dock.canvas.width - fallbackPad.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+                    return CGRect(x: dock.canvas.minX + fallbackPad.margin, y: py + 8, width: pw, height: max(44, fallbackPad.surface - 8))
+                }
+            }()
+            let stripFrame: CGRect? = m["pad.scrollStrip"] ?? {
+                guard fallbackPad.visible else { return nil }
+                let sx = dock.canvas.maxX - fallbackPad.margin - TrackpadLayout.strip
+                if landscape {
+                    let inset = TrackpadLayout.stripInset(dock.canvas.height)
+                    return CGRect(x: sx, y: dock.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, dock.canvas.height - 16 - inset * 2))
+                } else {
+                    let py = dock.canvas.maxY - fallbackPad.surface
+                    return CGRect(x: sx, y: py + 8, width: TrackpadLayout.strip, height: max(44, fallbackPad.surface - 8))
+                }
+            }()
+            var list: [TutorialTarget] = []
+            if let pf = padFrame {
+                list.append(TutorialTarget(rect: pf.insetBy(dx: -2, dy: -2), cornerRadius: Corner.large, showArrow: true))
+            }
+            if let sf = stripFrame {
+                list.append(TutorialTarget(rect: sf.insetBy(dx: -2, dy: -2), cornerRadius: TrackpadLayout.strip * 0.5, showScrollDot: true, showArrow: false))
+            }
+            return list
         case .modeTrackpadSwitch, .modeFullSwitch:
             if ctx.panel == .input { return panelTarget(isDisplay: false, isInput: true) }
             if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
@@ -652,7 +769,7 @@ struct RemoteTutorialOverlay: View {
         case .landscapeRightScroll:
             let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
-        case .displayAndFilters:
+        case .displayQuality, .displayFilter:
             if ctx.panel == .display { return panelTarget(isDisplay: true, isInput: false) }
             if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
             return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: landscape))
@@ -809,16 +926,34 @@ struct RemoteTutorialOverlay: View {
     }
 
     @ViewBuilder
+    private func gestureChip(_ key: String, _ value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(value)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
     private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
         switch step {
         case .welcome:
             let items = [
-                mobileActionLabel("三种模式逐个试", "Try all 3 input modes"),
-                mobileActionLabel("横屏侧边键与惯性滚轮", "Edge keys & inertia scroll"),
-                mobileActionLabel("捏合缩放与三指手势", "Pinch & 3-finger gestures"),
-                mobileActionLabel("滤镜、控制中心与多屏", "Filters, controls & displays")
+                mobileActionLabel("三种输入模式：轻点单击 + 小按钮智能吸附", "3 input modes: tap-to-click & TapMagnet"),
+                mobileActionLabel("横屏隐形侧边键 + 120 Hz 电脑级惯性滚轮", "Edge keys + 120 Hz inertia scroll"),
+                mobileActionLabel("无损捏合缩放、轻震拖动与三指手势", "Pinch zoom, haptic drag & 3-finger gestures"),
+                mobileActionLabel("本机 6 种护眼滤镜、切线路、麦克风与真多屏", "6 local filters, routes, mic & All Displays")
             ]
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4.5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { idx, label in
                     HStack(spacing: 7) {
                         Text("\(idx + 1)")
@@ -827,9 +962,21 @@ struct RemoteTutorialOverlay: View {
                             .frame(width: 18, height: 18)
                             .background(Color.accentColor.opacity(0.12), in: Circle())
                         Text(label)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+            }
+        case .modeTrackpadTry:
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    gestureChip(mobileActionLabel("轻点", "Tap"), mobileActionLabel("左键单击", "Left click"))
+                    gestureChip(mobileActionLabel("连点两下", "2× tap"), mobileActionLabel("左键双击", "Double click"))
+                }
+                HStack(spacing: 4) {
+                    gestureChip(mobileActionLabel("双指轻点", "2-finger"), mobileActionLabel("右键单击", "Right click"))
+                    gestureChip(mobileActionLabel("双击按住", "Tap+hold"), mobileActionLabel("轻震拖动", "Haptic drag"))
                 }
             }
         case .modeFullSwitch:
@@ -847,6 +994,14 @@ struct RemoteTutorialOverlay: View {
                 }
                 .buttonStyle(.plain)
             }
+        case .gestureZoomAndDrag:
+            VStack(spacing: 4) {
+                HStack(spacing: 4) {
+                    gestureChip(mobileActionLabel("双指捏合", "Pinch"), mobileActionLabel("缩放平移", "Zoom & pan"))
+                    gestureChip(mobileActionLabel("双击按住", "Tap+hold"), mobileActionLabel("拖动选字", "Drag/select"))
+                }
+                gestureChip(mobileActionLabel("双指轻点", "2-finger tap"), mobileActionLabel("任意位置右键", "Right click anywhere"))
+            }
         case .gestureThreeFinger:
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -858,7 +1013,7 @@ struct RemoteTutorialOverlay: View {
                     Text(mobileActionLabel("上滑多任务；Mac 切桌面 / Win 切窗口（手机四指切桌面）", "Overview; spaces & windows")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
-        case .displayAndFilters:
+        case .displayFilter:
             if ctx?.panel == .display || !isLive {
                 let looks: [(String, Double)] = [
                     (mobileActionLabel("原画", "Orig"), 0.82),
@@ -895,7 +1050,7 @@ struct RemoteTutorialOverlay: View {
                 let rows = [
                     (mobileActionLabel("线路", "Route"), mobileActionLabel("自动 / 直连 / Tailscale / 中继", "Auto / Direct / Relay")),
                     (mobileActionLabel("麦克风", "Mic"), mobileActionLabel("切出后台自动暂停并归还原麦", "Auto-pauses in background")),
-                    (mobileActionLabel("工具", "Tools"), mobileActionLabel("防窥 · 锁屏 · 文件 · 终端 · 剪贴板", "Privacy · Files · Term"))
+                    (mobileActionLabel("工具", "Tools"), mobileActionLabel("防窥 · 锁屏解锁 · 文件相册 · 终端 · 剪贴板", "Privacy · Files · Term"))
                 ]
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(rows, id: \.0) { k, v in
@@ -961,6 +1116,17 @@ struct RemoteTutorialOverlay: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.done")
+            } else if step == .displayQuality && ctx?.panel == .display {
+                Button { goToNext(closePanel: false) } label: {
+                    Text(mobileActionLabel("下一步 · 试滤镜", "Next · Filters"))
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 34)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.next")
             } else if step == .controlCenter && ctx?.panel == .controls {
                 Button { goToNext(closePanel: true) } label: {
                     Text(mobileActionLabel("下一步", "Next"))
@@ -974,7 +1140,7 @@ struct RemoteTutorialOverlay: View {
                 .accessibilityIdentifier("tutorial.next")
             } else if isWaitingAction {
                 Button {
-                    goToNext(closePanel: step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayAndFilters || step == .controlCenter)
+                    goToNext(closePanel: step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter)
                 } label: {
                     Text(mobileActionLabel("跳过此步", "Skip step"))
                         .font(.footnote.weight(.semibold))
@@ -995,16 +1161,16 @@ struct RemoteTutorialOverlay: View {
             return (
                 mobileActionLabel("欢迎体验 FastDesk", "Welcome to FastDesk"),
                 mobileActionLabel(
-                    "按 4 个小节带你逐一亲手试用，提示框固定在边缘不遮主画面，随时可跳过。",
-                    "Try everything across 4 quick chapters. Cards stay clear of the desktop picture."
+                    "自研低延迟内核支持 120/144 fps 与 4:4:4 清晰文字。4 个小节亲手试完，提示框不遮画面，随时可跳过。",
+                    "Low-latency core with 120/144 fps and crisp 4:4:4 text. 4 quick chapters, unobstructed view."
                 )
             )
         case .modeDirect:
             return (
                 mobileActionLabel("直接触控（像平板）", "Direct Touch"),
                 mobileActionLabel(
-                    "轻点哪里就点哪里，单指滑动滚页（长按松手是右键）。直接在画面上点一下或滑一下试试。",
-                    "Tap to click anywhere and slide one finger to scroll. Try tapping or scrolling the picture."
+                    "轻点即点击，自带小按钮智能吸附；单指滑滚页，长按松手右键。点画面或滑一下试试。",
+                    "Tap anywhere with smart button magnet. Slide to scroll, long-press for right click."
                 )
             )
         case .modeTrackpadSwitch:
@@ -1025,10 +1191,10 @@ struct RemoteTutorialOverlay: View {
             )
         case .modeTrackpadTry:
             return (
-                mobileActionLabel("体验触控板模式", "Try Trackpad"),
+                mobileActionLabel("体验触控板（支持轻点单击）", "Try Trackpad (Tap to Click)"),
                 mobileActionLabel(
-                    "单指在触控板移动鼠标、双指滑动滚页；竖屏底部左右键轻点单击、停住 0.19s 按住拖动。试一下吧。",
-                    "Slide one finger to move, two fingers to scroll, or tap the bottom mouse keys."
+                    "圈出区域内单指移指针、右侧滚页；点触控板或画面都能直接单击，底部键停住 0.19s 拖动。",
+                    "Move inside the circled pad, scroll on the strip, tap pad or picture to click. Rest 0.19s on keys to drag."
                 )
             )
         case .modeFullSwitch:
@@ -1036,8 +1202,8 @@ struct RemoteTutorialOverlay: View {
                 return (
                     mobileActionLabel("切到「全屏触控板」", "Select Full Trackpad"),
                     mobileActionLabel(
-                        "在操作面板中点击「全屏触控板」——整块屏幕都是触控板，并解锁横屏侧边键与边缘滚轮。",
-                        "Tap Full Trackpad inside the open Input panel."
+                        "在操作面板中点击「全屏触控板」——整块画面都是触控板，零遮挡并解锁横屏侧边键与惯性滚轮。",
+                        "Tap Full Trackpad in the open Input panel."
                     )
                 )
             }
@@ -1045,22 +1211,22 @@ struct RemoteTutorialOverlay: View {
                 mobileActionLabel("切换到「全屏触控板」", "Switch to Full Trackpad"),
                 folded
                     ? mobileActionLabel("先展开悬浮球再点「操作」，或点下方快捷按钮一键切换。", "Open the orb then Input, or use the quick button below.")
-                    : mobileActionLabel("点击「操作」选择「全屏触控板」，体验最像电脑的操控方式。", "Tap Input to choose Full Trackpad.")
+                    : mobileActionLabel("整块画面都是触控板：单指移指针、轻点画面即单击、连点两下双击、双指轻点右键，视野零遮挡。", "Whole screen becomes a trackpad: tap to click, double-tap to double-click, 2-finger tap for right click.")
             )
         case .rotateLandscape:
             return (
                 mobileActionLabel("旋转至横屏", "Rotate to Landscape"),
                 mobileActionLabel(
                     "点击高亮的「旋转」（或横握手机），解锁横屏左上左键、左下右键、右侧惯性滚轮与磁吸悬浮球。",
-                    "Tap Rotate or turn your phone sideways for the edge mouse keys and scroll bezel."
+                    "Tap Rotate or turn your phone sideways for edge mouse keys and the scroll bezel."
                 )
             )
         case .landscapeLeftKey:
             return (
                 mobileActionLabel("左上角 · 左键", "Upper-left · Left Click"),
                 mobileActionLabel(
-                    "轻按左上角边缘触发左键，按下即响应并带微光与触感反馈。按一次试试。",
-                    "Press the upper-left bezel for an instant haptic left click."
+                    "轻按左上角边缘触发左键（微光与触感）；直接点画面也同样是左键单击。",
+                    "Press the upper-left bezel for haptic left click — tapping the picture also clicks."
                 )
             )
         case .landscapeRightKey:
@@ -1076,7 +1242,7 @@ struct RemoteTutorialOverlay: View {
                 mobileActionLabel("右侧 · 惯性滚轮", "Right Edge · Inertia Scroll"),
                 mobileActionLabel(
                     "沿右侧边缘上下滑动，与电脑双指滚轮同样顺滑带惯性，连滑加速、轻触即停。滑一下试试。",
-                    "Slide up and down along the right bezel for smooth 120 Hz inertia scrolling."
+                    "Slide along the right bezel for smooth 120 Hz laptop-grade inertia scrolling."
                 )
             )
         case .gestureZoomAndDrag:
@@ -1084,7 +1250,7 @@ struct RemoteTutorialOverlay: View {
                 mobileActionLabel("缩放与双击拖动", "Pinch Zoom & Drag"),
                 mobileActionLabel(
                     "双指在画面上捏合放大（放大后双指平移），或「双击后按住」轻震拖动窗口/选字。试一个手势继续。",
-                    "Pinch with two fingers to zoom, or double-tap and hold to drag or select text."
+                    "Pinch to zoom and pan, or double-tap and hold for haptic drag or text selection."
                 )
             )
         case .gestureThreeFinger:
@@ -1095,13 +1261,13 @@ struct RemoteTutorialOverlay: View {
                     "Try a three-finger tap for the keyboard, or swipe three fingers for windows & spaces."
                 )
             )
-        case .displayAndFilters:
+        case .displayQuality:
             if ctx?.panel == .display {
                 return (
-                    mobileActionLabel("滤镜、帧率与背景", "Filters, FPS & Backdrop"),
+                    mobileActionLabel("画质、帧率与一体背景", "Quality, FPS & Backdrop"),
                     mobileActionLabel(
-                        "切换任意画面滤镜（仅影响本机、25%–100% 强度）、30/60/120/144 fps、码率或灰/黑背景即可继续。",
-                        "Change any filter (device-side only), FPS, bitrate, or edge backdrop."
+                        "开启「适应手机」自动匹配清晰比例，独立调 30/60/120/144 fps、码率、4:4:4 彩字与灰/黑一体边框。",
+                        "Fit phone adapts resolution; tune 30–144 fps, bitrate, 4:4:4 text, and edge backdrop independently."
                     )
                 )
             }
@@ -1109,14 +1275,30 @@ struct RemoteTutorialOverlay: View {
                 mobileActionLabel("打开「显示」设置", "Open Display"),
                 folded
                     ? mobileActionLabel("先展开悬浮球，再点击「显示」。", "Expand the orb, then tap Display.")
-                    : mobileActionLabel("点击「显示」查看适应手机、独立帧率码率、6 种滤镜与背景。", "Tap Display for resolution, FPS, filters, and backdrop.")
+                    : mobileActionLabel("点击「显示」体验适应手机、144 fps 独立帧率、一体边框与本机滤镜。", "Tap Display for Fit phone, 144 fps, backdrop, and filters.")
+            )
+        case .displayFilter:
+            if ctx?.panel == .display {
+                return (
+                    mobileActionLabel("试试「画面滤镜」", "Try Display Filters"),
+                    mobileActionLabel(
+                        "点击高亮的「画面滤镜」，切换 6 种本机 GPU 实时滤镜（锐化/暖色/深色/鲜艳/单色）并调强度，不改变电脑原屏。",
+                        "Tap the highlighted Display Filter to try 6 real-time device-side looks without altering the computer screen."
+                    )
+                )
+            }
+            return (
+                mobileActionLabel("打开「显示」调画面滤镜", "Open Display for Filters"),
+                folded
+                    ? mobileActionLabel("先展开悬浮球，点击「显示」后调节「画面滤镜」。", "Expand the orb, open Display, then pick a filter.")
+                    : mobileActionLabel("点击「显示」打开面板，试试仅在本机生效的 6 种护眼/锐化滤镜。", "Tap Display to try 6 device-side GPU display filters.")
             )
         case .controlCenter:
             if ctx?.panel == .controls || !isLive {
                 return (
                     mobileActionLabel("探索「控制中心」", "Control Center"),
                     mobileActionLabel(
-                        "这里汇总了线路、远程麦克风与常用工具，浏览后点「下一步」。",
+                        "汇总线路秒切、远程麦克风与远控工具，浏览后点「下一步」。",
                         "Switch routes, take over the computer mic, and access remote tools here."
                     )
                 )
@@ -1235,9 +1417,46 @@ struct RemoteTutorialOverlay: View {
                 }
                 .buttonStyle(.plain)
                 .position(x: stageW * 0.5, y: stageH * 0.44)
+            } else if step == .modeTrackpadTry {
+                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: stageW - bezel * 2 - 42, height: stageH * 0.40 - 30)
+                let stripRect = CGRect(x: padRect.maxX + 6, y: padRect.minY, width: 20, height: padRect.height)
+                Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
+                    ZStack(alignment: .bottom) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.10))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5))
+                        VStack(spacing: 0) {
+                            Spacer()
+                            Divider().background(Color.white.opacity(0.28))
+                            HStack(spacing: 0) {
+                                Text(mobileActionLabel("左键", "L")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                                Divider().background(Color.white.opacity(0.28)).frame(height: 14)
+                                Text(mobileActionLabel("右键", "R")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                            }
+                            .frame(height: 20)
+                        }
+                    }
+                    .frame(width: padRect.width, height: padRect.height)
+                }
+                .buttonStyle(.plain)
+                .offset(x: padRect.minX, y: padRect.minY)
+                Capsule()
+                    .fill(Color.white.opacity(0.10))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5))
+                    .frame(width: stripRect.width, height: stripRect.height)
+                    .offset(x: stripRect.minX, y: stripRect.minY)
+                    .allowsHitTesting(false)
+                Circle().fill(Color.white.opacity(0.92)).frame(width: 6, height: 6)
+                    .position(x: stripRect.midX, y: stripRect.midY + scrollOffset * (stripRect.height * 0.25))
+                    .allowsHitTesting(false)
+                MinimalCurvedArrowView(
+                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.42, y: padRect.minY - 34), to: CGPoint(x: padRect.midX, y: padRect.minY - 3), bend: 14),
+                    progress: arrowProgress,
+                    pulse: pulse
+                )
             } else {
                 Button {
-                    if step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayAndFilters {
+                    if step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayQuality || step == .displayFilter {
                         previewMode = (previewMode + 1) % 3
                         completeCurrentStep(closePanelOnAdvance: false)
                     }
@@ -1266,7 +1485,7 @@ struct RemoteTutorialOverlay: View {
                     Button {
                         if ((step == .modeTrackpadSwitch || step == .modeFullSwitch) && idx == 3)
                             || (step == .rotateLandscape && idx == 1)
-                            || (step == .displayAndFilters && idx == 0)
+                            || ((step == .displayQuality || step == .displayFilter) && idx == 0)
                             || (step == .controlCenter && idx == 2) {
                             completeCurrentStep(closePanelOnAdvance: false)
                         }
@@ -1301,7 +1520,7 @@ struct RemoteTutorialOverlay: View {
                 previewBorder(rect: inputSlot, radius: 10)
             } else if step == .rotateLandscape {
                 previewBorder(rect: rotateSlot, radius: 10)
-            } else if step == .displayAndFilters {
+            } else if step == .displayQuality || step == .displayFilter {
                 previewBorder(rect: displaySlot, radius: 10)
             } else if step == .controlCenter {
                 previewBorder(rect: controlsSlot, radius: 10)

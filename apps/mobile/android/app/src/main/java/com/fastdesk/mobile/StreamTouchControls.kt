@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -45,7 +47,9 @@ import kotlin.math.roundToInt
  * every touch, so a finger can slide across all of them. [light] has the bits of [NativeCore.touchState]. */
 @Composable
 internal fun TrackpadControls(
-    pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit, modifier: Modifier
+    pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
+    modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
@@ -59,7 +63,7 @@ internal fun TrackpadControls(
         val stripTopPx = with(density) { ((if (landscape) 8f else maxHeight.value - pad.surface) + inset.value).dp.toPx() }
         Row(slot, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val keys = if (landscape) 0f else pad.keys
-            Column(Modifier.weight(1f).fillMaxHeight().glass(Corner.large)) {
+            Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }.glass(Corner.large)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (pad.surface - keys > 100f || landscape)
                         Icon(Icons.Outlined.SwipeVertical, null, tint = scheme.onSurfaceVariant.copy(alpha = .6f))
@@ -74,7 +78,9 @@ internal fun TrackpadControls(
                 }
             }
             val glowColor = scheme.onSurface
-            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset).glass(CircleShape)
+            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset)
+                .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
+                .glass(CircleShape)
                 .clip(CircleShape)
                 .drawWithContent {
                     drawContent()

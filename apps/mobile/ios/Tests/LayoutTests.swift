@@ -668,5 +668,39 @@ enum LayoutTests {
             topChecks += 1
         }
         print("Verified \(topChecks) Tutorial preferTop checks")
+
+        var padChecks = 0
+        for (size, top, bottom) in portraitSizes {
+            let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0, bottom: bottom, mouseKey: true, folded: false, top: top, showAllDisplays: true)
+            let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: false, typing: false)
+            precondition(padLayout.visible, "portrait pad must be visible on \(size)")
+            let py = d.canvas.maxY - padLayout.surface
+            let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let pf = CGRect(x: d.canvas.minX + padLayout.margin, y: py + 8, width: pw, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
+            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: py + 8, width: TrackpadLayout.strip, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
+            let pref = CGSize(width: min(322, size.width - 40), height: min(244, max(144, size.height * 0.36)))
+            let card = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [pf, sf], preferredSize: pref, preferTop: true)
+            precondition(!card.intersects(pf) && !card.intersects(sf), "portrait modeTrackpadTry overlap on \(size): \(card) vs \(pf) / \(sf)")
+            let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pf)
+            precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "portrait modeTrackpadTry arrow inside card on \(size)")
+            padChecks += 1
+        }
+        for (size, depth) in landscapeSizes {
+            let d = DockLayout(in: size, landscape: true, housingLeft: depth, housingRight: 0, bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false, top: 0, showAllDisplays: true)
+            let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: true, typing: false)
+            precondition(padLayout.visible, "landscape pad must be visible on \(size)")
+            let rx = d.canvas.maxX - padLayout.right + padLayout.margin
+            let rw = max(44, padLayout.right - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let pf = CGRect(x: rx, y: d.canvas.minY + 8, width: rw, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
+            let inset = TrackpadLayout.stripInset(d.canvas.height)
+            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16 - inset * 2)).insetBy(dx: -2, dy: -2)
+            let pref = CGSize(width: min(304, max(226, size.width * 0.34)), height: min(248, max(150, size.height * 0.66)))
+            let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: [pf, sf], preferredSize: pref, preferTop: true)
+            precondition(!card.intersects(pf) && !card.intersects(sf), "landscape modeTrackpadTry overlap on \(size): \(card) vs \(pf) / \(sf)")
+            let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pf)
+            precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "landscape modeTrackpadTry arrow inside card on \(size)")
+            padChecks += 1
+        }
+        print("Verified \(padChecks) Tutorial modeTrackpadTry checks")
     }
 }

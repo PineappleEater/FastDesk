@@ -177,6 +177,7 @@ struct TrackpadControls: View {
                     .clipShape(shape)
                 }
             }
+            .tutorialAnchor("pad.surface")
 
             Image(systemName: "arrow.up.arrow.down")
                 .frame(width: TrackpadLayout.strip)
@@ -209,6 +210,7 @@ struct TrackpadControls: View {
                     .allowsHitTesting(false)
                 }
                 .remoteSurface(Capsule())
+                .tutorialAnchor("pad.scrollStrip")
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
                 .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
