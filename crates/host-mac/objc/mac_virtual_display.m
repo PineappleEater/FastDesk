@@ -330,7 +330,9 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
         int eff_fps = (fps >= 24 && fps <= 120) ? fps : 60;
         int eff_w = width < 640 ? 640 : (width > 3840 ? 3840 : width);
         int eff_h = height < 480 ? 480 : (height > 3840 ? 3840 : height);
-        bool use_hidpi = (eff_w >= 960 && eff_h >= 960);
+        // Keep 2x Retina HiDPI enabled for wide landscape phones (e.g. 19.5:9 -> 1920x888 or 2560x1184)
+        // as well as portrait phones and tablets, avoiding silent fallback to blurry 1x scaling.
+        bool use_hidpi = (eff_w >= 1280 && eff_h >= 720) || (eff_h >= 1280 && eff_w >= 720);
         if (use_hidpi) {
             eff_w = (eff_w + 2) & ~3;
             eff_h = (eff_h + 2) & ~3;

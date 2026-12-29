@@ -407,6 +407,7 @@ async fn first_of_both(target: &Target, alpn: &[u8], fresh: bool) -> Result<Rout
     if target.relay.is_none() {
         return via_ip(target, &target.direct, (0, 0), alpn, Duration::from_secs(10)).await;
     }
+    let has_lan_candidates = target.direct.iter().any(|sa| crate::tunnel::is_lan_ip(sa.ip()));
     let relay = via_relay(target, alpn, fresh);
     let direct = via_ip(target, &target.direct, (0, 0), alpn, Duration::from_secs(4));
     tokio::pin!(relay, direct);
@@ -423,21 +424,60 @@ async fn first_of_both(target: &Target, alpn: &[u8], fresh: bool) -> Result<Rout
                 }
             }
             found = &mut relay => {
-                let Err(error) = found else { return found };
-                if !direct_done {
-                    far = direct.await.ok();
+                let Ok(relay_route) = found else {
+                    if !direct_done {
+                        far = direct.await.ok();
+                    }
+                    return far.ok_or_else(|| found.err().unwrap_or_else(|| "connect failed".into()));
+                };
+                // When LAN addresses are known and direct is still racing (e.g. Wi-Fi radio waking),
+                // give LAN a brief 250 ms head-start so same-room sessions start on LAN directly.
+                if !direct_done && has_lan_candidates {
+                    if let Ok(Ok(lan_route)) = tokio::time::timeout(Duration::from_millis(250), &mut direct).await {
+                        if is_near(&lan_route.conn) {
+                            relay_route.conn.close(0u32.into(), b"lan_won");
+                            return Ok(lan_route);
+                        }
+                        lan_route.conn.close(0u32.into(), b"not_near");
+                    }
                 }
-                return far.ok_or(error);
+                return Ok(relay_route);
             }
         }
     }
 }
 
 const NEAR: Duration = Duration::from_millis(25);
+const LAN_NEAR: Duration = Duration::from_millis(80);
 
 /// The same room or building. Nothing beats that, so there is no need to try it out.
 fn is_near(conn: &Connection) -> bool {
-    conn.paths().iter().any(|p| p.is_ip() && p.is_selected() && (Duration::from_nanos(1)..=NEAR).contains(&p.rtt()))
+    conn.paths().iter().any(|p| {
+        if !p.is_ip() || !p.is_selected() {
+            return false;
+        }
+        let rtt = p.rtt();
+        if rtt.is_zero() {
+            return false;
+        }
+        if rtt <= NEAR {
+            return true;
+        }
+        matches!(p.remote_addr(), TransportAddr::Ip(sa) if crate::tunnel::is_lan_ip(sa.ip()))
+            && rtt <= LAN_NEAR
+    })
+}
+
+pub(crate) fn selected_direct_addr(conn: &Connection) -> Option<SocketAddr> {
+    conn.paths().iter().find_map(|p| {
+        if !p.is_ip() || !p.is_selected() {
+            return None;
+        }
+        match p.remote_addr() {
+            TransportAddr::Ip(sa) if sa.port() != 0 => Some(*sa),
+            _ => None,
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -500,8 +500,8 @@ data class MoonlightInputEventDto(
 
 data class StreamSessionOptions(
     val preset: StreamPreset = StreamPreset.BALANCED,
-    val width: Int = 1920,
-    val height: Int = 1080,
+    val width: Int = 2560,
+    val height: Int = 1600,
     val fps: Int = 60,
     val chroma444: Boolean = false,
     val privacyScreen: Boolean = true,
@@ -516,9 +516,10 @@ data class StreamSessionOptions(
 
     fun withPreset(value: StreamPreset, phone: Boolean = false): StreamSessionOptions {
         val (w, h) = when (value) {
-            StreamPreset.TRUE_COLOR_OFFICE -> 2560 to 1600
+            StreamPreset.TRUE_COLOR_OFFICE -> 3024 to 1890
             StreamPreset.SMOOTH_LOW_BANDWIDTH -> 1280 to 720
-            else -> 1920 to 1080
+            StreamPreset.LOW_LATENCY_GAMING -> 2560 to 1440
+            StreamPreset.BALANCED -> 2560 to 1600
         }
         // On a phone, a sharper picture must not make the buttons smaller.
         return copy(preset = value, width = w, height = h, fps = value.fps, chroma444 = value.chroma444,

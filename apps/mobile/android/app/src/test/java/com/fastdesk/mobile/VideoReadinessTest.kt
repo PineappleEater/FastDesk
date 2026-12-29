@@ -68,13 +68,14 @@ class VideoReadinessTest {
         val standard = StreamSessionOptions()
         assertEquals("h264", standard.videoCodec())
         assertFalse(standard.chroma444)
-        assertEquals(1920, standard.width)
+        assertEquals(2560, standard.width)
         assertEquals(60, standard.fps)
         val high = standard.withPreset(StreamPreset.TRUE_COLOR_OFFICE)
         assertEquals(150, high.dpiPercent)
         // The same 1280 points across, so buttons keep their size on a phone.
         assertEquals(200, standard.withPreset(StreamPreset.TRUE_COLOR_OFFICE, phone = true).dpiPercent)
-        assertEquals(150, standard.withPreset(StreamPreset.BALANCED, phone = true).dpiPercent)
+        assertEquals(200, standard.withPreset(StreamPreset.BALANCED, phone = true).dpiPercent)
+        assertEquals(150, standard.withPreset(StreamPreset.SMOOTH_LOW_BANDWIDTH, phone = true).dpiPercent)
         assertTrue(high.chroma444)
         assertEquals("hevc", high.videoCodec())
         val safe = CoreStreamStartRequestDto(

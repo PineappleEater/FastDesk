@@ -572,9 +572,15 @@ impl AdaptiveBitrateController {
                 self.ticks_since_bitrate_change = 0;
                 self.direct_demand_ticks = 0;
             }
-            if sample.is_lan && self.clean_ticks >= 12 && sample.app_limited(self.current_kbps) {
-                // Whatever got in the way is over, and nothing big has come through since.
+            if sample.is_lan && self.clean_ticks >= 3 {
+                // On a calm local network, clear transient backoff quickly so screen switches
+                // and big UI updates snap back to full LAN sharpness without a 12+ second lag.
                 self.after_network_backoff = false;
+                if self.current_kbps < cap && self.ticks_since_bitrate_change >= 3 {
+                    self.current_kbps = cap;
+                    self.ticks_since_bitrate_change = 0;
+                    self.direct_demand_ticks = 0;
+                }
             }
             // Keep 25% stride-interleaved XOR-FEC (group=4) on Wi-Fi/WAN so burst drops recover in 0ms;
             // only relax slightly to group=6 on rock-solid <=2ms wired LAN after 8 clean seconds.

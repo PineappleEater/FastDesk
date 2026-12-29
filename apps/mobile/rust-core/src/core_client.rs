@@ -2307,14 +2307,22 @@ async fn run_session(
                     let mut health = h_ping.health.lock().unwrap_or_else(|e| e.into_inner());
                     let late = rtt_ms >= best_ms.saturating_mul(4).max(400);
                     health.bad = if loses_too_much(&mode, loss_ppm, rx.peak_kbps) || late { health.bad + 1 } else { 0 };
-                    health.lan = mode == "lan";
+                    // Once a direct connection proves itself on LAN, keep it latched as LAN so a
+                    // transient Wi-Fi spike never kicks same-room traffic back to public relay.
+                    if mode == "lan" {
+                        health.lan = true;
+                    } else if mode == "relay" {
+                        health.lan = false;
+                    }
                     health.rtt_ms = ms;
                 }
+                let effective_lan = mode == "lan"
+                    || (mode != "relay" && h_ping.health.lock().unwrap_or_else(|e| e.into_inner()).lan);
                 let sample = NetworkSample {
                     rtt_ms,
                     loss_ppm,
                     is_relay: mode == "relay",
-                    is_lan: mode == "lan",
+                    is_lan: effective_lan,
                     client_queue_frames: None,
                     observed_rx_kbps: Some(rx.average_kbps),
                     peak_rx_kbps: Some(rx.peak_kbps),

@@ -184,6 +184,23 @@ pub fn classify_connection_path(conn: &Connection) -> (String, u32) {
     classify_selected(selected)
 }
 
+pub(crate) fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                return true;
+            }
+            if crate::lines::is_tailscale(IpAddr::V6(v6)) {
+                return false;
+            }
+            let s0 = v6.segments()[0];
+            // fe80::/10 link-local or fc00::/7 ULA (excluding Tailscale fd7a:115c:a1e0::/48)
+            (s0 & 0xffc0) == 0xfe80 || (s0 & 0xfe00) == 0xfc00
+        }
+    }
+}
+
 // Both mobile clients fall back to existing route information on an empty mode.
 // Any unrecognized nonempty label would be rendered as P2P. Zero means no RTT.
 fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String, u32) {
@@ -197,13 +214,8 @@ fn classify_selected(path: Option<(bool, Option<IpAddr>, Duration)>) -> (String,
     };
     let mode = match ip {
         _ if relay => "relay",
-        Some(IpAddr::V4(v4))
-            if (v4.is_private() || v4.is_loopback() || v4.is_link_local())
-                && (1..=25).contains(&ms) =>
-        {
-            "lan"
-        }
-        Some(IpAddr::V6(v6)) if v6.is_loopback() => "lan",
+        // Same-room Wi-Fi can spike above 25 ms under keyframe bursts without leaving the LAN.
+        Some(addr) if is_lan_ip(addr) && (1..=80).contains(&ms) => "lan",
         Some(_) => "direct",
         None => "",
     };
@@ -222,7 +234,16 @@ fn selected_path_does_not_invent_a_measurement() {
         sample(false, lan, Duration::from_micros(4)),
         ("lan".into(), 1)
     );
-    for ip in ["100.64.1.1", "198.18.0.1", "192.0.2.10"] {
+    // Transient Wi-Fi jitter (e.g. 27 ms during a keyframe burst) must stay classified as LAN.
+    assert_eq!(
+        sample(false, Some("10.79.19.223".parse().unwrap()), Duration::from_millis(27)),
+        ("lan".into(), 27)
+    );
+    assert_eq!(
+        sample(false, Some("10.79.19.223".parse().unwrap()), Duration::from_millis(120)),
+        ("direct".into(), 120)
+    );
+    for ip in ["100.64.1.1", "198.18.0.1", "192.0.2.10", "fd7a:115c:a1e0::1"] {
         assert_eq!(
             sample(false, Some(ip.parse().unwrap()), Duration::from_millis(5)).0,
             "direct"

@@ -206,6 +206,17 @@ impl RateLimit {
         self.limit.map_or(self.wanted, |limit| limit.min(self.wanted))
     }
 
+    /// Clears any congestion limit learned on a previous transport (e.g. a slow relay before
+    /// migrating to LAN) or stale display topology so the new path starts unthrottled.
+    fn reset_limit(&mut self) -> Option<u32> {
+        let before = self.target();
+        self.limit = None;
+        self.changed = None;
+        self.slow_since = None;
+        self.cuts = 0;
+        Some(self.target()).filter(|next| *next != before && *next > 0)
+    }
+
     /// Returns the new bitrate when the encoder has to change.
     fn observe(&mut self, waiting: Duration, carried_kbps: Option<u32>, now: Instant) -> Option<u32> {
         let before = self.target();
@@ -751,6 +762,22 @@ impl CoreFrameSink {
         }
     }
 
+    /// Clears any transient congestion cap (e.g. after switching transports or displays)
+    /// and notifies the encoder if the allowed bitrate increased back to `wanted`.
+    pub fn reset_rate_limit(&self) {
+        let next = self
+            .inner
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_limit();
+        if let Some(kbps) = next {
+            if let Some(cb) = self.inner.rate_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                cb(kbps);
+            }
+        }
+    }
+
     /// Atomically swap the active QUIC connection for <50ms hot path migration.
     /// Marks `awaiting_clean_idr` so stale pre-switch P-frames are skipped and the new
     /// path's persistent GOP stream opens directly on the freshly forced IDR keyframe.
@@ -759,6 +786,8 @@ impl CoreFrameSink {
         let old = std::mem::replace(&mut *g, new_conn);
         self.inner.awaiting_clean_idr.store(true, Ordering::Release);
         self.inner.conn_gen.fetch_add(1, Ordering::Release);
+        drop(g);
+        self.reset_rate_limit();
         old
     }
 
@@ -1793,6 +1822,7 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                     match sd_res {
                         Ok((nw, nh, nfps, nmode, ndpi, active_id, displays)) => {
                             sink.set_target_fps(nfps);
+                            sink.reset_rate_limit();
                             {
                                 let mut ag = self.active.lock().await;
                                 if let Some(sess) = ag.as_mut().filter(|s| s.session_id == session_id) {
