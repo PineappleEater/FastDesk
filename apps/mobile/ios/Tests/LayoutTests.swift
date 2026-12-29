@@ -678,7 +678,7 @@ enum LayoutTests {
             let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
             let pf = CGRect(x: d.canvas.minX + padLayout.margin, y: py + 8, width: pw, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
             let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: py + 8, width: TrackpadLayout.strip, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
-            let pref = CGSize(width: min(322, size.width - 40), height: min(244, max(144, size.height * 0.36)))
+            let pref = CGSize(width: min(334, size.width - 36), height: min(298, max(196, size.height * 0.42)))
             let card = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [pf, sf], preferredSize: pref, preferTop: true)
             precondition(!card.intersects(pf) && !card.intersects(sf), "portrait modeTrackpadTry overlap on \(size): \(card) vs \(pf) / \(sf)")
             let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pf)
@@ -694,13 +694,32 @@ enum LayoutTests {
             let pf = CGRect(x: rx, y: d.canvas.minY + 8, width: rw, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
             let inset = TrackpadLayout.stripInset(d.canvas.height)
             let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16 - inset * 2)).insetBy(dx: -2, dy: -2)
-            let pref = CGSize(width: min(304, max(226, size.width * 0.34)), height: min(248, max(150, size.height * 0.66)))
-            let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: [pf, sf], preferredSize: pref, preferTop: true)
+            let pref = CGSize(width: min(326, max(254, size.width * 0.38)), height: min(272, max(180, size.height * 0.74)))
+            let avoid = d.bar.map { [pf, sf, $0] } ?? [pf, sf]
+            let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: avoid, preferredSize: pref, preferTop: true)
             precondition(!card.intersects(pf) && !card.intersects(sf), "landscape modeTrackpadTry overlap on \(size): \(card) vs \(pf) / \(sf)")
             let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pf)
             precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "landscape modeTrackpadTry arrow inside card on \(size)")
             padChecks += 1
         }
         print("Verified \(padChecks) Tutorial modeTrackpadTry checks")
+
+        var tierChecks = 0
+        for (size, top, bottom) in portraitSizes {
+            let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0, bottom: bottom, mouseKey: true, folded: false, top: top, showAllDisplays: true)
+            let cSmall = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [d.bar!], preferredSize: CGSize(width: min(268, size.width - 72), height: min(194, max(142, size.height * 0.28))), preferTop: true)
+            let cMed = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [], preferredSize: CGSize(width: min(312, size.width - 48), height: min(266, max(172, size.height * 0.38))), preferTop: true)
+            let cLarge = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [], preferredSize: CGSize(width: min(334, size.width - 36), height: min(298, max(196, size.height * 0.42))), preferTop: true)
+            precondition(cSmall.width < cMed.width && cMed.width < cLarge.width, "portrait S/M/L tiers should scale with content on \(size): \(cSmall.width), \(cMed.width), \(cLarge.width)")
+            precondition(!cSmall.intersects(d.bar!), "portrait compact tier overlapped bar on \(size)")
+            tierChecks += 1
+        }
+        for (size, depth) in landscapeSizes {
+            let d = DockLayout(in: size, landscape: true, housingLeft: depth, housingRight: 0, bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false, top: 0, showAllDisplays: true)
+            let cSmall = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: [d.leftKey!], preferredSize: CGSize(width: min(244, max(206, size.width * 0.28)), height: min(186, max(136, size.height * 0.56))), preferTop: true)
+            precondition(!cSmall.intersects(d.leftKey!), "landscape compact tier overlapped leftKey on \(size): \(cSmall) vs \(d.leftKey!)")
+            tierChecks += 1
+        }
+        print("Verified \(tierChecks) Tutorial S/M/L adaptive tier checks")
     }
 }

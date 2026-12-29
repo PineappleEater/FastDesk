@@ -60,7 +60,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v7.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v8.completed"
 }
 
 /** Live observable state & interaction tokens wired from StreamScreen so the 4-chapter,
@@ -255,11 +255,13 @@ internal fun RemoteTutorialOverlay(
             baseKeyboard = ctx.keyboardToken
             baseThreeFinger = ctx.threeFingerToken
             overviewWasOpened = ctx.showingOverview
-            if (step == TutorialStep.MODE_DIRECT && ctx.touchMode != TouchControlMode.DIRECT_TOUCH) {
-                onSetTouchMode(TouchControlMode.DIRECT_TOUCH)
-            }
-            if (step == TutorialStep.ROTATE_LANDSCAPE && landscape) {
-                complete(false)
+            when (step) {
+                TutorialStep.MODE_DIRECT -> if (ctx.touchMode != TouchControlMode.DIRECT_TOUCH) onSetTouchMode(TouchControlMode.DIRECT_TOUCH)
+                TutorialStep.MODE_TRACKPAD_TRY -> if (ctx.touchMode != TouchControlMode.TRACKPAD_RELATIVE) onSetTouchMode(TouchControlMode.TRACKPAD_RELATIVE)
+                TutorialStep.LANDSCAPE_LEFT_KEY, TutorialStep.LANDSCAPE_RIGHT_KEY, TutorialStep.LANDSCAPE_RIGHT_SCROLL ->
+                    if (ctx.touchMode != TouchControlMode.FULL_TRACKPAD) onSetTouchMode(TouchControlMode.FULL_TRACKPAD)
+                TutorialStep.ROTATE_LANDSCAPE -> if (landscape) complete(false)
+                else -> Unit
             }
         }
     }
@@ -289,15 +291,23 @@ internal fun RemoteTutorialOverlay(
         val ctx = liveContext ?: return@LaunchedEffect
         if (stepCompleted) return@LaunchedEffect
         when (step) {
-            TutorialStep.MODE_DIRECT -> if (ctx.leftClickToken > baseLeft || ctx.scrollToken > baseScroll) complete(false)
+            TutorialStep.MODE_DIRECT -> if (
+                ctx.leftClickToken > baseLeft || ctx.rightClickToken > baseRight ||
+                ctx.scrollToken > baseScroll || abs(ctx.zoom - baseZoom) > 0.06f || ctx.dragToken > baseDrag
+            ) complete(false)
             TutorialStep.MODE_TRACKPAD_SWITCH -> if (ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE) complete(true)
-            TutorialStep.MODE_TRACKPAD_TRY -> if (ctx.moveToken > baseMove || ctx.scrollToken > baseScroll || ctx.leftClickToken > baseLeft || ctx.rightClickToken > baseRight) complete(false)
+            TutorialStep.MODE_TRACKPAD_TRY -> if (
+                ctx.moveToken > baseMove || ctx.scrollToken > baseScroll ||
+                ctx.leftClickToken > baseLeft || ctx.rightClickToken > baseRight || ctx.dragToken > baseDrag
+            ) complete(false)
             TutorialStep.MODE_FULL_SWITCH -> if (ctx.touchMode == TouchControlMode.FULL_TRACKPAD) complete(true)
             TutorialStep.ROTATE_LANDSCAPE -> if (landscape) complete(false)
             TutorialStep.LANDSCAPE_LEFT_KEY -> if (ctx.leftClickToken > baseLeft) complete(false)
             TutorialStep.LANDSCAPE_RIGHT_KEY -> if (ctx.rightClickToken > baseRight) complete(false)
             TutorialStep.LANDSCAPE_RIGHT_SCROLL -> if (ctx.scrollToken > baseScroll) complete(false)
-            TutorialStep.GESTURE_ZOOM_AND_DRAG -> if (abs(ctx.zoom - baseZoom) > 0.06f || ctx.dragToken > baseDrag) complete(false)
+            TutorialStep.GESTURE_ZOOM_AND_DRAG -> if (
+                abs(ctx.zoom - baseZoom) > 0.06f || ctx.dragToken > baseDrag || ctx.rightClickToken > baseRight
+            ) complete(false)
             TutorialStep.GESTURE_THREE_FINGER -> if (ctx.keyboardToken > baseKeyboard || ctx.threeFingerToken > baseThreeFinger) complete(false)
             TutorialStep.DISPLAY_QUALITY -> {
                 val changed = ctx.backdrop != baseBackdrop ||
@@ -457,22 +467,36 @@ private fun LiveInteractiveOverlay(
                 dock.fold?.let { add(it) }
             }
         }
-        val hasOpenPanel = ctx.panel != null && (
-            step == TutorialStep.MODE_TRACKPAD_SWITCH ||
-                step == TutorialStep.MODE_FULL_SWITCH ||
-                step == TutorialStep.DISPLAY_QUALITY ||
-                step == TutorialStep.DISPLAY_FILTER ||
+        val tier = when (step) {
+            TutorialStep.WELCOME, TutorialStep.MODE_TRACKPAD_TRY, TutorialStep.GESTURE_ZOOM_AND_DRAG -> 2
+            TutorialStep.MODE_DIRECT, TutorialStep.GESTURE_THREE_FINGER, TutorialStep.ORB_DISPLAYS_AND_DONE -> 1
+            TutorialStep.MODE_FULL_SWITCH -> if (ctx.panel == StreamPanel.INPUT) 0 else 1
+            TutorialStep.DISPLAY_QUALITY, TutorialStep.DISPLAY_FILTER -> if (ctx.panel == StreamPanel.DISPLAY) 1 else 0
+            TutorialStep.CONTROL_CENTER -> if (ctx.panel == StreamPanel.CONTROLS) 1 else 0
+            else -> 0
+        }
+        val hasPortraitOpenPanel = !landscape && ctx.panel != null && (
+            step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH ||
+                step == TutorialStep.DISPLAY_QUALITY || step == TutorialStep.DISPLAY_FILTER ||
                 step == TutorialStep.CONTROL_CENTER
             )
-        val prefW = when {
-            step == TutorialStep.WELCOME -> minOf(320f, wDp - 44f)
-            landscape -> minOf(if (step == TutorialStep.ORB_DISPLAYS_AND_DONE || step == TutorialStep.MODE_TRACKPAD_TRY) 304f else 284f, maxOf(226f, wDp * 0.34f))
-            else -> minOf(322f, wDp - 40f)
+        val prefW = if (hasPortraitOpenPanel) minOf(334f, wDp - 40f) else if (landscape) when (tier) {
+            0 -> minOf(244f, maxOf(206f, wDp * 0.28f))
+            1 -> minOf(296f, maxOf(236f, wDp * 0.35f))
+            else -> minOf(326f, maxOf(254f, wDp * 0.38f))
+        } else when (tier) {
+            0 -> minOf(268f, wDp - 72f)
+            1 -> minOf(312f, wDp - 48f)
+            else -> minOf(334f, wDp - 36f)
         }
-        val prefH = when {
-            step == TutorialStep.WELCOME -> 246f
-            landscape -> minOf(if (hasOpenPanel) 236f else if (step == TutorialStep.GESTURE_THREE_FINGER || step == TutorialStep.ORB_DISPLAYS_AND_DONE || step == TutorialStep.MODE_TRACKPAD_TRY) 248f else 210f, maxOf(150f, hDp * 0.66f))
-            else -> minOf(if (hasOpenPanel) 210f else if (step == TutorialStep.GESTURE_THREE_FINGER || step == TutorialStep.ORB_DISPLAYS_AND_DONE || step == TutorialStep.MODE_TRACKPAD_TRY) 244f else 210f, maxOf(144f, hDp * 0.36f))
+        val prefH = if (hasPortraitOpenPanel) minOf(188f, maxOf(150f, hDp * 0.22f)) else if (landscape) when (tier) {
+            0 -> minOf(186f, maxOf(136f, hDp * 0.56f))
+            1 -> minOf(256f, maxOf(168f, hDp * 0.70f))
+            else -> minOf(272f, maxOf(180f, hDp * 0.74f))
+        } else when (tier) {
+            0 -> minOf(194f, maxOf(142f, hDp * 0.28f))
+            1 -> minOf(266f, maxOf(172f, hDp * 0.38f))
+            else -> minOf(298f, maxOf(196f, hDp * 0.42f))
         }
         val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, avoidRects, prefW, prefH, preferTop = step.prefersTop)
         val arrowCardRect = measuredCardRect?.takeIf {
@@ -737,13 +761,14 @@ private fun TopChrome(
         Spacer(Modifier.weight(1f))
         Box(
             Modifier
+                .size(30.dp)
                 .clip(CircleShape)
                 .background(if (darkBg) Color.Black.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.14f))
                 .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                .clickable(role = Role.Button, onClick = onFinish)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .clickable(role = Role.Button, onClick = onFinish),
+            contentAlignment = Alignment.Center
         ) {
-            Text(words("跳过教程", "Skip"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Icon(Icons.Outlined.Close, words("跳过教程", "Skip"), tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(14.dp))
         }
     }
 }
@@ -777,16 +802,17 @@ private fun GuideCard(
     }
     val scheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(20.dp)
+    val tightPanel = isLive && !compact && ctx?.panel != null
 
     Column(
         modifier
             .clip(cardShape)
             .background(scheme.surface.copy(alpha = 0.94f))
             .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
-            .padding(if (compact) 13.dp else 15.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 8.dp)
+            .padding(if (tightPanel) 12.dp else if (compact) 14.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (tightPanel) 7.dp else if (compact) 9.dp else 11.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (stepCompleted) {
@@ -804,7 +830,7 @@ private fun GuideCard(
                 } else if (waiting) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
-                        Text(words("请操作", "Try it"), color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(words("试一项或点继续", "Try or continue"), color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     }
                 }
             }
@@ -813,22 +839,23 @@ private fun GuideCard(
 
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
+            verticalArrangement = Arrangement.spacedBy(if (tightPanel) 6.dp else 9.dp)
         ) {
             Text(
                 detail,
                 color = scheme.onSurface.copy(alpha = 0.78f),
-                fontSize = if (compact) 13.5.sp else 14.5.sp,
-                lineHeight = if (compact) 19.sp else 20.5.sp
+                fontSize = if (tightPanel || compact) 13.5.sp else 14.5.sp,
+                lineHeight = if (tightPanel) 18.5.sp else if (compact) 19.5.sp else 21.sp
             )
             StepAuxiliary(step, ctx, isTablet, isLive, previewFilter, onPreviewFilter, onSetTouchMode)
         }
 
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (stepIndex > 0) {
                 Box(
                     Modifier
-                        .size(34.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
                         .background(scheme.onSurface.copy(alpha = 0.08f))
                         .clickable(role = Role.Button, onClick = onBack),
@@ -838,22 +865,23 @@ private fun GuideCard(
                 }
             }
             Spacer(Modifier.weight(1f))
-            when {
-                step == TutorialStep.WELCOME -> PrimaryPill(words("开始体验", "Start")) { onNext(false) }
-                step == TutorialStep.ORB_DISPLAYS_AND_DONE -> PrimaryPill(words("完成并开始使用", "Done"), onFinish)
-                step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> PrimaryPill(words("下一步 · 试滤镜", "Next · Filters")) { onNext(false) }
-                step == TutorialStep.DISPLAY_FILTER && isLive && !PictureFilter.available -> PrimaryPill(words("下一步", "Next")) { onNext(true) }
-                step == TutorialStep.CONTROL_CENTER && ctx?.panel == StreamPanel.CONTROLS -> PrimaryPill(words("下一步", "Next")) { onNext(true) }
-                waiting -> Box(
+            if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
+                PrimaryPill(words("完成并开始使用", "Done"), onFinish)
+            } else {
+                Box(
                     Modifier
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) {
-                            onNext(step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .clickable(role = Role.Button, onClick = onFinish)
+                        .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 7.dp)
                 ) {
-                    Text(words("跳过此步", "Skip step"), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(words("跳过教程", "Skip tour"), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
+                val nextLabel = when {
+                    step == TutorialStep.WELCOME -> words("开始体验", "Start")
+                    step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> words("继续 · 试滤镜", "Continue · Filters")
+                    else -> words("继续", "Continue")
+                }
+                PrimaryPill(nextLabel) { onNext(shouldClose) }
             }
         }
     }
@@ -866,9 +894,9 @@ private fun PrimaryPill(label: String, onClick: () -> Unit) {
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 7.5.dp)
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -877,9 +905,9 @@ private fun GestureChip(key: String, value: String, modifier: Modifier = Modifie
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(scheme.onSurface.copy(alpha = 0.06f))
-            .padding(horizontal = 8.dp, vertical = 4.5.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -901,7 +929,7 @@ private fun StepAuxiliary(
     val scheme = MaterialTheme.colorScheme
     when (step) {
         TutorialStep.WELCOME -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.5.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
                     words("三种输入模式：轻点单击 + 小按钮智能吸附", "3 input modes: tap-to-click & TapMagnet"),
                     words("横屏隐形侧边键 + 120 Hz 电脑级惯性滚轮", "Edge keys + 120 Hz inertia scroll"),
@@ -919,14 +947,14 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.MODE_TRACKPAD_TRY -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    GestureChip(words("轻点", "Tap"), words("左键单击", "Left click"), Modifier.weight(1f))
-                    GestureChip(words("连点两下", "2× tap"), words("左键双击", "Double click"), Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GestureChip(words("轻点 (Tap)", "Tap"), words("单击", "Click"), Modifier.weight(1f))
+                    GestureChip(words("连点两下", "2× tap"), words("双击", "Double"), Modifier.weight(1f))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    GestureChip(words("双指轻点", "2-finger"), words("右键单击", "Right click"), Modifier.weight(1f))
-                    GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GestureChip(words("双指轻点", "2-finger"), words("右键", "Right"), Modifier.weight(1f))
+                    GestureChip(words("单指滑动", "Slide"), words("移指针/滚页", "Move/Scroll"), Modifier.weight(1f))
                 }
             }
         }
@@ -942,16 +970,19 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GestureChip(words("双指捏合", "Pinch"), words("缩放平移", "Zoom & pan"), Modifier.weight(1f))
-                    GestureChip(words("双击按住", "Tap+hold"), words("拖动选字", "Drag/select"), Modifier.weight(1f))
+                    GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.weight(1f))
                 }
-                GestureChip(words("双指轻点", "2-finger tap"), words("任意位置右键", "Right click anywhere"), Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GestureChip(words("双指轻点", "2-finger"), words("任意右键", "Right click"), Modifier.weight(1f))
+                    GestureChip(words("单指连点", "2× tap"), words("双击打开", "Double click"), Modifier.weight(1f))
+                }
             }
         }
         TutorialStep.GESTURE_THREE_FINGER -> {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(words("三指轻点", "3-finger tap"), color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(62.dp))
                     Text(words("随时呼出 / 收起键盘", "Toggle keyboard"), color = scheme.onSurfaceVariant, fontSize = 12.sp)
@@ -997,7 +1028,7 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.CONTROL_CENTER -> if (ctx?.panel == StreamPanel.CONTROLS || !isLive) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 listOf(
                     words("线路", "Route") to words("自动 / 直连 / Tailscale / 中继", "Auto / Direct / Relay"),
                     words("麦克风", "Mic") to words("切出后台自动暂停并归还原麦", "Auto-pauses in background"),
@@ -1024,50 +1055,50 @@ private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Bool
     val folded = isLive && (ctx?.dockFolded == true)
     return when (step) {
         TutorialStep.WELCOME -> words("欢迎体验 FastDesk", "Welcome to FastDesk") to
-            words("自研低延迟内核支持 120/144 fps 与 4:4:4 清晰文字。4 个小节亲手试完，提示框不遮画面，随时可跳过。", "Low-latency core with 120/144 fps and crisp 4:4:4 text. 4 quick chapters, unobstructed view.")
+            words("自研低延迟直连内核，最高 120/144 fps 与 4:4:4 彩字。每步任试一项，也可直接点「继续」。", "Low-latency core up to 120/144 fps with 4:4:4 text. Try any one action or tap Continue.")
         TutorialStep.MODE_DIRECT -> words("直接触控（像平板）", "Direct Touch") to
-            words("轻点即点击，自带小按钮智能吸附；单指滑滚页，长按松手右键。点画面或滑一下试试。", "Tap anywhere with smart button magnet. Slide to scroll, long-press for right click.")
+            words("指哪点哪，自带小按钮智能吸附；单指滑滚页，长按松手右键。", "Tap anywhere with smart button magnet. Slide to scroll, long-press for right click.")
         TutorialStep.MODE_TRACKPAD_SWITCH ->
-            if (ctx?.panel == StreamPanel.INPUT) words("切到「触控板」", "Select Trackpad") to words("在打开的操作面板中点击「下方/右侧触控板」（这里还能调指针与滚轮速度）。", "Tap Trackpad in the open Input panel to switch modes.")
-            else words("打开「操作」切换触控板", "Open Input") to
-                if (folded) words("先轻点悬浮球展开快捷栏，再点击「操作」。", "Tap the orb to expand the dock, then tap Input.")
-                else words("点击高亮的「操作」图标，切换到触控板模式。", "Tap Input to switch to Trackpad mode.")
-        TutorialStep.MODE_TRACKPAD_TRY -> words("体验触控板（支持轻点单击）", "Try Trackpad (Tap to Click)") to
-            words("圈出区域内单指移指针、右侧滚页；点触控板或画面都能直接单击，底部键停住 0.19s 拖动。", "Move inside the circled pad, scroll on the strip, tap pad or picture to click. Rest 0.19s on keys to drag.")
+            if (ctx?.panel == StreamPanel.INPUT) words("切到「触控板」", "Select Trackpad") to words("点击「下方/右侧触控板」进入触控板模式。", "Tap Trackpad to enter Trackpad mode.")
+            else words("打开「操作」", "Open Input") to
+                if (folded) words("先展开悬浮球，再点「操作」切换触控板。", "Expand the orb, then tap Input.")
+                else words("点「操作」切换触控板模式，也可调指针与滚轮速度。", "Tap Input to switch modes and adjust pointer or scroll speed.")
+        TutorialStep.MODE_TRACKPAD_TRY -> words("触控板 · 点击与滑动", "Trackpad · Tap & Slide") to
+            words("圈出区单指滑动移指针、右侧滑条滚页；点触控板或画面都能单击，竖屏底键停 0.19s 拖动。", "Slide to move, scroll on the strip, tap pad or picture to click. Rest 0.19s on bottom keys to drag.")
         TutorialStep.MODE_FULL_SWITCH ->
-            if (ctx?.panel == StreamPanel.INPUT) words("切到「全屏触控板」", "Select Full Trackpad") to words("在操作面板中点击「全屏触控板」——整块画面都是触控板，零遮挡并解锁横屏侧边键与惯性滚轮。", "Tap Full Trackpad in the open Input panel.")
-            else words("切换到「全屏触控板」", "Switch to Full Trackpad") to
-                if (folded) words("先展开悬浮球再点「操作」，或点下方快捷按钮一键切换。", "Open the orb then Input, or use the quick button below.")
-                else words("整块画面都是触控板：单指移指针、轻点画面即单击、连点两下双击、双指轻点右键，视野零遮挡。", "Whole screen becomes a trackpad: tap to click, double-tap to double-click, 2-finger tap for right click.")
+            if (ctx?.panel == StreamPanel.INPUT) words("切到「全屏触控板」", "Select Full Trackpad") to words("点击「全屏触控板」，解锁整屏触控与横屏侧边键。", "Tap Full Trackpad to unlock full-screen gestures and edge keys.")
+            else words("切换到「全屏触控板」", "Full Trackpad") to
+                if (folded) words("先展开悬浮球再点「操作」，或点下方一键切换。", "Open the orb then Input, or switch directly below.")
+                else words("整屏都是触控板：滑动移指针、轻点单击、连点双击、双指右键，视野零遮挡。", "Whole screen is a trackpad: slide to move, tap to click, double-tap, 2-finger right click.")
         TutorialStep.ROTATE_LANDSCAPE -> words("旋转至横屏", "Rotate to Landscape") to
-            words("点击高亮的「旋转」（或横握手机），解锁横屏左上左键、左下右键、右侧惯性滚轮与磁吸悬浮球。", "Tap Rotate or turn your phone sideways for edge mouse keys and the scroll bezel.")
+            words("点「旋转」或横握手机，解锁隐形侧边左右键与惯性滚轮。", "Tap Rotate or turn sideways for edge mouse keys and inertia scroll.")
         TutorialStep.LANDSCAPE_LEFT_KEY -> words("左上角 · 左键", "Upper-left · Left Click") to
-            words("轻按左上角边缘触发左键（微光与触感）；直接点画面也同样是左键单击。", "Press the upper-left bezel for haptic left click — tapping the picture also clicks.")
+            words("轻按左上角触发左键（微光+触感）；直接点画面也同样单击。", "Press the upper-left bezel for haptic left click — tapping the picture also clicks.")
         TutorialStep.LANDSCAPE_RIGHT_KEY -> words("左下角 · 右键", "Lower-left · Right Click") to
-            words("轻按左下角边缘触发右键；任意位置双指轻点同样是右键。按一次试试。", "Press the lower-left bezel for right click, or tap anywhere with two fingers.")
-        TutorialStep.LANDSCAPE_RIGHT_SCROLL -> words("右侧 · 惯性滚轮", "Right Edge · Inertia Scroll") to
-            words("沿右侧边缘上下滑动，与电脑双指滚轮同样顺滑带惯性，连滑加速、轻触即停。滑一下试试。", "Slide along the right bezel for smooth 120 Hz laptop-grade inertia scrolling.")
-        TutorialStep.GESTURE_ZOOM_AND_DRAG -> words("缩放与双击拖动", "Pinch Zoom & Drag") to
-            words("双指在画面上捏合放大（放大后双指平移），或「双击后按住」轻震拖动窗口/选字。试一个手势继续。", "Pinch to zoom and pan, or double-tap and hold for haptic drag or text selection.")
-        TutorialStep.GESTURE_THREE_FINGER -> words("三指轻点与三指滑动", "Three-Finger Gestures") to
-            words("试一下三指轻点呼出键盘，或在任意处三指滑动切窗口/桌面。", "Try a three-finger tap for the keyboard, or swipe three fingers for windows & spaces.")
+            words("轻按左下角触发右键；任意位置双指轻点同样是右键。", "Press the lower-left bezel for right click, or tap anywhere with two fingers.")
+        TutorialStep.LANDSCAPE_RIGHT_SCROLL -> words("右侧 · 惯性滚轮", "Right Edge · Scroll") to
+            words("沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。", "Slide along the right bezel for 120 Hz inertia scrolling.")
+        TutorialStep.GESTURE_ZOOM_AND_DRAG -> words("缩放与多指手势", "Zoom & Gestures") to
+            words("高倍清晰缩放 + 边缘自动平移拖选，细小按钮文字也能精准点选。", "Sharp zoom with edge-pan drag selection for small controls and text.")
+        TutorialStep.GESTURE_THREE_FINGER -> words("三指轻点与滑动", "Three-Finger Gestures") to
+            words("不占画面的快捷手势，配合原生 PC 组合键栏输入高效顺手。", "Fast gestures paired with the native PC modifier bar.")
         TutorialStep.DISPLAY_QUALITY ->
-            if (ctx?.panel == StreamPanel.DISPLAY) words("画质、帧率与一体背景", "Quality, FPS & Backdrop") to words("开启「适应手机」自动匹配清晰比例，独立调 30/60/120/144 fps、码率、4:4:4 彩字与灰/黑一体边框。", "Fit phone adapts resolution; tune 30–144 fps, bitrate, 4:4:4 text, and edge backdrop independently.")
-            else words("打开「显示」设置", "Open Display") to
-                if (folded) words("先展开悬浮球，再点击「显示」。", "Expand the orb, then tap Display.")
-                else words("点击「显示」体验适应手机、144 fps 独立帧率、一体边框与本机滤镜。", "Tap Display for Fit phone, 144 fps, backdrop, and filters.")
+            if (ctx?.panel == StreamPanel.DISPLAY) words("画质、帧率与边框", "Quality, FPS & Backdrop") to words("「适应手机」自动匹配比例；独立调 30–144 fps、码率、4:4:4 彩字与灰/黑边框。", "Fit phone adapts resolution; tune 30–144 fps, bitrate, 4:4:4 text, and edge backdrop independently.")
+            else words("打开「显示」", "Open Display") to
+                if (folded) words("先展开悬浮球，再点「显示」。", "Expand the orb, then tap Display.")
+                else words("点「显示」调适应手机、144 fps、一体边框与本机滤镜。", "Tap Display for Fit phone, 144 fps, backdrop, and filters.")
         TutorialStep.DISPLAY_FILTER ->
-            if (ctx?.panel == StreamPanel.DISPLAY) words("试试「画面滤镜」", "Try Display Filters") to words("点击高亮的「画面滤镜」，切换 6 种本机 GPU 实时滤镜（锐化/暖色/深色/鲜艳/单色）并调强度，不改变电脑原屏。", "Tap the highlighted Display Filter to try 6 real-time device-side looks without altering the computer screen.")
-            else words("打开「显示」调画面滤镜", "Open Display for Filters") to
-                if (folded) words("先展开悬浮球，点击「显示」后调节「画面滤镜」。", "Expand the orb, open Display, then pick a filter.")
-                else words("点击「显示」打开面板，试试仅在本机生效的 6 种护眼/锐化滤镜。", "Tap Display to try 6 device-side GPU display filters.")
+            if (ctx?.panel == StreamPanel.DISPLAY) words("试试「画面滤镜」", "Display Filters") to words("点高亮「画面滤镜」切换并调强度，手机实时渲染不改电脑屏。", "Tap the highlighted filter for 6 real-time device-side looks.")
+            else words("打开「显示」调滤镜", "Open Display for Filters") to
+                if (folded) words("先展开悬浮球，再点「显示」体验滤镜。", "Expand the orb, open Display, then pick a filter.")
+                else words("点「显示」体验 6 种仅在本机生效的 GPU 实时滤镜。", "Tap Display to try 6 device-side GPU filters.")
         TutorialStep.CONTROL_CENTER ->
-            if (ctx?.panel == StreamPanel.CONTROLS || !isLive) words("探索「控制中心」", "Control Center") to words("汇总线路秒切、远程麦克风与远控工具，浏览后点「下一步」。", "Switch routes, take over the computer mic, and access remote tools here.")
+            if (ctx?.panel == StreamPanel.CONTROLS || !isLive) words("探索「控制中心」", "Control Center") to words("一站汇总无感切线路、远程麦克风与实用远控工具。", "Routes, background-safe remote mic, and essential tools in one place.")
             else words("打开「控制中心」", "Open Control Center") to
-                if (folded) words("先展开悬浮球，再点击中央「控制中心」。", "Expand the orb, then tap Control Center.")
-                else words("点击中央圆钮「控制中心」，查看线路、麦克风与远控工具。", "Tap the center Control Center circle for routes, mic, and tools.")
+                if (folded) words("先展开悬浮球，再点中央「控制中心」。", "Expand the orb, then tap Control Center.")
+                else words("点中央圆钮打开控制中心，查看线路、麦克风与远控工具。", "Tap the center button for routes, mic, and remote tools.")
         TutorialStep.ORB_DISPLAYS_AND_DONE -> words("悬浮球、多屏与完成", "Orb, Displays & Done") to
-            words("拖动悬浮球可磁吸边缘并避开挖孔；点击边角「全部显示器」可按真实比例秒切多屏（横屏同位置关闭）。", "Drag the orb to snap around the cutout. Tap All Displays for real monitor proportions and instant switching.")
+            words("拖动悬浮球磁吸边缘并避开挖孔；点「全部显示器」按真实比例秒切多屏（横屏同位置即关）。", "Drag the orb to snap around the cutout. Tap All Displays for real proportions and instant switching.")
     }
 }
 
