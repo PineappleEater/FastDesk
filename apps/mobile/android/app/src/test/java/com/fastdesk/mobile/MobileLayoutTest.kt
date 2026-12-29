@@ -187,11 +187,16 @@ class MobileLayoutTest {
                         assertNull(base.rightScroll)
                     }
                     if (mouseKey) {
-                        val key = base.leftKey!!
-                        assertTrue("$w x $h key too high", key.top >= h * 0.5f - 0.5f)
-                        assertTrue("$w x $h key overlaps canvas", key.right <= base.canvas.left + 0.01f)
+                        val lkey = base.leftKey!!
+                        val rkey = base.rightKey!!
+                        assertTrue("$w x $h leftKey not upper-left: $lkey", lkey.top == 0f && lkey.bottom <= h * 0.5f + 0.5f)
+                        assertTrue("$w x $h leftKey overlaps canvas", lkey.right <= base.canvas.left + 0.01f)
+                        assertTrue("$w x $h rightKey not lower-left: $rkey", rkey.top >= h * 0.5f - 0.5f && abs(rkey.bottom - h) < 0.01f)
+                        assertTrue("$w x $h rightKey overlaps canvas", rkey.right <= base.canvas.left + 0.01f)
+                        assertFalse("$w x $h leftKey overlaps rightKey", lkey.overlaps(rkey))
                     } else {
                         assertNull(base.leftKey)
+                        assertNull(base.rightKey)
                     }
                     for ((fx, fy) in orbGrid) for (folded in listOf(false, true)) {
                         val d = DockLayout(
@@ -201,15 +206,16 @@ class MobileLayoutTest {
                         )
                         assertEquals("$w x $h canvas invariant", base.canvas, d.canvas)
                         assertTrue(screen.holds(d.canvas) && screen.holds(d.panel))
-                        val nonCutout = listOfNotNull(d.bar, d.fold, d.leftKey, d.rightScroll)
+                        val nonCutout = listOfNotNull(d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll)
                         for (p in nonCutout + listOfNotNull(d.cutoutRect)) {
                             assertTrue("$w x $h out of bounds: $p", screen.holds(p))
                         }
                         nonCutout.forEach { a ->
                             assertFalse("$w x $h overlaps panel: $a vs ${d.panel}", a.overlaps(d.panel))
                         }
-                        if (d.leftKey != null && d.rightScroll != null) {
-                            assertFalse("$w x $h bezels overlap", d.leftKey.overlaps(d.rightScroll))
+                        if (d.rightScroll != null) {
+                            if (d.leftKey != null) assertFalse("$w x $h bezels overlap", d.leftKey.overlaps(d.rightScroll))
+                            if (d.rightKey != null) assertFalse("$w x $h bezels overlap", d.rightKey.overlaps(d.rightScroll))
                         }
                         d.cutoutRect?.let { cutout ->
                             listOfNotNull(d.bar, d.fold, d.panel).forEach { a ->
