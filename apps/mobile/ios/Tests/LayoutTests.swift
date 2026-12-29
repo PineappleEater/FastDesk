@@ -283,6 +283,25 @@ enum LayoutTests {
         precondition(leftPocketOpen.fold == leftPocketFolded.fold)
         precondition(!leftPocketOpen.bar!.intersects(leftPocketOpen.cutoutRect!))
 
+        // Magnetic edge snapping checks on Dynamic Island iPhone (852×393, symmetric bezels 59pt).
+        let snapLeftDock = (59.0 - 44.0) * 0.5
+        let snapRightDock = 852.0 - 59.0 + (59.0 - 44.0) * 0.5
+        let sLeft = DockLayout.snapOrbOrigin(projectedX: 220, projectedY: 180, in: islandSize, bottom: 21,
+                                             leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
+        precondition(abs(sLeft.x - snapLeftDock) < 0.01 && !CGRect(x: sLeft.x, y: sLeft.y, width: 44, height: 44).intersects(leftPocketOpen.cutoutRect!), "snap left: \(sLeft)")
+        let sRight = DockLayout.snapOrbOrigin(projectedX: 640, projectedY: 180, in: islandSize, bottom: 21,
+                                              leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
+        precondition(abs(sRight.x - snapRightDock) < 0.01, "snap right: \(sRight)")
+        let sIsland = DockLayout.snapOrbOrigin(projectedX: 15, projectedY: 170, in: islandSize, bottom: 21,
+                                               leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
+        precondition(abs(sIsland.x - snapLeftDock) < 0.01 && !CGRect(x: sIsland.x, y: sIsland.y, width: 44, height: 44).intersects(leftPocketOpen.cutoutRect!), "snap island pocket: \(sIsland)")
+        let sTop = DockLayout.snapOrbOrigin(projectedX: 420, projectedY: 14, in: islandSize, bottom: 21,
+                                            leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
+        precondition(abs(sTop.y - DockLayout.topPad) < 0.01, "snap top: \(sTop)")
+        let sBottom = DockLayout.snapOrbOrigin(projectedX: 420, projectedY: 360, in: islandSize, bottom: 21,
+                                               leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
+        precondition(abs(sBottom.y - DockLayout.orbBounds(in: islandSize, bottom: 21).maxY) < 0.01, "snap bottom: \(sBottom)")
+
         checkPictureTop()
         print("Verified \(checks) dock layouts")
     }

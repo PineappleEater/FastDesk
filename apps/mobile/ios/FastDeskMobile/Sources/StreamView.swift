@@ -1630,14 +1630,14 @@ struct StreamView: View {
         let spanX = max(1, bounds.maxX - bounds.minX)
         let spanY = max(1, bounds.maxY - bounds.minY)
         let baseOrigin = fold.origin
-        let activeOffset = dockFolded ? dockOrbDragOffset : .zero
-        let resolved = DockLayout.resolveOrbOrigin(
-            rawX: baseOrigin.x + activeOffset.width,
-            rawY: baseOrigin.y + activeOffset.height,
-            in: size,
-            bottom: edges.bottom,
-            cutoutRect: expandedDock.cutoutRect
+        let isDragging = dockFolded && dockOrbDragging
+        let clampedDrag = CGPoint(
+            x: min(max(baseOrigin.x + dockOrbDragOffset.width, bounds.minX), bounds.maxX),
+            y: min(max(baseOrigin.y + dockOrbDragOffset.height, bounds.minY), bounds.maxY)
         )
+        // Follow the finger 1:1 while dragging (no jarring mid-drag jump across the Dynamic Island);
+        // snap smoothly into the nearest bezel pocket or edge on release.
+        let position = isDragging ? clampedDrag : baseOrigin
         let symbol = dockFolded ? "switch.2" : collapseChevron(bar: expandedDock.bar, fold: fold)
         let label = dockFolded
             ? mobileActionLabel("展开控制栏", "Show the controls")
@@ -1665,14 +1665,16 @@ struct StreamView: View {
                 .foregroundStyle(Color.primary)
                 .frame(width: orbSize, height: orbSize)
                 .remoteSurface(Circle(), interactive: true)
-                .scaleEffect(dockFolded && dockOrbDragging ? 1.08 : 1.0)
+                .scaleEffect(isDragging ? 1.10 : 1.0)
+                .shadow(color: .black.opacity(isDragging ? 0.35 : 0.16),
+                        radius: isDragging ? 10 : 4, y: 2)
                 .animation(.easeOut(duration: 0.16), value: dockFolded)
-                .animation(.easeOut(duration: 0.14), value: dockOrbDragging)
+                .animation(.easeOut(duration: 0.14), value: isDragging)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .frame(width: orbSize, height: orbSize)
-        .offset(x: resolved.x, y: resolved.y)
+        .offset(x: position.x, y: position.y)
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
                 .onChanged { value in
@@ -1682,17 +1684,29 @@ struct StreamView: View {
                 }
                 .onEnded { value in
                     guard dockFolded else { return }
-                    let final = DockLayout.resolveOrbOrigin(
-                        rawX: baseOrigin.x + value.translation.width,
-                        rawY: baseOrigin.y + value.translation.height,
+                    let projX = baseOrigin.x + value.translation.width
+                        + (value.predictedEndTranslation.width - value.translation.width) * 0.35
+                    let projY = baseOrigin.y + value.translation.height
+                        + (value.predictedEndTranslation.height - value.translation.height) * 0.35
+                    let snapped = DockLayout.snapOrbOrigin(
+                        projectedX: projX,
+                        projectedY: projY,
                         in: size,
                         bottom: edges.bottom,
+                        leftBezel: expandedDock.leftBezel,
+                        rightBezel: expandedDock.rightBezel,
                         cutoutRect: expandedDock.cutoutRect
                     )
-                    dockOrbXFraction = Double((final.x - bounds.minX) / spanX)
-                    dockOrbYFraction = Double((final.y - bounds.minY) / spanY)
-                    dockOrbDragOffset = .zero
-                    dockOrbDragging = false
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                    let snapSpring: Animation? = accessibilityReduceMotion
+                        ? nil
+                        : .spring(response: 0.38, dampingFraction: 0.78, blendDuration: 0.08)
+                    withAnimation(snapSpring) {
+                        dockOrbXFraction = Double((snapped.x - bounds.minX) / spanX)
+                        dockOrbYFraction = Double((snapped.y - bounds.minY) / spanY)
+                        dockOrbDragOffset = .zero
+                        dockOrbDragging = false
+                    }
                 }
         )
         .accessibilityLabel(label)

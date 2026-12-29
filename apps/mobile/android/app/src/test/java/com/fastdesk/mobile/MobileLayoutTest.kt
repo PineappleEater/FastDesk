@@ -253,6 +253,22 @@ class MobileLayoutTest {
         )
         assertEquals(leftPocketFolded.fold, leftPocketOpen.fold)
         assertFalse(leftPocketOpen.bar!!.overlaps(leftPocketOpen.cutoutRect!!))
+
+        // Magnetic edge snapping checks matching LayoutTests.swift
+        val snapLeftDock = (59f - 44f) * 0.5f
+        val snapRightDock = 852f - 59f + (59f - 44f) * 0.5f
+        val sLeft = DockLayout.snapOrbOrigin(220f, 180f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
+        assertEquals(snapLeftDock, sLeft.x, 0.01f)
+        assertFalse(Rect(sLeft.x, sLeft.y, sLeft.x + 44f, sLeft.y + 44f).overlaps(leftPocketOpen.cutoutRect!!))
+        val sRight = DockLayout.snapOrbOrigin(640f, 180f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
+        assertEquals(snapRightDock, sRight.x, 0.01f)
+        val sIsland = DockLayout.snapOrbOrigin(15f, 170f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
+        assertEquals(snapLeftDock, sIsland.x, 0.01f)
+        assertFalse(Rect(sIsland.x, sIsland.y, sIsland.x + 44f, sIsland.y + 44f).overlaps(leftPocketOpen.cutoutRect!!))
+        val sTop = DockLayout.snapOrbOrigin(420f, 14f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
+        assertEquals(DockLayout.TOP_PAD, sTop.y, 0.01f)
+        val sBottom = DockLayout.snapOrbOrigin(420f, 360f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
+        assertEquals(DockLayout.orbBounds(852f, 393f, 21f).maxY, sBottom.y, 0.01f)
     }
 
     @Test fun theTopOfThePictureGoesOnBehindTheCamera() {

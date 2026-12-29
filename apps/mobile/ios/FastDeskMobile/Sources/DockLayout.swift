@@ -105,6 +105,51 @@ struct DockLayout {
         })!
     }
 
+    /// Snaps a projected release origin magnetically to the nearest symmetric black bezel (left/right)
+    /// or top/bottom edge (when released near the center top/bottom), settling cleanly into the bezel
+    /// pocket above or below the Dynamic Island / notch when applicable.
+    static func snapOrbOrigin(projectedX: CGFloat, projectedY: CGFloat, in size: CGSize, bottom: CGFloat,
+                              leftBezel: CGFloat, rightBezel: CGFloat, cutoutRect: CGRect?) -> CGPoint {
+        let w = max(1, size.width)
+        let bounds = orbBounds(in: size, bottom: bottom)
+        let leftDockX = leftBezel >= orbSize + 4 ? (leftBezel - orbSize) * 0.5 : edgePad
+        let rightDockX = rightBezel >= orbSize + 4
+            ? (w - rightBezel + (rightBezel - orbSize) * 0.5)
+            : bounds.maxX
+        let topDockY = bounds.minY
+        let bottomDockY = bounds.maxY
+        let px = min(max(projectedX, bounds.minX), bounds.maxX)
+        let py = min(max(projectedY, bounds.minY), bounds.maxY)
+
+        let dTop = abs(py - topDockY)
+        let dBottom = abs(py - bottomDockY)
+        let inInteriorX = px >= leftBezel + 20 && px <= w - rightBezel - 20 - orbSize
+        var snapX: CGFloat
+        var snapY: CGFloat
+        if inInteriorX && min(dTop, dBottom) < 34 {
+            snapX = px
+            snapY = dTop <= dBottom ? topDockY : bottomDockY
+        } else {
+            snapX = abs(px - leftDockX) <= abs(px - rightDockX) ? leftDockX : rightDockX
+            snapY = py
+        }
+
+        if let cutout = cutoutRect, CGRect(x: snapX, y: snapY, width: orbSize, height: orbSize).intersects(cutout) {
+            let aboveY = cutout.minY - 6 - orbSize
+            let belowY = cutout.maxY + 6
+            let canAbove = aboveY >= bounds.minY
+            let canBelow = belowY <= bounds.maxY
+            if py <= cutout.midY && canAbove {
+                snapY = aboveY
+            } else if canBelow {
+                snapY = belowY
+            } else if canAbove {
+                snapY = aboveY
+            }
+        }
+        return resolveOrbOrigin(rawX: snapX, rawY: snapY, in: size, bottom: bottom, cutoutRect: cutoutRect)
+    }
+
     init(in size: CGSize, landscape: Bool, housing: CGFloat = 0, bottom: CGFloat = 0,
          mouseKey: Bool = false, folded: Bool = false, typing: Bool = false) {
         self.init(in: size, landscape: landscape, housingLeft: housing, housingRight: 0,

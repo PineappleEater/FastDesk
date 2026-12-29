@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -3170,19 +3171,26 @@ private fun BoxScope.StreamControls(
             val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
             val baseX = foldArea.left
             val baseY = foldArea.top
-            val activeDragX = if (folded) orbDragX else 0f
-            val activeDragY = if (folded) orbDragY else 0f
-            val resolved = DockLayout.resolveOrbOrigin(
-                rawX = baseX + activeDragX / density.density,
-                rawY = baseY + activeDragY / density.density,
-                width = wDp,
-                height = hDp,
-                bottom = bottomDp,
-                cutoutRect = expandedDock.cutoutRect
+            val isDragging = folded && orbDragging
+            val rawX = if (isDragging) (baseX + orbDragX / density.density).coerceIn(bounds.minX, bounds.maxX) else baseX
+            val rawY = if (isDragging) (baseY + orbDragY / density.density).coerceIn(bounds.minY, bounds.maxY) else baseY
+            val animatedX by animateFloatAsState(
+                targetValue = rawX,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                label = "orb snap x"
             )
+            val animatedY by animateFloatAsState(
+                targetValue = rawY,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                label = "orb snap y"
+            )
+            val displayX = if (isDragging) rawX else animatedX
+            val displayY = if (isDragging) rawY else animatedY
             val handleLabel = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
             val latestBaseX by rememberUpdatedState(baseX)
             val latestBaseY by rememberUpdatedState(baseY)
+            val latestLeftBezel by rememberUpdatedState(expandedDock.leftBezel)
+            val latestRightBezel by rememberUpdatedState(expandedDock.rightBezel)
             val latestCutout by rememberUpdatedState(expandedDock.cutoutRect)
             // Single persistent 44dp circle serves as both draggable orb and stationary collapse button.
             Box(
@@ -3190,14 +3198,16 @@ private fun BoxScope.StreamControls(
                     .align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset {
                         IntOffset(
-                            (resolved.x * density.density).roundToInt(),
-                            (resolved.y * density.density).roundToInt()
+                            (displayX * density.density).roundToInt(),
+                            (displayY * density.density).roundToInt()
                         )
                     }
                     .graphicsLayer {
-                        val s = if (folded && orbDragging) 1.08f else 1f
+                        val s = if (isDragging) 1.10f else 1f
                         scaleX = s
                         scaleY = s
+                        shadowElevation = (if (isDragging) 10.dp else 4.dp).toPx()
+                        shape = CircleShape
                     }
                     .size(DockLayout.ORB_SIZE.dp)
                     .clip(CircleShape)
@@ -3206,24 +3216,35 @@ private fun BoxScope.StreamControls(
                         if (!folded) return@pointerInput
                         var accumX = 0f
                         var accumY = 0f
+                        var velX = 0f
+                        var velY = 0f
+                        var lastEventNs = 0L
                         detectDragGestures(
                             onDragStart = {
                                 accumX = 0f
                                 accumY = 0f
+                                velX = 0f
+                                velY = 0f
+                                lastEventNs = System.nanoTime()
                                 onOrbDragStart()
                             },
                             onDragEnd = {
-                                val final = DockLayout.resolveOrbOrigin(
-                                    rawX = latestBaseX + accumX / density.density,
-                                    rawY = latestBaseY + accumY / density.density,
+                                val projX = latestBaseX + accumX / density.density + velX * 0.12f
+                                val projY = latestBaseY + accumY / density.density + velY * 0.12f
+                                val snapped = DockLayout.snapOrbOrigin(
+                                    projectedX = projX,
+                                    projectedY = projY,
                                     width = wDp,
                                     height = hDp,
                                     bottom = bottomDp,
+                                    leftBezel = latestLeftBezel,
+                                    rightBezel = latestRightBezel,
                                     cutoutRect = latestCutout
                                 )
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 onOrbDragEnd(
-                                    ((final.x - bounds.minX) / spanX).coerceIn(0f, 1f),
-                                    ((final.y - bounds.minY) / spanY).coerceIn(0f, 1f)
+                                    ((snapped.x - bounds.minX) / spanX).coerceIn(0f, 1f),
+                                    ((snapped.y - bounds.minY) / spanY).coerceIn(0f, 1f)
                                 )
                             },
                             onDragCancel = {
@@ -3233,6 +3254,11 @@ private fun BoxScope.StreamControls(
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
+                                val nowNs = System.nanoTime()
+                                val dt = ((nowNs - lastEventNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                                lastEventNs = nowNs
+                                velX = velX * 0.4f + ((dragAmount.x / density.density) / dt) * 0.6f
+                                velY = velY * 0.4f + ((dragAmount.y / density.density) / dt) * 0.6f
                                 accumX += dragAmount.x
                                 accumY += dragAmount.y
                                 onOrbDrag(dragAmount.x, dragAmount.y)

@@ -264,5 +264,59 @@ internal class DockLayout(
             if (candidates.isEmpty()) return Offset(cx, cy)
             return candidates.minBy { (it.x - cx) * (it.x - cx) + (it.y - cy) * (it.y - cy) }
         }
+
+        /** Snaps a projected release origin magnetically to the nearest symmetric black bezel (left/right)
+         * or top/bottom edge (when released near the center top/bottom), settling cleanly into the bezel
+         * pocket above or below a camera cutout when applicable. */
+        fun snapOrbOrigin(
+            projectedX: Float,
+            projectedY: Float,
+            width: Float,
+            height: Float,
+            bottom: Float,
+            leftBezel: Float,
+            rightBezel: Float,
+            cutoutRect: Rect?
+        ): Offset {
+            val w = width.coerceAtLeast(1f)
+            val bounds = orbBounds(w, height, bottom)
+            val leftDockX = if (leftBezel >= ORB_SIZE + 4f) (leftBezel - ORB_SIZE) * 0.5f else EDGE_PAD
+            val rightDockX = if (rightBezel >= ORB_SIZE + 4f) {
+                w - rightBezel + (rightBezel - ORB_SIZE) * 0.5f
+            } else {
+                bounds.maxX
+            }
+            val topDockY = bounds.minY
+            val bottomDockY = bounds.maxY
+            val px = projectedX.coerceIn(bounds.minX, bounds.maxX)
+            val py = projectedY.coerceIn(bounds.minY, bounds.maxY)
+
+            val dTop = kotlin.math.abs(py - topDockY)
+            val dBottom = kotlin.math.abs(py - bottomDockY)
+            val inInteriorX = px >= leftBezel + 20f && px <= w - rightBezel - 20f - ORB_SIZE
+            var snapX: Float
+            var snapY: Float
+            if (inInteriorX && minOf(dTop, dBottom) < 34f) {
+                snapX = px
+                snapY = if (dTop <= dBottom) topDockY else bottomDockY
+            } else {
+                snapX = if (kotlin.math.abs(px - leftDockX) <= kotlin.math.abs(px - rightDockX)) leftDockX else rightDockX
+                snapY = py
+            }
+
+            if (cutoutRect != null && Rect(snapX, snapY, snapX + ORB_SIZE, snapY + ORB_SIZE).overlaps(cutoutRect)) {
+                val aboveY = cutoutRect.top - 6f - ORB_SIZE
+                val belowY = cutoutRect.bottom + 6f
+                val canAbove = aboveY >= bounds.minY
+                val canBelow = belowY <= bounds.maxY
+                snapY = when {
+                    py <= cutoutRect.center.y && canAbove -> aboveY
+                    canBelow -> belowY
+                    canAbove -> aboveY
+                    else -> snapY
+                }
+            }
+            return resolveOrbOrigin(snapX, snapY, w, height, bottom, cutoutRect)
+        }
     }
 }
