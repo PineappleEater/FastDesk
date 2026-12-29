@@ -4,6 +4,28 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-29
+
+### Added
+
+- Added a 5-preset **Resolution & text size** menu underneath **Fit phone** on iOS and Android for live virtual-display sizing without reconnecting.
+- Added symmetric OLED black bezels in landscape full-trackpad mode with invisible lower-left click and full right scroll zones featuring soft full-zone feathered gradients and finger-centered light blooms.
+- Added velocity-aware magnetic edge snapping and spring settling to the landscape floating orb, dodging camera cutouts automatically.
+- Added tactile feedback at the exact moment double-tap-and-hold engages left-button dragging in trackpad modes (via `state_code()` bit 3).
+- Expanded multi-device layout test coverage across 15+ phone, foldable, tablet, and split-view geometries.
+
+### Changed
+
+- Unified the landscape orb and collapse button into a single persistent `44×44` control with local single-axis unfolding, eliminating ghost cross-screen transitions and keeping the expanded toolbar anchored directly to the orb.
+- Improved LAN direct path stickiness across brief Wi-Fi jitter, gave LAN dials a 250 ms head-start over relays, cleared stale rate limits on route/display switches, and raised keyframe bitrate headroom and multi-monitor overview quality on LAN.
+- Widened macOS double-click matching tolerance to `550 ms / 10 px` and iOS double-tap tolerance across rapid second taps even after slight fingertip drift or gaps past `180 ms`.
+
+### Fixed
+
+- Fixed macOS **Fit phone** selecting a tiny full-pixel logical mode instead of true 2× Retina HiDPI scaling.
+- Fixed returning to **Original** leaving macOS mirrored at a virtual resolution by synchronizing `core_set_display` with host `DisplayChanged`, preventing fallback virtual resizes when `fitWindow == false`, stopping `SCStream` before virtual-display teardown, and restoring every physical display's native mode and refresh rate.
+- Fixed macOS remote mouse cursor disappearing in content areas (`SetsCursorInBackground` + `SLSForceShowCursor`), synced mouse event deltas/timestamps, and persisted microphone takeover state for automatic recovery after exits or crashes.
+
 ## [0.3.29] - 2026-12-29
 
 ### Added

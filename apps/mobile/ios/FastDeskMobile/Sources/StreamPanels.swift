@@ -3,8 +3,8 @@ import UIKit
 
 enum StreamPanel { case display, controls, input }
 
-/// The five controls of a running desktop. The two on the left change what you see,
-/// the two on the right change how you work. The control center sits between them.
+/// The five controls of a running desktop. Horizontal at the bottom in portrait and
+/// vertical (top-to-bottom) floating beside the orb in landscape, in the same order.
 struct StreamDock: View {
     let landscape: Bool
     let ready: Bool
@@ -12,17 +12,51 @@ struct StreamDock: View {
     let toggle: (StreamPanel) -> Void
     let rotate: () -> Void
     let keyboard: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
 
     var body: some View {
-        let layout = landscape ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-        layout {
+        Group {
+            if landscape {
+                VStack(spacing: 0) { dockItems }
+                    .padding(.vertical, 4)
+            } else {
+                HStack(spacing: 0) { dockItems }
+                    .padding(.horizontal, 4)
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .remoteSurface(Capsule())
+        // Like a system tab bar, the bar keeps its size. The panels follow the text size.
+        .dynamicTypeSize(...DynamicTypeSize.large)
+        .onAppear {
+            guard landscape && !reduceMotion else {
+                revealed = true
+                return
+            }
+            revealed = false
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                revealed = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var dockItems: some View {
+        cascaded(0) {
             panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
+        }
+        cascaded(1) {
             item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
                 .disabled(!ready).accessibilityIdentifier("stream.rotate")
+        }
+        cascaded(2) {
             Button { press { toggle(.controls) } } label: {
+                let circleSize: CGFloat = landscape ? 36 : 48
                 Image(systemName: "switch.2")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 48, height: 48)
+                    .font(.system(size: landscape ? 16 : 20, weight: .medium))
+                    .frame(width: circleSize, height: circleSize)
                     .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
                     .foregroundStyle(open == .controls ? Color.white : Color.primary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -31,16 +65,27 @@ struct StreamDock: View {
             .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
             .accessibilityIdentifier("stream.controls")
             .accessibilityAddTraits(open == .controls ? .isSelected : [])
+        }
+        cascaded(3) {
             panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
+        }
+        cascaded(4) {
             item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
                 .disabled(!ready).accessibilityIdentifier("stream.keyboard")
         }
-        .buttonStyle(.plain)
-        .padding(landscape ? .vertical : .horizontal, 4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .remoteSurface(Capsule())
-        // Like a system tab bar, the bar keeps its size. The panels follow the text size.
-        .dynamicTypeSize(...DynamicTypeSize.large)
+    }
+
+    @ViewBuilder
+    private func cascaded<Content: View>(_ index: Int, @ViewBuilder content: () -> Content) -> some View {
+        if landscape && !reduceMotion {
+            content()
+                .opacity(revealed ? 1 : 0)
+                .scaleEffect(revealed ? 1 : 0.78)
+                .offset(y: revealed ? 0 : -6)
+                .animation(.spring(response: 0.32, dampingFraction: 0.78).delay(Double(index) * 0.025), value: revealed)
+        } else {
+            content()
+        }
     }
 
     private func panel(_ kind: StreamPanel, _ icon: String, _ title: String) -> some View {
@@ -51,7 +96,7 @@ struct StreamDock: View {
         Button { press(action) } label: {
             Group {
                 if landscape {
-                    Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                    Image(systemName: icon).font(.system(size: 18, weight: .medium))
                 } else {
                     VStack(spacing: 2) {
                         Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
@@ -670,6 +715,14 @@ struct DisplayPanel: View {
     @AppStorage(PictureFilter.strengthKey) private var strength = PictureFilter.standardStrength
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
+    /// Fitted virtual-display long-edge presets so users can choose bigger text or more workspace under Fit phone/iPad.
+    private static let fitLimits: [(limit: Int, zh: String, en: String)] = [
+        (1120, "超大字", "Largest text"),
+        (1440, "大字", "Large text"),
+        (2400, "标准 Retina", "Standard Retina"),
+        (2560, "清晰 Retina", "Sharp Retina"),
+        (3024, "超清 Retina", "Ultra Retina")
+    ]
 
     private var supportsVirtual: Bool { core && snapshot?.supports_virtual_display != false }
     private var supportsPrivacy: Bool { core && (snapshot?.supports_privacy_screen ?? peer.isWindows) }
@@ -720,7 +773,7 @@ struct DisplayPanel: View {
         fitWindow = on
         if on {
             if options.displayMode != .superScreen { apply(.superScreen) }
-        } else if options.displayMode == .superScreen {
+        } else if options.displayMode.usesVirtualDisplay {
             options.targetDisplayId = physicalDisplay?.id
             apply(.physical)
         }
@@ -867,7 +920,41 @@ struct DisplayPanel: View {
                           selection: Binding(get: { options.displayMode }, set: apply),
                           choices: modes.map { ($0, $0.title) })
             }
-            if !(canFit && fitWindow) {
+            if canFit && fitWindow {
+                let currentLimit = max(options.resolutionWidth, options.resolutionHeight)
+                let currentFitted = DesktopSize.matching(
+                    canvas: canvas,
+                    landscape: landscape,
+                    separate: options.touchMode == .trackpadRelative,
+                    limit: currentLimit
+                )
+                let selectedLimit = Self.fitLimits.min(by: { abs($0.limit - currentLimit) < abs($1.limit - currentLimit) })?.limit ?? 2400
+                let valueLabel = currentFitted.map { "\($0.width) × \($0.height)" } ?? "\(currentLimit)p"
+                PanelMenu(
+                    title: mobileActionLabel("分辨率 / 文字大小", "Resolution & text size"),
+                    value: valueLabel,
+                    selection: Binding(get: { selectedLimit }, set: { nextLimit in
+                        let fitted = DesktopSize.matching(
+                            canvas: canvas,
+                            landscape: landscape,
+                            separate: options.touchMode == .trackpadRelative,
+                            limit: nextLimit
+                        )
+                        options.resolutionWidth = fitted?.width ?? nextLimit
+                        options.resolutionHeight = fitted?.height ?? (nextLimit * 9 / 16)
+                        applySize()
+                    }),
+                    choices: Self.fitLimits.map { item in
+                        let dim = DesktopSize.matching(
+                            canvas: canvas,
+                            landscape: landscape,
+                            separate: options.touchMode == .trackpadRelative,
+                            limit: item.limit
+                        ).map { " · \($0.width) × \($0.height)" } ?? ""
+                        return (item.limit, mobileActionLabel(item.zh, item.en) + dim)
+                    }
+                )
+            } else {
                 PanelMenu(title: mobileActionLabel("分辨率", "Resolution"),
                           value: "\(options.resolutionWidth) × \(options.resolutionHeight)",
                           selection: Binding(get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" }, set: { raw in
@@ -974,7 +1061,6 @@ struct DisplayPanel: View {
         Task {
             do {
                 try await sendDisplay()
-                try? await Task.sleep(nanoseconds: 250_000_000)
                 refresh()
                 done()
             } catch {

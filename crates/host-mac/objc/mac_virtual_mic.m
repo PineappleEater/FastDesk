@@ -6,7 +6,11 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define FD_MIC_RING_CAP 65536u
 #define FD_MIC_RING_MASK (FD_MIC_RING_CAP - 1u)
@@ -68,6 +72,78 @@ static bool fd_device_name(AudioDeviceID dev, char *out, size_t cap) {
     CFRelease(name);
     return ok ? true : false;
 }
+
+static bool fd_device_uid(AudioDeviceID dev, char *out, size_t cap) {
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyDeviceUID,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    CFStringRef uid = NULL;
+    UInt32 size = sizeof(uid);
+    if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &size, &uid) != noErr || !uid) {
+        return false;
+    }
+    Boolean ok = CFStringGetCString(uid, out, (CFIndex)cap, kCFStringEncodingUTF8);
+    CFRelease(uid);
+    return ok ? true : false;
+}
+
+static AudioDeviceID fd_find_input_device_by_uid(const char *wantedUid) {
+    if (!wantedUid || !wantedUid[0]) return kAudioObjectUnknown;
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0, NULL, &size) != noErr || size == 0) {
+        return kAudioObjectUnknown;
+    }
+    UInt32 count = size / sizeof(AudioDeviceID);
+    AudioDeviceID *devs = (AudioDeviceID *)malloc(size);
+    if (!devs) return kAudioObjectUnknown;
+    AudioDeviceID found = kAudioObjectUnknown;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, devs) == noErr) {
+        for (UInt32 i = 0; i < count; i++) {
+            char uid[256] = {0};
+            if (fd_device_uid(devs[i], uid, sizeof(uid)) && strcmp(uid, wantedUid) == 0) {
+                if (fd_device_channel_count(devs[i], kAudioDevicePropertyScopeInput) > 0) {
+                    found = devs[i];
+                    break;
+                }
+            }
+        }
+    }
+    free(devs);
+    return found;
+}
+
+static bool fd_mic_state_path(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return false;
+    int n = snprintf(out, cap, "%s/Library/Application Support/FastDesk/mic-takeover.state", home);
+    return n > 0 && (size_t)n < cap;
+}
+
+static void fd_save_mic_takeover_state(const char *prevUid, const char *virtualUid) {
+    char path[1024];
+    if (!fd_mic_state_path(path, sizeof(path))) return;
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fprintf(fp, "prev=%s\nvirtual=%s\n", prevUid ? prevUid : "", virtualUid ? virtualUid : "");
+    fclose(fp);
+    chmod(path, 0600);
+}
+
+static void fd_clear_mic_takeover_state(void) {
+    char path[1024];
+    if (!fd_mic_state_path(path, sizeof(path))) return;
+    unlink(path);
+}
+
+static void fd_mic_atexit_restore(void);
+static bool gMicAtexitRegistered = false;
 
 static int fd_virtual_mic_priority(const char *name) {
     if (!name || !name[0]) return 999;
@@ -357,8 +433,19 @@ int fd_host_mac_mic_start(char *out_name, size_t out_name_cap, char *out_err, si
     gPrevDefaultInput = prev;
     gSwitchedDefaultInput = false;
     if (prev != dev) {
+        char prevUid[256] = {0};
+        char virtUid[256] = {0};
+        (void)fd_device_uid(prev, prevUid, sizeof(prevUid));
+        (void)fd_device_uid(dev, virtUid, sizeof(virtUid));
+        fd_save_mic_takeover_state(prevUid, virtUid);
         if (fd_set_default_input_device(dev)) {
             gSwitchedDefaultInput = true;
+            if (!gMicAtexitRegistered) {
+                gMicAtexitRegistered = true;
+                atexit(fd_mic_atexit_restore);
+            }
+        } else {
+            fd_clear_mic_takeover_state();
         }
     }
 
@@ -437,17 +524,81 @@ void fd_host_mac_mic_stop(void) {
         AudioComponentInstanceDispose(gMicUnit);
         gMicUnit = NULL;
     }
-    if (gSwitchedDefaultInput && gPrevDefaultInput != kAudioObjectUnknown) {
+    if (gSwitchedDefaultInput) {
         AudioDeviceID current = fd_get_default_input_device();
         if (current == gVirtualDev) {
-            fd_set_default_input_device(gPrevDefaultInput);
+            bool restored = false;
+            if (gPrevDefaultInput != kAudioObjectUnknown) {
+                restored = fd_set_default_input_device(gPrevDefaultInput);
+            }
+            if (!restored) {
+                AudioDeviceID builtin = fd_find_input_device_by_uid("BuiltInMicrophoneDevice");
+                if (builtin != kAudioObjectUnknown) {
+                    (void)fd_set_default_input_device(builtin);
+                }
+            }
         }
     }
+    fd_clear_mic_takeover_state();
     gSwitchedDefaultInput = false;
     gPrevDefaultInput = kAudioObjectUnknown;
     gVirtualDev = kAudioObjectUnknown;
     gActiveDeviceName[0] = '\0';
     atomic_store_explicit(&gRingRead, 0, memory_order_relaxed);
     atomic_store_explicit(&gRingWrite, 0, memory_order_relaxed);
+    pthread_mutex_unlock(&gMicCtrlLock);
+}
+
+static void fd_mic_atexit_restore(void) {
+    if (atomic_load_explicit(&gMicRunning, memory_order_acquire) || gSwitchedDefaultInput) {
+        fd_host_mac_mic_stop();
+    }
+}
+
+void fd_host_mac_mic_recover_stale(void) {
+    pthread_mutex_lock(&gMicCtrlLock);
+    if (atomic_load_explicit(&gMicRunning, memory_order_acquire)) {
+        pthread_mutex_unlock(&gMicCtrlLock);
+        return;
+    }
+    char path[1024];
+    if (!fd_mic_state_path(path, sizeof(path))) {
+        pthread_mutex_unlock(&gMicCtrlLock);
+        return;
+    }
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        pthread_mutex_unlock(&gMicCtrlLock);
+        return;
+    }
+    char prevUid[256] = {0};
+    char virtUid[256] = {0};
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (strncmp(line, "prev=", 5) == 0) {
+            strlcpy(prevUid, line + 5, sizeof(prevUid));
+        } else if (strncmp(line, "virtual=", 8) == 0) {
+            strlcpy(virtUid, line + 8, sizeof(virtUid));
+        }
+    }
+    fclose(fp);
+
+    AudioDeviceID cur = fd_get_default_input_device();
+    char curUid[256] = {0};
+    if (cur != kAudioObjectUnknown && fd_device_uid(cur, curUid, sizeof(curUid)) &&
+        virtUid[0] && strcmp(curUid, virtUid) == 0) {
+        AudioDeviceID target = fd_find_input_device_by_uid(prevUid);
+        if (target == kAudioObjectUnknown) {
+            target = fd_find_input_device_by_uid("BuiltInMicrophoneDevice");
+        }
+        if (target != kAudioObjectUnknown && target != cur) {
+            (void)fd_set_default_input_device(target);
+        }
+    }
+    unlink(path);
     pthread_mutex_unlock(&gMicCtrlLock);
 }

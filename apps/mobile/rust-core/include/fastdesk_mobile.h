@@ -273,6 +273,7 @@ size_t fastdesk_mobile_touch_process(
 /* Call before a finger begins on the left key (1), the right key (2) or the scroll strip (3). */
 void fastdesk_mobile_touch_land(FdTouchTranslator *ptr, uint32_t id, uint8_t place);
 /* Bits 0 and 1: the left and right key are down. Bit 2: a finger scrolls on the strip.
+ * Bit 3: left-button drag is engaged (double-tap-hold haptic transition).
  * From bit 8: how many fingers move the pointer, the page or the picture. */
 uint32_t fastdesk_mobile_touch_state(const FdTouchTranslator *ptr);
 /* Swipes with three fingers do what the trackpad of that computer does. */

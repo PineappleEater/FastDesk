@@ -23,9 +23,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -34,6 +43,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -66,6 +77,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -380,6 +392,13 @@ fun StreamScreen(
 
     var panel by remember { mutableStateOf<StreamPanel?>(null) }
     var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
+    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbDragX by remember { mutableFloatStateOf(0f) }
+    var dockOrbDragY by remember { mutableFloatStateOf(0f) }
+    var dockOrbDragging by remember { mutableStateOf(false) }
+    var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
+    var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -466,6 +485,10 @@ fun StreamScreen(
     var micResumeOnResume by remember { mutableStateOf(false) }
     var micDevice by remember { mutableStateOf("") }
     var micLevel by remember { mutableFloatStateOf(0f) }
+    var micLandscapeYFraction by remember {
+        mutableFloatStateOf(prefs.getFloat("remote.mic.landscape_y", 0.78f).coerceIn(0f, 1f))
+    }
+    var micDragDeltaPx by remember { mutableFloatStateOf(0f) }
     val micCapture = remember {
         StreamMicCapture { lvl -> scope.launch { micLevel = lvl } }
     }
@@ -620,7 +643,20 @@ fun StreamScreen(
 
     // The mouse keys and the strip in use, with the bits of [NativeCore.touchState].
     var padLight by remember { mutableIntStateOf(0) }
+    var dragEngaged by remember { mutableStateOf(false) }
     var stripY by remember { mutableFloatStateOf(-1f) }
+
+    fun syncTouchState(): Int {
+        val code = NativeCore.touchState(touchHandle)
+        val nextLight = code and 7
+        if (nextLight != padLight) padLight = nextLight
+        val nextDragging = (code and 8) != 0
+        if (nextDragging && !dragEngaged && options.touchMode != TouchControlMode.DIRECT_TOUCH) {
+            touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+        dragEngaged = nextDragging
+        return code
+    }
 
     fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
         if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
@@ -661,7 +697,7 @@ fun StreamScreen(
                 || (it.kind == "keyboard" && it.down) }) {
             touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
-        padLight = NativeCore.touchState(touchHandle) and 7
+        syncTouchState()
         applyTouch(events)
     }
 
@@ -831,11 +867,43 @@ fun StreamScreen(
         .union(WindowInsets(bottom = navSpace))
     val landscape = rootSizePx.width > rootSizePx.height
     val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
-    val housing = with(density) { WindowInsets.displayCutout.exclude(safeInsets).getLeft(density, LayoutDirection.Ltr).toDp().value }
+    val excludedCutout = WindowInsets.displayCutout.exclude(safeInsets)
+    val housingLeft = with(density) { excludedCutout.getLeft(density, LayoutDirection.Ltr).toDp().value }
+    val housingRight = with(density) { excludedCutout.getRight(density, LayoutDirection.Ltr).toDp().value }
+    val rootView = LocalView.current
+    val (cutoutTopDp, cutoutBottomDp) = remember(rootSizePx, housingLeft, housingRight, rootView) {
+        if (Build.VERSION.SDK_INT >= 28 && (housingLeft > 0f || housingRight > 0f)) {
+            val rects = rootView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
+            val loc = IntArray(2)
+            rootView.getLocationOnScreen(loc)
+            val band = rects.firstOrNull { r ->
+                val relLeft = r.left - loc[0]
+                val relRight = r.right - loc[0]
+                (housingLeft > 0f && relLeft <= (housingLeft * density.density + 4f)) ||
+                    (housingRight > 0f && relRight >= (rootSizePx.width - housingRight * density.density - 4f))
+            }
+            if (band != null) {
+                ((band.top - loc[1]).toFloat() / density.density) to ((band.bottom - loc[1]).toFloat() / density.density)
+            } else null to null
+        } else null to null
+    }
     val indicator = with(density) { (navBottom - navSpace).toDp().value }
-    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(rootSizePx.width / density.density,
-        rootSizePx.height / density.density, landscape, housing, indicator, options.touchMode != TouchControlMode.DIRECT_TOUCH,
-        folded, typing)
+    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(
+        width = rootSizePx.width / density.density,
+        height = rootSizePx.height / density.density,
+        landscape = landscape,
+        housingLeft = housingLeft,
+        bottom = indicator,
+        mouseKey = options.touchMode != TouchControlMode.DIRECT_TOUCH,
+        folded = folded,
+        typing = typing,
+        housingRight = housingRight,
+        cutoutTop = cutoutTopDp,
+        cutoutBottom = cutoutBottomDp,
+        rightScrollBezel = options.touchMode == TouchControlMode.FULL_TRACKPAD,
+        orbXFraction = dockOrbXFraction.takeIf { it >= 0f },
+        orbYFraction = dockOrbYFraction.takeIf { it >= 0f }
+    )
 
     // The size to ask for uses the unfolded bar, so that folding it never changes the resolution of the computer.
     val fittedSize = dockFor(folded = false).canvas.let {
@@ -870,6 +938,7 @@ fun StreamScreen(
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
             padLight = 0
+            dragEngaged = false
             val touchReleases = buildList {
                 val modeRaw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
                 if (modeRaw != "[]") {
@@ -1160,8 +1229,7 @@ fun StreamScreen(
         while (true) {
             delay(16)
             val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, android.os.SystemClock.uptimeMillis())
-            val nextLight = NativeCore.touchState(touchHandle) and 7
-            if (nextLight != padLight) padLight = nextLight
+            syncTouchState()
             if (jsonStr != "[]") {
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
@@ -1783,10 +1851,13 @@ fun StreamScreen(
     val fitTarget = if (autoFit) fittedSize else null
     LaunchedEffect(fitTarget, pictureReady, streamGeneration, streamStatus?.activeDisplayId,
         options.displayMode, usingCompatibleVideo, isCoreEngine) {
-        if (!pictureReady || !isCoreEngine || usingCompatibleVideo || !options.displayMode.isVirtualMode()
-            || (fitTarget == null && requestedFit == null) || streamGeneration == 0L) return@LaunchedEffect
+        if (!fitWindow || !options.displayMode.isVirtualMode() || fitTarget == null) {
+            if (!fitWindow || !options.displayMode.isVirtualMode()) requestedFit = null
+            return@LaunchedEffect
+        }
+        if (!pictureReady || !isCoreEngine || usingCompatibleVideo || streamGeneration == 0L) return@LaunchedEffect
         delay(350)
-        val target = fitTarget ?: DesktopSize(options.width, options.height)
+        val target = fitTarget
         val generation = streamGeneration
         val snapshot = withContext(Dispatchers.IO) {
             runCatching { NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays()) }.getOrNull()
@@ -1866,7 +1937,7 @@ fun StreamScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (landscape) Color.Black else MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
@@ -2163,6 +2234,9 @@ fun StreamScreen(
         )
 
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
+        val externalScrollBezelPx by rememberUpdatedState(
+            with(density) { (dock.rightScroll?.width ?: 0f).dp.toPx() }
+        )
         AndroidView(
             factory = { ctx ->
                 TouchSurface(ctx, android.view.View(ctx).apply {
@@ -2429,7 +2503,7 @@ fun StreamScreen(
                             vh,
                             latestStreamSize.first,
                             latestStreamSize.second,
-                            v.width.toFloat(),
+                            v.width.toFloat() + externalScrollBezelPx,
                             (v.height - padEndPx).toFloat()
                         )
 
@@ -2521,23 +2595,48 @@ fun StreamScreen(
                 }).apply {
                     onKey = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    copyAt = null
+                                    leftKeyTouch = Offset(event.x, event.y)
+                                }
+                                MotionEvent.ACTION_MOVE -> leftKeyTouch = Offset(event.x, event.y)
+                            }
                             applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
+                        }
+                    }
+                    onScrollStrip = { event, dx, dy ->
+                        if (inputDispatcher.enabled) {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+                            if (!lifted) {
+                                stripY = event.y
+                                rightScrollTouch = Offset(event.x, event.y)
+                            }
+                            val decoded = readFingers(event, dx, dy) { _, _ -> PadPlace.STRIP }
+                            val light = NativeCore.touchState(touchHandle)
+                            stripInUse = !lifted && (light and 4 != 0 || decoded.any { it.kind == "high_res_scroll" })
+                            applyFingers(decoded)
                         }
                     }
                 }
             },
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
-                surface.place(canvas, dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect())
+                val keyRect = dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                val scrollRect = dock.rightScroll?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                surface.place(canvas, keyRect, scrollRect)
             },
             modifier = Modifier.fillMaxSize()
         )
 
         if (controlsReady) {
             TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, placed(canvas))
-            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, stripY, placed(canvas))
-            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, padLight, ::clickKey, placed(it).glass(Corner.medium)) }
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
+                ScrollHint(stripInUse, stripY, placed(canvas))
+            }
+            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, ::clickKey, placed(it)) }
+            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
@@ -2592,44 +2691,119 @@ fun StreamScreen(
         if (!showTerminal && rootSizePx != IntSize.Zero) {
             if (micActive && panel == null) {
                 val red = Color(0xFFDB3630)
-                Row(
-                    modifier = Modifier
+                val micDesc = words("关闭远程麦克风", "Stop remote microphone")
+                val micBadgeModifier = if (landscape) {
+                    val minYPx = with(density) { 26.dp.toPx() }
+                    val maxYPx = (rootSizePx.height - minYPx).coerceAtLeast(minYPx)
+                    val spanPx = (maxYPx - minYPx).coerceAtLeast(1f)
+                    val baseYPx = minYPx + spanPx * micLandscapeYFraction
+                    val clampedDeltaPx = (baseYPx + micDragDeltaPx).coerceIn(minYPx, maxYPx) - baseYPx
+                    val halfTouchPx = with(density) { 18.dp.toPx() }
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 6.dp)
+                        .offset { IntOffset(0, (baseYPx - halfTouchPx).toInt()) }
+                        .graphicsLayer { translationY = clampedDeltaPx }
+                        .pointerInput(rootSizePx.height) {
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    val finalY = (minYPx + spanPx * micLandscapeYFraction + micDragDeltaPx)
+                                        .coerceIn(minYPx, maxYPx)
+                                    micLandscapeYFraction = ((finalY - minYPx) / spanPx).coerceIn(0f, 1f)
+                                    micDragDeltaPx = 0f
+                                    prefs.edit().putFloat("remote.mic.landscape_y", micLandscapeYFraction).apply()
+                                },
+                                onDragCancel = { micDragDeltaPx = 0f },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    micDragDeltaPx += dragAmount
+                                }
+                            )
+                        }
+                } else {
+                    Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 12.dp, end = 14.dp)
-                        .remoteSurface(CircleShape)
+                        .padding(top = 8.dp, end = 10.dp)
+                }
+                Box(
+                    modifier = micBadgeModifier
+                        .size(36.dp)
                         .clickable(enabled = !micBusy, role = Role.Button) { toggleMicrophone() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .semantics { contentDescription = micDesc },
+                    contentAlignment = Alignment.Center
                 ) {
                     Box(
-                        Modifier
-                            .size(8.dp)
-                            .graphicsLayer {
-                                val s = 1f + micLevel * 0.45f
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(CircleShape)
-                            .background(red)
-                    )
-                    Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(15.dp))
-                    Text(
-                        words("麦克风", "Mic"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                        modifier = Modifier
+                            .size(28.dp)
+                            .remoteSurface(CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Mic, contentDescription = null, tint = red, modifier = Modifier.size(13.dp))
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-1).dp, y = 1.dp)
+                                .size(5.dp)
+                                .graphicsLayer {
+                                    val s = 1f + micLevel * 0.45f
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .background(red)
+                        )
+                    }
                 }
             }
-            StreamControls(dock, landscape, controlsReady, dockFolded, panel, choose = { next ->
-                releaseTouches()
-                panel = next
-            }, close = { panel = null }, rotate = rotate, keyboard = { latestToggleSystemKeyboard() }, fold = {
-                panel = null
-                releaseTouches()
-                dockFolded = !dockFolded
-                prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
-            }) { kind ->
+            val expandedDock = dockFor(folded = false, typing = keyboardVisible)
+            StreamControls(
+                dock = dock,
+                expandedDock = expandedDock,
+                rootSizePx = rootSizePx,
+                bottomDp = indicator,
+                landscape = landscape,
+                ready = controlsReady,
+                folded = dockFolded,
+                orbDragX = dockOrbDragX,
+                orbDragY = dockOrbDragY,
+                orbDragging = dockOrbDragging,
+                onOrbDragStart = { dockOrbDragging = true },
+                onOrbDrag = { dx, dy ->
+                    dockOrbDragX += dx
+                    dockOrbDragY += dy
+                },
+                onOrbDragEnd = { fx, fy ->
+                    dockOrbXFraction = fx
+                    dockOrbYFraction = fy
+                    dockOrbDragX = 0f
+                    dockOrbDragY = 0f
+                    dockOrbDragging = false
+                    prefs.edit()
+                        .putFloat("remote.dock.orb.x", fx)
+                        .putFloat("remote.dock.orb.y", fy)
+                        .apply()
+                },
+                onOrbDragCancel = {
+                    dockOrbDragX = 0f
+                    dockOrbDragY = 0f
+                    dockOrbDragging = false
+                },
+                panel = panel,
+                choose = { next ->
+                    releaseTouches()
+                    panel = next
+                },
+                close = { panel = null },
+                rotate = rotate,
+                keyboard = { latestToggleSystemKeyboard() },
+                fold = {
+                    panel = null
+                    releaseTouches()
+                    dockFolded = !dockFolded
+                    prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
+                }
+            ) { kind ->
                 when (kind) {
                     StreamPanel.DISPLAY -> DisplayPanel(
                         peer = peer, core = isCoreEngine, guest = liveLinkMode == "guest",
@@ -2910,10 +3084,30 @@ private fun CopyButton(finger: Offset, canvas: android.graphics.Rect, modifier: 
 /** The bar beside the picture and the panel that belongs to it. */
 @Composable
 private fun BoxScope.StreamControls(
-    dock: DockLayout, landscape: Boolean, ready: Boolean, folded: Boolean, panel: StreamPanel?,
-    choose: (StreamPanel?) -> Unit, close: () -> Unit, rotate: () -> Unit, keyboard: () -> Unit, fold: () -> Unit,
+    dock: DockLayout,
+    expandedDock: DockLayout,
+    rootSizePx: IntSize,
+    bottomDp: Float,
+    landscape: Boolean,
+    ready: Boolean,
+    folded: Boolean,
+    orbDragX: Float,
+    orbDragY: Float,
+    orbDragging: Boolean,
+    onOrbDragStart: () -> Unit,
+    onOrbDrag: (Float, Float) -> Unit,
+    onOrbDragEnd: (Float, Float) -> Unit,
+    onOrbDragCancel: () -> Unit,
+    panel: StreamPanel?,
+    choose: (StreamPanel?) -> Unit,
+    close: () -> Unit,
+    rotate: () -> Unit,
+    keyboard: () -> Unit,
+    fold: () -> Unit,
     content: @Composable (StreamPanel) -> Unit
 ) {
+    val density = LocalDensity.current
+    val view = LocalView.current
     // Swallows the whole gesture, so that closing a panel never reaches the computer.
     if (panel != null) Box(Modifier.fillMaxSize().pointerInput(Unit) {
         awaitEachGesture {
@@ -2926,22 +3120,174 @@ private fun BoxScope.StreamControls(
             close()
         }
     })
-    dock.bar?.let { bar ->
-        StreamDock(landscape, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
-    }
-    dock.fold?.let { area ->
-        val label = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
-        Box(placed(area).clickable(role = Role.Button, onClick = fold).semantics { contentDescription = label }, contentAlignment = if (folded) AbsoluteAlignment.CenterLeft else Alignment.Center) {
-            Box((if (folded) Modifier.remoteSurface(CircleShape) else Modifier).size(28.dp, 44.dp),
-                contentAlignment = Alignment.Center) {
-                Icon(if (folded) Icons.AutoMirrored.Outlined.KeyboardArrowRight else Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                    null, tint = if (folded) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!landscape) {
+        dock.bar?.let { bar ->
+            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
+        }
+    } else {
+        val foldArea = expandedDock.fold
+        val barArea = expandedDock.bar
+        val opensBelow = foldArea == null || barArea == null || barArea.top >= foldArea.bottom
+        val opensAbove = foldArea != null && barArea != null && barArea.bottom <= foldArea.top
+        val opensRight = foldArea != null && barArea != null && barArea.left >= foldArea.right
+        val collapseIcon = when {
+            opensBelow -> Icons.Outlined.KeyboardArrowUp
+            opensAbove -> Icons.Outlined.KeyboardArrowDown
+            opensRight -> Icons.AutoMirrored.Outlined.KeyboardArrowLeft
+            else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
+        }
+        barArea?.let { bar ->
+            val barEnter = when {
+                opensBelow -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Top) + fadeIn(tween(180))
+                opensAbove -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Bottom) + fadeIn(tween(180))
+                opensRight -> expandHorizontally(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Start) + fadeIn(tween(180))
+                else -> expandHorizontally(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.End) + fadeIn(tween(180))
+            }
+            val barExit = when {
+                opensBelow -> shrinkVertically(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Top) + fadeOut(tween(140))
+                opensAbove -> shrinkVertically(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Bottom) + fadeOut(tween(140))
+                opensRight -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Start) + fadeOut(tween(140))
+                else -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.End) + fadeOut(tween(140))
+            }
+            Box(placed(bar)) {
+                AnimatedVisibility(visible = !folded, enter = barEnter, exit = barExit) {
+                    StreamDock(
+                        landscape = true,
+                        ready = ready,
+                        open = panel,
+                        toggle = { choose(if (panel == it) null else it) },
+                        rotate = rotate,
+                        keyboard = keyboard,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        if (foldArea != null) {
+            val wDp = rootSizePx.width / density.density
+            val hDp = rootSizePx.height / density.density
+            val bounds = DockLayout.orbBounds(wDp, hDp, bottomDp)
+            val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(1f)
+            val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
+            val baseX = foldArea.left
+            val baseY = foldArea.top
+            val isDragging = folded && orbDragging
+            val rawX = if (isDragging) (baseX + orbDragX / density.density).coerceIn(bounds.minX, bounds.maxX) else baseX
+            val rawY = if (isDragging) (baseY + orbDragY / density.density).coerceIn(bounds.minY, bounds.maxY) else baseY
+            val animatedX by animateFloatAsState(
+                targetValue = rawX,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                label = "orb snap x"
+            )
+            val animatedY by animateFloatAsState(
+                targetValue = rawY,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+                label = "orb snap y"
+            )
+            val displayX = if (isDragging) rawX else animatedX
+            val displayY = if (isDragging) rawY else animatedY
+            val handleLabel = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
+            val latestBaseX by rememberUpdatedState(baseX)
+            val latestBaseY by rememberUpdatedState(baseY)
+            val latestLeftBezel by rememberUpdatedState(expandedDock.leftBezel)
+            val latestRightBezel by rememberUpdatedState(expandedDock.rightBezel)
+            val latestCutout by rememberUpdatedState(expandedDock.cutoutRect)
+            // Single persistent 44dp circle serves as both draggable orb and stationary collapse button.
+            Box(
+                modifier = Modifier
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset {
+                        IntOffset(
+                            (displayX * density.density).roundToInt(),
+                            (displayY * density.density).roundToInt()
+                        )
+                    }
+                    .graphicsLayer {
+                        val s = if (isDragging) 1.10f else 1f
+                        scaleX = s
+                        scaleY = s
+                        shadowElevation = (if (isDragging) 10.dp else 4.dp).toPx()
+                        shape = CircleShape
+                    }
+                    .size(DockLayout.ORB_SIZE.dp)
+                    .clip(CircleShape)
+                    .remoteSurface(CircleShape)
+                    .pointerInput(rootSizePx, bottomDp, folded) {
+                        if (!folded) return@pointerInput
+                        var accumX = 0f
+                        var accumY = 0f
+                        var velX = 0f
+                        var velY = 0f
+                        var lastEventNs = 0L
+                        detectDragGestures(
+                            onDragStart = {
+                                accumX = 0f
+                                accumY = 0f
+                                velX = 0f
+                                velY = 0f
+                                lastEventNs = System.nanoTime()
+                                onOrbDragStart()
+                            },
+                            onDragEnd = {
+                                val projX = latestBaseX + accumX / density.density + velX * 0.12f
+                                val projY = latestBaseY + accumY / density.density + velY * 0.12f
+                                val snapped = DockLayout.snapOrbOrigin(
+                                    projectedX = projX,
+                                    projectedY = projY,
+                                    width = wDp,
+                                    height = hDp,
+                                    bottom = bottomDp,
+                                    leftBezel = latestLeftBezel,
+                                    rightBezel = latestRightBezel,
+                                    cutoutRect = latestCutout
+                                )
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onOrbDragEnd(
+                                    ((snapped.x - bounds.minX) / spanX).coerceIn(0f, 1f),
+                                    ((snapped.y - bounds.minY) / spanY).coerceIn(0f, 1f)
+                                )
+                            },
+                            onDragCancel = {
+                                accumX = 0f
+                                accumY = 0f
+                                onOrbDragCancel()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val nowNs = System.nanoTime()
+                                val dt = ((nowNs - lastEventNs) / 1_000_000_000f).coerceIn(0.004f, 0.08f)
+                                lastEventNs = nowNs
+                                velX = velX * 0.4f + ((dragAmount.x / density.density) / dt) * 0.6f
+                                velY = velY * 0.4f + ((dragAmount.y / density.density) / dt) * 0.6f
+                                accumX += dragAmount.x
+                                accumY += dragAmount.y
+                                onOrbDrag(dragAmount.x, dragAmount.y)
+                            }
+                        )
+                    }
+                    .clickable(role = Role.Button) {
+                        if (!folded || !orbDragging) {
+                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            fold()
+                        }
+                    }
+                    .semantics { contentDescription = handleLabel },
+                contentAlignment = Alignment.Center
+            ) {
+                Crossfade(targetState = folded, animationSpec = tween(160), label = "orb icon") { isFolded ->
+                    Icon(
+                        if (isFolded) Icons.Outlined.Tune else collapseIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(if (isFolded) 20.dp else 24.dp),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
     }
     var shown by remember { mutableStateOf(StreamPanel.CONTROLS) }
     SideEffect { panel?.let { shown = it } }
-    Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.CenterLeft else Alignment.BottomCenter) {
+    Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.TopLeft else Alignment.BottomCenter) {
         AnimatedVisibility(panel != null,
             enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             val kind = panel ?: shown

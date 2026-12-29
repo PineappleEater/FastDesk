@@ -825,6 +825,36 @@ async fn host_stop(
     Ok(Json(json!({ "ok": true, "host_paused": true })))
 }
 
+#[derive(Deserialize)]
+struct HostCoreStatusReq {
+    ready: bool,
+}
+
+async fn host_core_status(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(st): State<Arc<SharedState>>,
+    Json(body): Json<HostCoreStatusReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    check_local_direct_only(peer, &headers)?;
+    check_auth(&headers, &st.cfg.trust_token)?;
+    st.core_host_ready.store(body.ready, Ordering::SeqCst);
+    let paused = st.host_paused.load(Ordering::Relaxed);
+    let media_ready = !paused && body.ready;
+    let media_engine = if paused {
+        "paused"
+    } else if body.ready {
+        "fastdesk-core"
+    } else {
+        "none"
+    };
+    Ok(Json(json!({
+        "ok": true,
+        "media_ready": media_ready,
+        "media_engine": media_engine,
+    })))
+}
+
 async fn host_resume(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
@@ -3797,6 +3827,7 @@ fn build_router(state: Arc<SharedState>) -> Router {
         .route("/v1/health", get(health))
         .route("/v1/host/stop", post(host_stop))
         .route("/v1/host/resume", post(host_resume))
+        .route("/v1/host/core-status", post(host_core_status))
         .route("/v1/p2p-config", post(update_p2p_config))
         .route("/v1/temporary-share",post(temporary_share))
         .route("/v1/auto-pair", post(auto_pair))
@@ -3958,7 +3989,11 @@ async fn async_main() {
 
     let init_p2p_cfg = SidecarP2pConfig::from_sidecar_config(&cfg);
     let (p2p_cfg_tx, p2p_cfg_rx) = tokio::sync::watch::channel(init_p2p_cfg);
-    let core_host_ready = Arc::new(AtomicBool::new(false));
+    let external_core_host = std::env::var("FASTDESK_EXTERNAL_CORE_HOST")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    let core_host_ready = Arc::new(AtomicBool::new(external_core_host));
     let state = Arc::new(SharedState {
         cfg,
         cfg_path: path.clone(),
@@ -4567,6 +4602,57 @@ mod tests {
             paused_body.get("media_engine").and_then(|v| v.as_str()),
             Some("paused")
         );
+    }
+
+    #[tokio::test]
+    async fn host_core_status_updates_health_and_blocks_tunneled_callers() {
+        let state = test_shared_state("mac-core-sync-token");
+        let loopback: SocketAddr = ([127, 0, 0, 1], 51234).into();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-fastdesk-token",
+            HeaderValue::from_static("mac-core-sync-token"),
+        );
+
+        let Json(on) = host_core_status(
+            ConnectInfo(loopback),
+            headers.clone(),
+            State(Arc::clone(&state)),
+            Json(HostCoreStatusReq { ready: true }),
+        )
+        .await
+        .expect("loopback desktop should update core status");
+        assert_eq!(on.get("media_ready").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            on.get("media_engine").and_then(|v| v.as_str()),
+            Some("fastdesk-core")
+        );
+        let Json(h1) = health(State(Arc::clone(&state))).await;
+        assert_eq!(h1.get("media_ready").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            h1.get("media_engine").and_then(|v| v.as_str()),
+            Some("fastdesk-core")
+        );
+
+        let Json(off) = host_core_status(
+            ConnectInfo(loopback),
+            headers.clone(),
+            State(Arc::clone(&state)),
+            Json(HostCoreStatusReq { ready: false }),
+        )
+        .await
+        .expect("loopback desktop should clear core status");
+        assert_eq!(off.get("media_ready").and_then(|v| v.as_bool()), Some(false));
+
+        headers.insert("x-fastdesk-tunneled", HeaderValue::from_static("1"));
+        let tunneled = host_core_status(
+            ConnectInfo(loopback),
+            headers,
+            State(Arc::clone(&state)),
+            Json(HostCoreStatusReq { ready: true }),
+        )
+        .await;
+        assert!(tunneled.is_err(), "tunneled remote caller must be rejected");
     }
 
     #[test]

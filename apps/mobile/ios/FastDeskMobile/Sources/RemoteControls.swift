@@ -82,6 +82,7 @@ struct TrackpadControls: View {
     let typing: Bool
     let light: PadLight
     let stripY: CGFloat?
+    var showInnerScrollHint: Bool = true
     /// Both for VoiceOver only. The canvas below takes every touch.
     let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
@@ -90,7 +91,11 @@ struct TrackpadControls: View {
 
     var body: some View {
         Group {
-            if mode == .fullTrackpad { scrollHint } else { separatePad }
+            if mode == .fullTrackpad {
+                if showInnerScrollHint { scrollHint }
+            } else {
+                separatePad
+            }
         }
         .coordinateSpace(name: "streamCanvas")
     }
@@ -215,18 +220,139 @@ struct TrackpadControls: View {
     }
 }
 
-/// The left mouse key under the column of controls in landscape. It lies outside the canvas and
-/// passes its touches on, so a finger moves the pointer from here as well.
+/// Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
+/// Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
+/// finger-centered optical bloom while pressed, fading out in place on lift.
 struct LeftMouseKey: View {
     let down: Bool
     let canvas: () -> VideoCanvasUIView?
+    @State private var touchPoint: CGPoint?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
-        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: down) { canvas()?.click(1) }
-            .clipShape(shape)
-            .remoteSurface(shape)
-            .overlay(TouchRelay(canvas: canvas))
+        GeometryReader { proxy in
+            let w = max(1, proxy.size.width)
+            let h = max(1, proxy.size.height)
+            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: h * 0.56)
+            let cx = min(max(10, pt.x), max(10, w - 10))
+            let cy = min(max(20, pt.y), max(20, h - 20))
+            ZStack {
+                // Layer 1: feathered full-zone ambient gradient wash (soft seam at top, fades toward canvas).
+                LinearGradient(
+                    colors: [Color.white.opacity(0.14), Color.accentColor.opacity(0.08), Color.white.opacity(0.02)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white, location: 0.22),
+                            .init(color: .white, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(down ? 1 : 0)
+
+                // Layer 2: finger-centered optical light bloom (follows real touchX/touchY, retains position on fade-out).
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 58
+                )
+                .frame(width: 116, height: 116)
+                .position(x: cx, y: cy)
+                .opacity(down ? 1 : 0)
+
+                RadialGradient(
+                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    center: .center,
+                    startRadius: 1,
+                    endRadius: 30
+                )
+                .frame(width: 60, height: 60)
+                .position(x: cx, y: cy)
+                .opacity(down ? 1 : 0)
+            }
+            .animation(.easeOut(duration: down ? 0.08 : 0.22), value: down)
+            .clipped()
+            .overlay(TouchRelay(padPlace: .sideLeftKey, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("左键", "Left"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { canvas()?.click(1) }
+        }
+    }
+}
+
+/// Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
+/// Pure OLED black at rest; illuminates the whole bezel softly plus a finger-centered optical bloom
+/// while scrolling, fading out in place on lift.
+struct RightScrollBezel: View {
+    let inUse: Bool
+    let stripY: CGFloat?
+    let canvas: () -> VideoCanvasUIView?
+    let scroll: (Int16) -> Void
+    @State private var touchPoint: CGPoint?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let w = max(1, proxy.size.width)
+            let h = max(1, proxy.size.height)
+            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: stripY ?? h * 0.5)
+            let cx = min(max(10, pt.x), max(10, w - 10))
+            let cy = min(max(20, pt.y), max(20, h - 20))
+            ZStack {
+                // Layer 1: feathered full-bezel ambient gradient wash (soft fades at top/bottom curved tips).
+                LinearGradient(
+                    colors: [Color.white.opacity(0.02), Color.accentColor.opacity(0.06), Color.white.opacity(0.11)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white, location: 0.08),
+                            .init(color: .white, location: 0.92),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(inUse ? 1 : 0)
+
+                // Layer 2: finger-centered optical light bloom.
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 58
+                )
+                .frame(width: 116, height: 116)
+                .position(x: cx, y: cy)
+                .opacity(inUse ? 1 : 0)
+
+                RadialGradient(
+                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    center: .center,
+                    startRadius: 1,
+                    endRadius: 30
+                )
+                .frame(width: 60, height: 60)
+                .position(x: cx, y: cy)
+                .opacity(inUse ? 1 : 0)
+            }
+            .animation(.easeOut(duration: inUse ? 0.08 : 0.22), value: inUse)
+            .clipped()
+            .overlay(TouchRelay(padPlace: .strip, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+        }
     }
 }
 
@@ -250,32 +376,48 @@ private struct MouseKeyFace: View {
 }
 
 private struct TouchRelay: UIViewRepresentable {
+    var padPlace: PadPlace = .sideLeftKey
+    var onTouchPoint: ((CGPoint) -> Void)? = nil
     let canvas: () -> VideoCanvasUIView?
 
     func makeUIView(context: Context) -> TouchRelayView { TouchRelayView() }
-    func updateUIView(_ view: TouchRelayView, context: Context) { view.canvas = canvas }
+    func updateUIView(_ view: TouchRelayView, context: Context) {
+        view.padPlace = padPlace
+        view.onTouchPoint = onTouchPoint
+        view.canvas = canvas
+    }
 }
 
-private final class TouchRelayView: UIView {
+final class TouchRelayView: UIView {
+    var padPlace: PadPlace = .sideLeftKey
+    var onTouchPoint: ((CGPoint) -> Void)?
     var canvas: (() -> VideoCanvasUIView?)?
     private var touched = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         touched = true
+        if let first = touches.first { onTouchPoint?(first.location(in: self)) }
         canvas?()?.touchesBegan(touches, with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first { onTouchPoint?(first.location(in: self)) }
         canvas?()?.touchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touched = false
+        let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
+        if remaining.isEmpty {
+            touched = false
+        }
         canvas?()?.touchesEnded(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touched = false
+        let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
+        if remaining.isEmpty {
+            touched = false
+        }
         canvas?()?.touchesCancelled(touches, with: event)
     }
 

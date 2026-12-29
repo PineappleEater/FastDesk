@@ -52,8 +52,8 @@ internal enum class StreamPanel(private val zh: String, private val en: String) 
     val title: String get() = words(zh, en)
 }
 
-/** The five controls of a running desktop. The two on the left change what you see, the two
- * on the right change how you work. The control center sits between them. */
+/** The five controls of a running desktop: horizontal at the bottom in portrait and
+ * vertical (top-to-bottom) floating beside the orb in landscape, in the same order. */
 @Composable
 internal fun StreamDock(
     landscape: Boolean, ready: Boolean, open: StreamPanel?, toggle: (StreamPanel) -> Unit,
@@ -71,19 +71,20 @@ internal fun StreamDock(
             .clickable(ready, role = Role.Button) { press(action) }
             .semantics { contentDescription = title; selected = active }.padding(horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, null, Modifier.size(if (landscape) 23.dp else 22.dp), tint = color)
+            Icon(icon, null, Modifier.size(if (landscape) 20.dp else 22.dp), tint = color)
             if (!landscape) FitText(title, MaterialTheme.typography.labelMedium, color = color)
         }
     }
     val center: @Composable (Modifier) -> Unit = { slot ->
         val active = open == StreamPanel.CONTROLS
+        val circleMax = if (landscape) 36.dp else 48.dp
         Box(slot, contentAlignment = Alignment.Center) {
-            Box(Modifier.sizeIn(maxWidth = 48.dp, maxHeight = 48.dp).aspectRatio(1f).clip(CircleShape)
+            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f).clip(CircleShape)
                 .background(if (active) scheme.primary else scheme.onSurface.copy(alpha = .12f))
                 .clickable(role = Role.Button) { press { toggle(StreamPanel.CONTROLS) } }
                 .semantics { contentDescription = StreamPanel.CONTROLS.title; selected = active },
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Tune, null, Modifier.size(22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
+                Icon(Icons.Outlined.Tune, null, Modifier.size(if (landscape) 18.dp else 22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
             }
         }
     }
@@ -97,8 +98,15 @@ internal fun StreamDock(
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1f))) {
-        if (landscape) Column(modifier.glass(CircleShape).padding(vertical = 4.dp)) { items(Modifier.weight(1f).fillMaxWidth()) }
-        else Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) { items(Modifier.weight(1f).fillMaxHeight()) }
+        if (landscape) {
+            Column(modifier.glass(CircleShape).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                items(Modifier.fillMaxWidth().weight(1f))
+            }
+        } else {
+            Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) {
+                items(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
     }
 }
 
@@ -349,6 +357,13 @@ internal fun GestureText(modifier: Modifier = Modifier) {
 // Display
 
 private val RESOLUTIONS = listOf(3024 to 1890, 2560 to 1600, 1920 to 1200, 1920 to 1080, 1280 to 720)
+private val FIT_LIMITS = listOf(
+    Triple(1120, "超大字", "Largest text"),
+    Triple(1440, "大字", "Large text"),
+    Triple(2400, "标准 Retina", "Standard Retina"),
+    Triple(2560, "清晰 Retina", "Sharp Retina"),
+    Triple(3024, "超清 Retina", "Ultra Retina")
+)
 
 @Composable
 internal fun DisplayPanel(
@@ -411,7 +426,6 @@ internal fun DisplayPanel(
                 NativeCore.coreSetDisplay(mode.wireValue, safeTarget, size.width, size.height, before.fps, dpi)
             }
             if (done?.ok == true) {
-                delay(350)
                 refresh()
                 then()
             } else {
@@ -463,7 +477,7 @@ internal fun DisplayPanel(
             onFitWindow(wantFit)
             if (wantFit) {
                 if (options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
-            } else if (options.displayMode == DisplayModeOption.SUPER_SCREEN) {
+            } else if (options.displayMode.isVirtualMode()) {
                 use(DisplayModeOption.PHYSICAL, target = physicalDisplay()?.id.orEmpty(), fit = false)
             }
         }
@@ -491,7 +505,20 @@ internal fun DisplayPanel(
                 }
             }
         }
-        if (!(canFit && fitWindow)) {
+        if (canFit && fitWindow) {
+            val currentLimit = maxOf(options.width, options.height)
+            val selectedIdx = FIT_LIMITS.indices.minByOrNull { kotlin.math.abs(FIT_LIMITS[it].first - currentLimit) } ?: 2
+            val currentLabel = fittedSize?.let { "${it.width} × ${it.height}" } ?: "${currentLimit}p"
+            PanelMenu(
+                words("分辨率 / 文字大小", "Resolution & text size"),
+                FIT_LIMITS.map { (lim, zh, en) -> "${words(zh, en)} · ${lim}p" },
+                selectedIdx,
+                value = currentLabel
+            ) { index ->
+                val lim = FIT_LIMITS[index].first
+                onOptions { it.copy(width = lim, height = (lim * 9 / 16).coerceAtLeast(480)) }
+            }
+        } else {
             PanelMenu(words("分辨率", "Resolution"), RESOLUTIONS.map { "${it.first} × ${it.second}" },
                 RESOLUTIONS.indexOf(options.width to options.height), value = "${options.width} × ${options.height}") { index ->
                 onOptions { it.copy(width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second) }

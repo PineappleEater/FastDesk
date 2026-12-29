@@ -71,6 +71,7 @@ typedef struct {
     int logical_w;
     int logical_h;
     int fps;
+    double refresh_rate;
     CGDirectDisplayID mirrors;
     int is_primary;
 } FdBaselineDisplay;
@@ -134,6 +135,8 @@ static void fd_snapshot_baseline_locked(CGDirectDisplayID ignore_id) {
     for (uint32_t i = 0; i < count && g_baseline_count < 16; i++) {
         CGDirectDisplayID did = ids[i];
         if (did == ignore_id) continue;
+        // Never snapshot our own virtual display as a physical baseline.
+        if (CGDisplayVendorNumber(did) == 0x4644 && CGDisplayModelNumber(did) == 0x5644) continue;
         if (!CGDisplayIsActive(did) && CGDisplayMirrorsDisplay(did) == kCGNullDirectDisplay) continue;
         CGRect b = CGDisplayBounds(did);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
@@ -153,12 +156,20 @@ static void fd_snapshot_baseline_locked(CGDirectDisplayID ignore_id) {
         dst->logical_w = lw;
         dst->logical_h = lh;
         dst->fps = (rr >= 24.0 && rr <= 240.0) ? (int)(rr + 0.5) : 60;
+        dst->refresh_rate = rr;
         dst->mirrors = CGDisplayMirrorsDisplay(did);
         dst->is_primary = (did == main_id) ? 1 : 0;
     }
 }
 
-static void fd_restore_display_mode_locked(CGDirectDisplayID did, int lw, int lh, int pw, int ph) {
+static void fd_restore_display_mode_locked(
+    CGDirectDisplayID did,
+    int lw,
+    int lh,
+    int pw,
+    int ph,
+    double wanted_rr
+) {
     if (pw < 320 || ph < 240 || lw < 320 || lh < 240) return;
     CGDisplayModeRef cur = CGDisplayCopyDisplayMode(did);
     if (cur) {
@@ -166,22 +177,30 @@ static void fd_restore_display_mode_locked(CGDirectDisplayID did, int lw, int lh
         int cur_ph = (int)CGDisplayModeGetPixelHeight(cur);
         int cur_lw = (int)CGDisplayModeGetWidth(cur);
         int cur_lh = (int)CGDisplayModeGetHeight(cur);
+        double cur_rr = CGDisplayModeGetRefreshRate(cur);
         CGDisplayModeRelease(cur);
-        if (cur_pw == pw && cur_ph == ph && cur_lw == lw && cur_lh == lh) return;
+        bool rr_ok = (wanted_rr <= 0.0) || (fabs(cur_rr - wanted_rr) < 2.0);
+        if (cur_pw == pw && cur_ph == ph && cur_lw == lw && cur_lh == lh && rr_ok) return;
     }
     NSDictionary *opts = @{ (id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
     CFArrayRef modes = CGDisplayCopyAllDisplayModes(did, (__bridge CFDictionaryRef)opts);
     if (!modes) return;
     CGDisplayModeRef best = NULL;
+    double best_rr_diff = 1e9;
     CFIndex n = CFArrayGetCount(modes);
     for (CFIndex i = 0; i < n; i++) {
         CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+        if (!CGDisplayModeIsUsableForDesktopGUI(m)) continue;
         if ((int)CGDisplayModeGetPixelWidth(m) == pw &&
             (int)CGDisplayModeGetPixelHeight(m) == ph &&
             (int)CGDisplayModeGetWidth(m) == lw &&
             (int)CGDisplayModeGetHeight(m) == lh) {
-            best = m;
-            break;
+            double rr = CGDisplayModeGetRefreshRate(m);
+            double diff = wanted_rr > 0.0 ? fabs(rr - wanted_rr) : -rr;
+            if (!best || diff < best_rr_diff) {
+                best = m;
+                best_rr_diff = diff;
+            }
         }
     }
     if (!best) {
@@ -203,7 +222,7 @@ static void fd_restore_display_mode_locked(CGDirectDisplayID did, int lw, int lh
     CFRelease(modes);
 }
 
-static void fd_restore_physical_locked(void) {
+static void fd_unmirror_physical_locked(void) {
     if (g_baseline_count <= 0) return;
     CGDisplayConfigRef cfg = NULL;
     if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess || !cfg) return;
@@ -217,57 +236,124 @@ static void fd_restore_physical_locked(void) {
         }
     }
     CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+    g_mirroring = false;
+}
+
+static void fd_restore_physical_locked(void) {
+    if (g_baseline_count <= 0) return;
+    fd_unmirror_physical_locked();
     for (int i = 0; i < g_baseline_count; i++) {
         FdBaselineDisplay *b = &g_baseline[i];
         if (!fd_is_display_online(b->id)) continue;
         if (b->mirrors == kCGNullDirectDisplay || b->mirrors == g_vdisplay_id) {
-            fd_restore_display_mode_locked(b->id, b->logical_w, b->logical_h, b->width, b->height);
+            fd_restore_display_mode_locked(b->id, b->logical_w, b->logical_h, b->width, b->height, b->refresh_rate);
         }
     }
-    g_mirroring = false;
 }
 
-static void fd_select_hidpi_mode(CGDirectDisplayID vid, int eff_w, int eff_h) {
+static bool fd_display_has_mode(CGDirectDisplayID target) {
+    if (!fd_is_display_online(target)) return false;
+    CGRect b = CGDisplayBounds(target);
+    return b.size.width >= 320.0 && b.size.height >= 240.0;
+}
+
+static bool fd_select_hidpi_mode(CGDirectDisplayID vid, int eff_w, int eff_h) {
     NSDictionary *opts = @{ (id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
     CFArrayRef modes = CGDisplayCopyAllDisplayModes(vid, (__bridge CFDictionaryRef)opts);
-    if (!modes) return;
-    CGDisplayModeRef best = NULL;
+    if (!modes) return false;
     CFIndex n = CFArrayGetCount(modes);
-    for (CFIndex i = 0; i < n; i++) {
-        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
-        size_t pw = CGDisplayModeGetPixelWidth(m);
-        size_t ph = CGDisplayModeGetPixelHeight(m);
-        size_t lw = CGDisplayModeGetWidth(m);
-        if ((int)pw == eff_w && (int)ph == eff_h && (int)lw == eff_w / 2) {
-            best = m;
-            break;
-        }
-    }
-    if (best) {
-        CGDisplayConfigRef cfg = NULL;
-        if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
-            CGConfigureDisplayWithDisplayMode(cfg, vid, best, NULL);
-            CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+    int want_lw = eff_w / 2;
+    int want_lh = eff_h / 2;
+    // Try usable 2x HiDPI modes first (macOS can list duplicate unusable modes with the same dims).
+    for (int pass = 0; pass < 2; pass++) {
+        for (CFIndex i = 0; i < n; i++) {
+            CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            bool usable = CGDisplayModeIsUsableForDesktopGUI(m);
+            if ((pass == 0 && !usable) || (pass == 1 && usable)) continue;
+            size_t pw = CGDisplayModeGetPixelWidth(m);
+            size_t ph = CGDisplayModeGetPixelHeight(m);
+            size_t lw = CGDisplayModeGetWidth(m);
+            size_t lh = CGDisplayModeGetHeight(m);
+            if ((int)pw == eff_w && (int)ph == eff_h && (int)lw == want_lw && (int)lh == want_lh) {
+                CGDisplayConfigRef cfg = NULL;
+                if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
+                    if (CGConfigureDisplayWithDisplayMode(cfg, vid, m, NULL) == kCGErrorSuccess &&
+                        CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess) {
+                        CGDisplayModeRef cur = CGDisplayCopyDisplayMode(vid);
+                        bool landed = cur && (int)CGDisplayModeGetWidth(cur) == want_lw &&
+                                      (int)CGDisplayModeGetPixelWidth(cur) == eff_w;
+                        if (cur) CGDisplayModeRelease(cur);
+                        if (landed) {
+                            CFRelease(modes);
+                            return true;
+                        }
+                    } else {
+                        CGCancelDisplayConfiguration(cfg);
+                    }
+                }
+            }
         }
     }
     CFRelease(modes);
+    return false;
+}
+
+static void fd_release_vdisplay_only_locked(void) {
+    CGDirectDisplayID old_id = g_vdisplay_id;
+    if (g_mirroring) {
+        fd_unmirror_physical_locked();
+    }
+    // Drain an inner autorelease pool so CGVirtualDisplay deallocates immediately rather than
+    // lingering online until the caller's pool drains.
+    @autoreleasepool {
+        g_vdisplay = nil;
+    }
+    g_vdisplay_id = kCGNullDirectDisplay;
+    g_mirroring = false;
+    if (old_id != kCGNullDirectDisplay) {
+        // Trigger a session display configuration flush so WindowServer removes old_id promptly.
+        CGDisplayConfigRef flush_cfg = NULL;
+        if (CGBeginDisplayConfiguration(&flush_cfg) == kCGErrorSuccess && flush_cfg) {
+            CGCompleteDisplayConfiguration(flush_cfg, kCGConfigureForSession);
+        }
+        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.6;
+        while (fd_is_display_online(old_id) && NSProcessInfo.processInfo.systemUptime < deadline) {
+            [NSThread sleepForTimeInterval:0.03];
+        }
+    }
 }
 
 static void fd_teardown_locked(void) {
-    CGDirectDisplayID old_id = g_vdisplay_id;
-    if (g_mirroring) {
+    bool had_baseline = (g_baseline_count > 0);
+    fd_release_vdisplay_only_locked();
+    // Restore physical display modes AFTER CGVirtualDisplay is gone so WindowServer's
+    // display-removal reconfiguration cannot overwrite our native resolution back to letterbox.
+    if (had_baseline) {
         fd_restore_physical_locked();
-    }
-    g_vdisplay = nil;
-    g_vdisplay_id = kCGNullDirectDisplay;
-    g_baseline_count = 0;
-    g_mirroring = false;
-    if (old_id != kCGNullDirectDisplay) {
-        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 1.0;
-        while (fd_is_display_online(old_id) && NSProcessInfo.processInfo.systemUptime < deadline) {
-            [NSThread sleepForTimeInterval:0.04];
+        [NSThread sleepForTimeInterval:0.12];
+        fd_restore_physical_locked();
+    } else {
+        // Recovery path when tearing down after a stale virtual display left a built-in display mirrored.
+        CGDirectDisplayID ids[16];
+        uint32_t count = 0;
+        if (CGGetOnlineDisplayList(16, ids, &count) == kCGErrorSuccess) {
+            CGDisplayConfigRef cfg = NULL;
+            bool need_commit = false;
+            for (uint32_t i = 0; i < count; i++) {
+                CGDirectDisplayID did = ids[i];
+                if (CGDisplayIsBuiltin(did) && CGDisplayMirrorsDisplay(did) != kCGNullDirectDisplay) {
+                    if (!cfg && CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess) break;
+                    CGConfigureDisplayMirrorOfDisplay(cfg, did, kCGNullDirectDisplay);
+                    need_commit = true;
+                }
+            }
+            if (cfg) {
+                if (need_commit) CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+                else CGCancelDisplayConfiguration(cfg);
+            }
         }
     }
+    g_baseline_count = 0;
 }
 
 bool fd_host_mac_vdisplay_supported(void) {
@@ -328,9 +414,12 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
             return 0;
         }
         int eff_fps = (fps >= 24 && fps <= 120) ? fps : 60;
-        int eff_w = width < 640 ? 640 : (width > 3840 ? 3840 : width);
+        int eff_w = width < 800 ? 800 : (width > 3840 ? 3840 : width);
         int eff_h = height < 480 ? 480 : (height > 3840 ? 3840 : height);
-        bool use_hidpi = (eff_w >= 960 && eff_h >= 960);
+        // Enable 2x HiDPI when the half-size logical mode stays safely above macOS's minimum
+        // virtual display height (>=480 logical px, i.e. >=960 px tall in landscape, or >=1800 px
+        // tall in portrait). Smaller requested sizes use clean 1x logical scaling for large text.
+        bool use_hidpi = (eff_w >= 1800 && eff_h >= 960) || (eff_h >= 1800 && eff_w >= 1000);
         if (use_hidpi) {
             eff_w = (eff_w + 2) & ~3;
             eff_h = (eff_h + 2) & ~3;
@@ -342,9 +431,9 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
         }
 
         if (g_vdisplay != nil && !fd_is_display_online(g_vdisplay_id)) {
-            fd_teardown_locked();
+            fd_release_vdisplay_only_locked();
         }
-        if (g_vdisplay == nil) {
+        if (g_vdisplay == nil && g_baseline_count == 0) {
             fd_snapshot_baseline_locked(kCGNullDirectDisplay);
         }
 
@@ -397,16 +486,15 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
                 id<FdVDispMode> hi = [[cls.mode alloc] initWithWidth:(unsigned int)(eff_w / 2)
                                                               height:(unsigned int)(eff_h / 2)
                                                          refreshRate:(double)eff_fps];
-                id<FdVDispMode> full = [[cls.mode alloc] initWithWidth:(unsigned int)eff_w
-                                                                height:(unsigned int)eff_h
-                                                           refreshRate:(double)eff_fps];
-                if (!hi || !full) {
+                if (!hi) {
                     fd_teardown_locked();
                     pthread_mutex_unlock(&g_vdisp_mutex);
                     return 0;
                 }
                 [settings setHiDPI:1];
-                modes = @[hi, full];
+                // Pass only the 2x logical mode so macOS cannot auto-promote to a 2x-denser
+                // logical mode (e.g. 1080x1920 or 1920x1016 logical with microscopic text).
+                modes = @[hi];
             } else {
                 id<FdVDispMode> full = [[cls.mode alloc] initWithWidth:(unsigned int)eff_w
                                                                 height:(unsigned int)eff_h
@@ -427,17 +515,13 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
             }
 
             NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 3.0;
-            while (!fd_is_display_online(g_vdisplay_id) && NSProcessInfo.processInfo.systemUptime < deadline) {
+            while (!fd_display_has_mode(g_vdisplay_id) && NSProcessInfo.processInfo.systemUptime < deadline) {
                 [NSThread sleepForTimeInterval:0.04];
             }
             if (!fd_is_display_online(g_vdisplay_id)) {
                 fd_teardown_locked();
                 pthread_mutex_unlock(&g_vdisp_mutex);
                 return 0;
-            }
-
-            if (use_hidpi) {
-                fd_select_hidpi_mode(g_vdisplay_id, eff_w, eff_h);
             }
 
             if (mirror_physical) {
@@ -457,6 +541,16 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
                 }
             } else if (g_mirroring) {
                 fd_restore_physical_locked();
+            }
+
+            // Select the 2x HiDPI mode AFTER mirroring so mirror negotiation cannot override it
+            // back to a 1x full-pixel (tiny-text) mode; retry briefly while modes publish.
+            if (use_hidpi) {
+                NSTimeInterval modeDeadline = NSProcessInfo.processInfo.systemUptime + 0.6;
+                while (!fd_select_hidpi_mode(g_vdisplay_id, eff_w, eff_h) &&
+                       NSProcessInfo.processInfo.systemUptime < modeDeadline) {
+                    [NSThread sleepForTimeInterval:0.05];
+                }
             }
 
             result = (uint32_t)g_vdisplay_id;

@@ -52,11 +52,20 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
     if !ds.active || id == ds.active_display_id {
         return 0;
     }
+    let is_lan = h.health.lock().map(|g| g.lan).unwrap_or(false)
+        || classify_connection_path(h.session.connection()).0 == "lan";
+    let overview_bitrate_kbps = if is_lan {
+        20_000
+    } else if h.road.direct {
+        10_000
+    } else {
+        4_000
+    };
     let spec = StreamSpec {
         width: target.width,
         height: target.height,
         fps: 30,
-        bitrate_kbps: 4000,
+        bitrate_kbps: overview_bitrate_kbps,
         codec: VideoCodec::H264,
         chroma444: false,
         ten_bit: false,

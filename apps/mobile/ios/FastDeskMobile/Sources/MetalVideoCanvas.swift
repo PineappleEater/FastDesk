@@ -397,6 +397,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             }
         }
     }
+    var externalScrollBezelWidth: CGFloat = 0
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
@@ -489,6 +490,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var lastViewportStreamSize: CGSize = .zero
 
     private let clickHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let dragHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private var dragEngaged = false
     private var indirectButtonMap: [ObjectIdentifier: UInt8] = [:]
     private var indirectScrollAccumV: CGFloat = 0
     private var indirectScrollAccumH: CGFloat = 0
@@ -501,6 +504,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             streamSize: CGSize(width: 2560, height: 1600)
         )
         super.init(frame: frame)
+        dragHaptic.prepare()
         backgroundColor = .systemGray6
         isMultipleTouchEnabled = true
         clipsToBounds = true
@@ -1062,9 +1066,16 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         byFingers = false
     }
 
-    /// Lights up what the fingers use, once the translator has seen them.
+    /// Lights up what the fingers use, once the translator has seen them, and triggers a tactile
+    /// pulse at the exact moment double-tap-and-hold engages left-button drag in trackpad modes.
     private func showPad() {
-        var light = translator.state.light
+        let state = translator.state
+        var light = state.light
+        if state.dragging && !dragEngaged && touchMode != .directTouch {
+            dragHaptic.impactOccurred()
+            dragHaptic.prepare()
+        }
+        dragEngaged = state.dragging
         // A tap at the edge of the full-screen trackpad is a click. It scrolls only when the finger moves.
         if touchMode == .fullTrackpad, !pictureSlid { light.remove(.strip) }
         padLight = light
@@ -1104,6 +1115,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         stopScrolling()
         stoppingTouch = nil
         heldButtons.removeAll()
+        dragEngaged = false
         endFocus()
         pruneSwallowedTouches()
         if !touchIds.isEmpty { suppressThreeFingerTap = true }
@@ -1373,8 +1385,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func place(of touch: UITouch, at point: CGPoint) -> PadPlace? {
-        // In landscape the left key lies beside this view and acts as a direct button.
-        touch.view === self ? padLayout.place(at: point, in: bounds.size) : .sideLeftKey
+        // In landscape the left bezel click zone and right scroll bezel lie beside this view.
+        if let relay = touch.view as? TouchRelayView { return relay.padPlace }
+        return touch.view === self ? padLayout.place(at: point, in: bounds.size) : .sideLeftKey
     }
 
     private func handleDirectTouches(_ touches: [UITouch], phase: UInt8, event: UIEvent?) {
@@ -1404,6 +1417,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 var inputSize = bounds.size
                 if pad.bottom > 0 {
                     inputSize.height -= pad.keys
+                }
+                if touchMode == .fullTrackpad && externalScrollBezelWidth > 0 {
+                    inputSize.width += externalScrollBezelWidth
                 }
                 blockCoast = false
                 picturePanned = false
@@ -1530,6 +1546,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         stoppingTouch = nil
+        dragHaptic.prepare()
         if momentum.active {
             momentum.stop()
             if touches.count == 1, let touch = touches.first, touch.type == .direct {
@@ -1654,6 +1671,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var typingWindow: CGSize?
     var touchMode: TouchControlMode
     var streamSize: CGSize
+    var externalScrollBezelWidth: CGFloat = 0
     var remoteMac: Bool
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
@@ -1670,6 +1688,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.landscapeControls = landscape
         v.touchMode = touchMode
         v.streamSize = streamSize
+        v.externalScrollBezelWidth = externalScrollBezelWidth
         v.focusScale = focusScale
         v.setTypingWindow(typingWindow)
         v.onInputEvents = onInputEvents
@@ -1688,6 +1707,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.landscapeControls = landscape
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
+        uiView.externalScrollBezelWidth = externalScrollBezelWidth
         uiView.focusScale = focusScale
         uiView.setTypingWindow(typingWindow)
         uiView.onInputEvents = onInputEvents

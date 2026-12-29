@@ -1729,6 +1729,7 @@ struct CoreManager {
     display_state: Mutex<CoreDisplaysSnapshot>,
     display_switch: tokio::sync::Mutex<()>,
     display_update: tokio::sync::Notify,
+    display_change_seq: AtomicU64,
     resized: tokio::sync::Notify,
     unlocked: tokio::sync::Notify,
     mic_updated: tokio::sync::Notify,
@@ -1762,6 +1763,7 @@ impl CoreManager {
             pointer: Mutex::new(None),
             display_switch: tokio::sync::Mutex::new(()),
             display_update: tokio::sync::Notify::new(),
+            display_change_seq: AtomicU64::new(0),
             resized: tokio::sync::Notify::new(),
             unlocked: tokio::sync::Notify::new(),
             mic_updated: tokio::sync::Notify::new(),
@@ -2152,6 +2154,9 @@ async fn run_session(
                             ds.displays = displays;
                         }
                     }
+                    manager()
+                        .display_change_seq
+                        .fetch_add(1, Ordering::Release);
                     manager().display_update.notify_waiters();
                     manager().resized.notify_waiters();
                     stream_engine::update_core_display(
@@ -2307,14 +2312,22 @@ async fn run_session(
                     let mut health = h_ping.health.lock().unwrap_or_else(|e| e.into_inner());
                     let late = rtt_ms >= best_ms.saturating_mul(4).max(400);
                     health.bad = if loses_too_much(&mode, loss_ppm, rx.peak_kbps) || late { health.bad + 1 } else { 0 };
-                    health.lan = mode == "lan";
+                    // Once a direct connection proves itself on LAN, keep it latched as LAN so a
+                    // transient Wi-Fi spike never kicks same-room traffic back to public relay.
+                    if mode == "lan" {
+                        health.lan = true;
+                    } else if mode == "relay" {
+                        health.lan = false;
+                    }
                     health.rtt_ms = ms;
                 }
+                let effective_lan = mode == "lan"
+                    || (mode != "relay" && h_ping.health.lock().unwrap_or_else(|e| e.into_inner()).lan);
                 let sample = NetworkSample {
                     rtt_ms,
                     loss_ppm,
                     is_relay: mode == "relay",
-                    is_lan: mode == "lan",
+                    is_lan: effective_lan,
                     client_queue_frames: None,
                     observed_rx_kbps: Some(rx.average_kbps),
                     peak_rx_kbps: Some(rx.peak_kbps),
@@ -2551,9 +2564,11 @@ pub async fn core_set_display(
     fps: u32,
     dpi_percent: Option<u32>,
 ) -> Result<(), String> {
+    let mgr = manager();
+    let _guard = mgr.display_switch.lock().await;
     let h = active_handle()?;
     let (cur_w, cur_h, cur_fps, cur_mode) = {
-        let ds = manager()
+        let ds = mgr
             .display_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -2573,6 +2588,11 @@ pub async fn core_set_display(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
+    let seq_before = mgr.display_change_seq.load(Ordering::Acquire);
+    let notified = mgr.display_update.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
     h.session
         .send_control(ControlMessage::SetDisplay {
             width: eff_w,
@@ -2583,7 +2603,20 @@ pub async fn core_set_display(
             display_mode: Some(mode),
             target_display_id: target,
         })
-        .await
+        .await?;
+
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if mgr.display_change_seq.load(Ordering::Acquire) > seq_before {
+                return Ok(());
+            }
+            notified.as_mut().await;
+            notified.set(mgr.display_update.notified());
+            notified.as_mut().enable();
+        }
+    })
+    .await
+    .map_err(|_| "display switch was not confirmed".to_string())?
 }
 
 /// Select an enabled capture target without changing the session's display mode,

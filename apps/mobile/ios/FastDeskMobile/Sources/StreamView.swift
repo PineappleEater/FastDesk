@@ -1204,6 +1204,10 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
+    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
+    @State private var dockOrbDragOffset: CGSize = .zero
+    @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
 
@@ -1214,6 +1218,8 @@ struct StreamView: View {
     @State private var micResumeOnActive = false
     @State private var micDevice = ""
     @State private var micLevel: Float = 0
+    @AppStorage("stream.mic.landscapeY") private var micLandscapeYFraction: Double = 0.78
+    @State private var micDragOffsetY: CGFloat = 0
     @State private var askingPassword = false
     /// Asked once per visit. After that the button on the lock screen does it.
     @State private var askedPassword = false
@@ -1281,8 +1287,20 @@ struct StreamView: View {
     /// The window without a keyboard, and the desktop size to ask for, use the unfolded bar,
     /// so that folding it never changes the resolution of the computer.
     private func dock(in size: CGSize, landscape: Bool, edges: EdgeInsets, folded: Bool = false, typing: Bool = false) -> DockLayout {
-        DockLayout(in: size, landscape: landscape, housing: housingLeft ? edges.leading : 0, bottom: edges.bottom,
-                   mouseKey: options.touchMode != .directTouch, folded: folded, typing: typing)
+        DockLayout(
+            in: size,
+            landscape: landscape,
+            housingLeft: housingLeft ? edges.leading : 0,
+            housingRight: !housingLeft ? edges.trailing : 0,
+            cutoutBand: nil,
+            bottom: edges.bottom,
+            mouseKey: options.touchMode != .directTouch,
+            rightScrollBezel: options.touchMode == .fullTrackpad,
+            orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
+            orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
+            folded: folded,
+            typing: typing
+        )
     }
 
     private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets, above: CGFloat) -> some View {
@@ -1317,6 +1335,7 @@ struct StreamView: View {
                 typingWindow: typingWindow,
                 touchMode: options.touchMode,
                 streamSize: videoSize,
+                externalScrollBezelWidth: dock.rightScroll?.width ?? 0,
                 remoteMac: peer.isMacOS,
                 focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
@@ -1371,7 +1390,8 @@ struct StreamView: View {
 
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, typing: typing, light: padLight, stripY: stripY, click: { button in
+                    landscape: landscape, typing: typing, light: padLight, stripY: stripY,
+                    showInnerScrollHint: dock.rightScroll == nil, click: { button in
                         inputSession.canvas?.click(button)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
@@ -1401,7 +1421,7 @@ struct StreamView: View {
                 if !Task.isCancelled { trace.backdrop = nil }
             }
 
-            controls(dock, landscape: landscape)
+            controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .center) {
@@ -1459,10 +1479,44 @@ struct StreamView: View {
         }
         .overlay(alignment: .topTrailing) {
             if micActive && panel == nil && !showingOverview {
-                liveMicPill
-                    .padding(.top, max(edges.top, 8) + 8)
-                    .padding(.trailing, max(edges.trailing, 14))
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                if landscape {
+                    let minY = max(edges.top, 8) + 22
+                    let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
+                    let span = max(1, maxY - minY)
+                    let baseY = minY + span * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
+                    let y = min(max(baseY + micDragOffsetY, minY), maxY)
+                    let nearRightHousing = !housingLeft && edges.trailing > 16
+                        && abs(y - size.height * 0.5) < size.height * 0.24
+                    let rightInset: CGFloat = {
+                        if nearRightHousing {
+                            return edges.trailing + 4
+                        } else if dock.rightBezel >= 40 {
+                            return max(4, (dock.rightBezel - 28) / 2)
+                        } else {
+                            return 6
+                        }
+                    }()
+                    liveMicPill
+                        .padding(.trailing, rightInset)
+                        .offset(y: y - 18)
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                                .onChanged { value in
+                                    micDragOffsetY = value.translation.height
+                                }
+                                .onEnded { value in
+                                    let finalY = min(max(baseY + value.translation.height, minY), maxY)
+                                    micLandscapeYFraction = Double((finalY - minY) / span)
+                                    micDragOffsetY = 0
+                                }
+                        )
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                } else {
+                    liveMicPill
+                        .padding(.top, max(edges.top, 8) + 6)
+                        .padding(.trailing, max(edges.trailing, 10))
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
             }
         }
         .allowsHitTesting(!showingOverview)
@@ -1479,50 +1533,183 @@ struct StreamView: View {
 
     /// The bar beside the picture and the panel that belongs to it.
     @ViewBuilder
-    private func controls(_ dock: DockLayout, landscape: Bool) -> some View {
+    private func controls(_ dock: DockLayout, landscape: Bool, typing: Bool, size: CGSize, edges: EdgeInsets) -> some View {
+        let dockSpring: Animation? = accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)
+        let expandedDock = landscape && !typing ? self.dock(in: size, landscape: true, edges: edges, folded: false, typing: false) : dock
         ZStack(alignment: .topLeading) {
             if panel != nil {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
-            }
-            if let bar = dock.bar {
-                StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
-                           rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
-                    .modifier(Placed(bar))
-                    .transition(.opacity)
             }
             if streamHasVideo, let key = dock.leftKey {
                 LeftMouseKey(down: padLight.contains(.leftKey)) { inputSession.canvas }
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
-            if let fold = dock.fold { foldButton.modifier(Placed(fold)) }
+            if streamHasVideo, let scrollBezel = dock.rightScroll {
+                RightScrollBezel(
+                    inUse: padLight.contains(.strip),
+                    stripY: stripY,
+                    canvas: { inputSession.canvas },
+                    scroll: { delta in
+                        handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
+                    }
+                )
+                .modifier(Placed(scrollBezel))
+                .allowsHitTesting(panel == nil)
+            }
+            if !landscape {
+                if let bar = dock.bar {
+                    StreamDock(landscape: false, ready: streamHasVideo, open: panel, toggle: togglePanel,
+                               rotate: { rotateStream(landscape: false) }, keyboard: toggleNativeKeyboard)
+                        .modifier(Placed(bar))
+                        .transition(.opacity)
+                }
+            } else if !typing, let bar = expandedDock.bar, let fold = expandedDock.fold {
+                // Anchor the transition INSIDE the bar's own pinned bounds so right-side bars unfold
+                // straight out of the orb without ever scaling across the full-screen container.
+                ZStack {
+                    if !dockFolded {
+                        StreamDock(landscape: true, ready: streamHasVideo, open: panel, toggle: togglePanel,
+                                   rotate: { rotateStream(landscape: true) }, keyboard: toggleNativeKeyboard)
+                            .transition(landscapeBarTransition(bar: bar, fold: fold))
+                    }
+                }
+                .frame(width: bar.width, height: bar.height)
+                .offset(x: bar.minX, y: bar.minY)
+                .animation(dockSpring, value: dockFolded)
+
+                landscapeDockHandle(expandedDock, fold: fold, in: size, edges: edges)
+            }
             if let panel {
+                let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
-                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .leading : .bottom)
+                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
+                           alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
                     .id(panel)
                     .modifier(Placed(dock.panel))
             }
         }
         .animation(.easeInOut(duration: 0.18), value: panel)
+        .onChange(of: dockFolded) { _ in
+            dockOrbDragOffset = .zero
+            dockOrbDragging = false
+        }
     }
 
-    private var foldButton: some View {
+    private func landscapeBarTransition(bar: CGRect, fold: CGRect) -> AnyTransition {
+        if bar.minY >= fold.maxY {
+            return .modifier(active: UnfoldTransitionModifier(x: 1, y: 0.12, anchor: .top, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .top, opacity: 1))
+        } else if bar.maxY <= fold.minY {
+            return .modifier(active: UnfoldTransitionModifier(x: 1, y: 0.12, anchor: .bottom, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .bottom, opacity: 1))
+        } else if bar.minX >= fold.maxX {
+            return .modifier(active: UnfoldTransitionModifier(x: 0.12, y: 1, anchor: .leading, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .leading, opacity: 1))
+        } else {
+            return .modifier(active: UnfoldTransitionModifier(x: 0.12, y: 1, anchor: .trailing, opacity: 0),
+                             identity: UnfoldTransitionModifier(x: 1, y: 1, anchor: .trailing, opacity: 1))
+        }
+    }
+
+    private func collapseChevron(bar: CGRect?, fold: CGRect) -> String {
+        guard let bar else { return "chevron.up" }
+        if bar.minY >= fold.maxY { return "chevron.up" }
+        if bar.maxY <= fold.minY { return "chevron.down" }
+        if bar.minX >= fold.maxX { return "chevron.left" }
+        return "chevron.right"
+    }
+
+    /// Single persistent 44×44 control that serves as both the draggable orb (when folded) and
+    /// the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
+    @ViewBuilder
+    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, in size: CGSize, edges: EdgeInsets) -> some View {
+        let orbSize = DockLayout.orbSize
+        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom)
+        let spanX = max(1, bounds.maxX - bounds.minX)
+        let spanY = max(1, bounds.maxY - bounds.minY)
+        let baseOrigin = fold.origin
+        let isDragging = dockFolded && dockOrbDragging
+        let clampedDrag = CGPoint(
+            x: min(max(baseOrigin.x + dockOrbDragOffset.width, bounds.minX), bounds.maxX),
+            y: min(max(baseOrigin.y + dockOrbDragOffset.height, bounds.minY), bounds.maxY)
+        )
+        // Follow the finger 1:1 while dragging (no jarring mid-drag jump across the Dynamic Island);
+        // snap smoothly into the nearest bezel pocket or edge on release.
+        let position = isDragging ? clampedDrag : baseOrigin
+        let symbol = dockFolded ? "switch.2" : collapseChevron(bar: expandedDock.bar, fold: fold)
+        let label = dockFolded
+            ? mobileActionLabel("展开控制栏", "Show the controls")
+            : mobileActionLabel("收起控制栏", "Hide the controls")
+
         Button {
-            closePanel()
-            releaseInputState()
-            withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) { dockFolded.toggle() }
+            if dockFolded {
+                guard !dockOrbDragging else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                releaseInputState()
+                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                    dockFolded = false
+                }
+            } else {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                closePanel()
+                releaseInputState()
+                withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                    dockFolded = true
+                }
+            }
         } label: {
-            Image(systemName: dockFolded ? "chevron.right" : "chevron.left")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(dockFolded ? Color.primary : Color.secondary)
-                .frame(width: 28, height: 44)
-                .background { if dockFolded { Color.clear.remoteSurface(Capsule()) } }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: dockFolded ? .leading : .center)
-                .contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(.system(size: dockFolded ? 17 : 15, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(width: orbSize, height: orbSize)
+                .remoteSurface(Circle(), interactive: true)
+                .scaleEffect(isDragging ? 1.10 : 1.0)
+                .shadow(color: .black.opacity(isDragging ? 0.35 : 0.16),
+                        radius: isDragging ? 10 : 4, y: 2)
+                .animation(.easeOut(duration: 0.16), value: dockFolded)
+                .animation(.easeOut(duration: 0.14), value: isDragging)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(dockFolded ? mobileActionLabel("展开控制栏", "Show the controls") : mobileActionLabel("收起控制栏", "Hide the controls"))
+        .frame(width: orbSize, height: orbSize)
+        .offset(x: position.x, y: position.y)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .onChanged { value in
+                    guard dockFolded else { return }
+                    dockOrbDragging = true
+                    dockOrbDragOffset = value.translation
+                }
+                .onEnded { value in
+                    guard dockFolded else { return }
+                    let projX = baseOrigin.x + value.translation.width
+                        + (value.predictedEndTranslation.width - value.translation.width) * 0.35
+                    let projY = baseOrigin.y + value.translation.height
+                        + (value.predictedEndTranslation.height - value.translation.height) * 0.35
+                    let snapped = DockLayout.snapOrbOrigin(
+                        projectedX: projX,
+                        projectedY: projY,
+                        in: size,
+                        bottom: edges.bottom,
+                        leftBezel: expandedDock.leftBezel,
+                        rightBezel: expandedDock.rightBezel,
+                        cutoutRect: expandedDock.cutoutRect
+                    )
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+                    let snapSpring: Animation? = accessibilityReduceMotion
+                        ? nil
+                        : .spring(response: 0.38, dampingFraction: 0.78, blendDuration: 0.08)
+                    withAnimation(snapSpring) {
+                        dockOrbXFraction = Double((snapped.x - bounds.minX) / spanX)
+                        dockOrbYFraction = Double((snapped.y - bounds.minY) / spanY)
+                        dockOrbDragOffset = .zero
+                        dockOrbDragging = false
+                    }
+                }
+        )
+        .accessibilityLabel(label)
         .accessibilityIdentifier("stream.fold")
     }
 
@@ -1664,7 +1851,7 @@ struct StreamView: View {
                     .allowsHitTesting(false)
             }
         }
-        .background(Color(uiColor: .systemGray6).ignoresSafeArea())
+        .background(Color.black.ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in findHousing() }
@@ -2231,22 +2418,21 @@ struct StreamView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             toggleMicrophone()
         } label: {
-            HStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.red)
+                    .frame(width: 28, height: 28)
+                    .remoteSurface(Circle(), interactive: true)
                 Circle()
                     .fill(Color.red)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 5.5, height: 5.5)
                     .scaleEffect(1.0 + CGFloat(micLevel) * 0.45)
                     .animation(.easeOut(duration: 0.1), value: micLevel)
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.red)
-                Text(mobileActionLabel("麦克风", "Mic"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .offset(x: -1, y: 1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .remoteSurface(Capsule(), interactive: true)
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(micBusy)
@@ -2441,13 +2627,14 @@ struct StreamView: View {
 
     private func syncDesktopSize() async {
         let key = resizeKey
-        guard key.generation != 0, key.mode.usesVirtualDisplay,
-              key.size != nil || requestedFit != nil else { return }
+        guard key.generation != 0, fitWindow, key.mode.usesVirtualDisplay, let target = key.size else {
+            if !fitWindow || !key.mode.usesVirtualDisplay { requestedFit = nil }
+            return
+        }
         // Coalesce intermediate rotation and window-resize layouts. Keyboard
         // insets, pinch zoom and the floating toolbar never participate.
         do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
         guard key == resizeKey, !isLeaving, !switchingDisplay else { return }
-        let target = key.size ?? DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
         guard let snapshot = RustCoreBridge.coreGetDisplays(), snapshot.active == true else { return }
         if snapshot.displays?.first(where: { $0.id == snapshot.active_display_id })?.is_virtual == false { return }
         if snapshot.width == UInt32(target.width), snapshot.height == UInt32(target.height) {
@@ -2634,6 +2821,18 @@ struct StreamView: View {
 }
 
 /// Puts a view into a rectangle of the enclosing window.
+private struct UnfoldTransitionModifier: ViewModifier {
+    let x: CGFloat
+    let y: CGFloat
+    let anchor: UnitPoint
+    let opacity: Double
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(x: x, y: y, anchor: anchor)
+            .opacity(opacity)
+    }
+}
+
 private struct Placed: ViewModifier {
     let rect: CGRect
     init(_ rect: CGRect) { self.rect = rect }

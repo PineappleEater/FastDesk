@@ -286,9 +286,13 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_AverageBitRate, bpsNum);
     CFRelease(bpsNum);
 
-    // Smooth CBR-like peak cap at 1.35x over 250ms to prevent UDP micro-burst drops
-    int64_t peakBytesPerSec = (avgBps / 8LL) * 135LL / 100LL;
-    double limitSecs = 0.25;
+    // On high-bandwidth LAN/direct links (>=50 Mbps), allow a 2.0x/1s burst window so
+    // full-screen scene switches and keyframes stay razor sharp; keep a tighter 1.35x/0.5s
+    // ceiling on slower WAN/relay bitrates to avoid micro-burst queue bloat.
+    int64_t peakBytesPerSec = _bitrateKbps >= 50000
+        ? (avgBps / 8LL) * 2LL
+        : (avgBps / 8LL) * 135LL / 100LL;
+    double limitSecs = _bitrateKbps >= 50000 ? 1.0 : 0.5;
     NSArray *limits = @[@(peakBytesPerSec), @(limitSecs)];
     VTSessionSetProperty(_vt, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
 
@@ -674,8 +678,10 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
             VTSessionSetProperty(self->_vt, kVTCompressionPropertyKey_AverageBitRate, bpsNum);
             CFRelease(bpsNum);
         }
-        int64_t peakBytesPerSec = (avgBps / 8LL) * 3LL / 2LL;
-        double limitSecs = 1.0;
+        int64_t peakBytesPerSec = clamped >= 50000
+            ? (avgBps / 8LL) * 2LL
+            : (avgBps / 8LL) * 135LL / 100LL;
+        double limitSecs = clamped >= 50000 ? 1.0 : 0.5;
         NSArray *limits = @[@(peakBytesPerSec), @(limitSecs)];
         VTSessionSetProperty(self->_vt, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
     });

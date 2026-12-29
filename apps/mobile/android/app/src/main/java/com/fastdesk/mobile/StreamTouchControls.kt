@@ -186,32 +186,189 @@ internal fun MouseKeyFace(button: Int, light: Int, click: (Int) -> Unit, modifie
     }
 }
 
-/** The picture with its pad, and in landscape the left key beside it. They are sibling views, so the
- * framework gives each finger to the one it landed on. */
+/** Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
+ * Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
+ * finger-centered optical bloom while pressed, fading out in place on lift. */
+@Composable
+internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -> Unit, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 220), label = "left bezel glow")
+    val accent = MaterialTheme.colorScheme.primary
+    val label = stringResource(R.string.mobile_key_left)
+    Box(
+        modifier
+            .clip(androidx.compose.ui.graphics.RectangleShape)
+            .drawWithContent {
+                if (glowAlpha > 0.01f) {
+                    val w = size.width.coerceAtLeast(1f)
+                    val h = size.height.coerceAtLeast(1f)
+                    // Layer 1: feathered full-zone ambient wash (soft seam at top, fades toward canvas).
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                accent.copy(alpha = 0.08f * glowAlpha),
+                                Color.White.copy(alpha = 0.02f * glowAlpha)
+                            )
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 1f),
+                            0.22f to Color.Transparent,
+                            1.0f to Color.Transparent
+                        )
+                    )
+                    // Layer 2: finger-centered optical bloom (retains last touchPoint across fade-out).
+                    val cx = (touchPoint?.x ?: w * 0.5f).coerceIn(10f.dp.toPx(), (w - 10f.dp.toPx()).coerceAtLeast(10f.dp.toPx()))
+                    val cy = (touchPoint?.y ?: h * 0.56f).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
+                    val center = Offset(cx, cy)
+                    val outerRadius = 58.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.24f * glowAlpha),
+                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerRadius
+                        ),
+                        radius = outerRadius,
+                        center = center
+                    )
+                    val innerRadius = 30.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.48f * glowAlpha),
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = innerRadius
+                        ),
+                        radius = innerRadius,
+                        center = center
+                    )
+                }
+            }
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Button
+                onClick { click(BUTTON_LEFT); true }
+            }
+    )
+}
+
+/** Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
+ * Pure OLED black at rest; illuminates the whole bezel softly plus a finger-centered optical bloom
+ * while scrolling, fading out in place on lift. */
+@Composable
+internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: Float, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(if (inUse) 80 else 220), label = "right bezel glow")
+    val accent = MaterialTheme.colorScheme.primary
+    val label = stringResource(R.string.mobile_pad_scroll)
+    Box(
+        modifier
+            .clip(androidx.compose.ui.graphics.RectangleShape)
+            .drawWithContent {
+                if (glowAlpha > 0.01f) {
+                    val w = size.width.coerceAtLeast(1f)
+                    val h = size.height.coerceAtLeast(1f)
+                    // Layer 1: feathered full-bezel ambient wash (soft fades at top/bottom curved tips).
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.02f * glowAlpha),
+                                accent.copy(alpha = 0.06f * glowAlpha),
+                                Color.White.copy(alpha = 0.11f * glowAlpha)
+                            )
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 1f),
+                            0.08f to Color.Transparent,
+                            0.92f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 1f)
+                        )
+                    )
+                    // Layer 2: finger-centered optical bloom.
+                    val fallbackY = if (stripY >= 0f) stripY else h * 0.5f
+                    val cx = (touchPoint?.x ?: w * 0.5f).coerceIn(10f.dp.toPx(), (w - 10f.dp.toPx()).coerceAtLeast(10f.dp.toPx()))
+                    val cy = (touchPoint?.y ?: fallbackY).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
+                    val center = Offset(cx, cy)
+                    val outerRadius = 58.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.24f * glowAlpha),
+                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerRadius
+                        ),
+                        radius = outerRadius,
+                        center = center
+                    )
+                    val innerRadius = 30.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.48f * glowAlpha),
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = innerRadius
+                        ),
+                        radius = innerRadius,
+                        center = center
+                    )
+                }
+            }
+            .clearAndSetSemantics { contentDescription = label }
+    )
+}
+
+/** The picture with its pad, and in landscape the invisible left click zone and optional right scroll bezel.
+ * They are sibling views, so the framework gives each finger to the one it landed on. */
 @SuppressLint("ViewConstructor")
 internal class TouchSurface(context: Context, private val pad: View) : ViewGroup(context) {
-    /** Takes the fingers on the key, with the distance from the pad's origin to the key's. */
+    /** Takes the fingers on the left key, with the distance from the pad's origin to the key's. */
     var onKey: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
+    /** Takes the fingers on the right scroll bezel, with the distance from the pad's origin to the strip's. */
+    var onScrollStrip: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
     private val key = View(context)
+    private val scrollStrip = View(context)
     private var area = Rect()
     private var keyArea = Rect()
+    private var scrollArea = Rect()
 
     init {
         isMotionEventSplittingEnabled = true
         addView(pad)
         addView(key)
+        addView(scrollStrip)
         @SuppressLint("ClickableViewAccessibility")
         key.setOnTouchListener { _, event ->
             onKey(event, (keyArea.left - area.left).toFloat(), (keyArea.top - area.top).toFloat())
             true
         }
+        @SuppressLint("ClickableViewAccessibility")
+        scrollStrip.setOnTouchListener { _, event ->
+            onScrollStrip(event, (scrollArea.left - area.left).toFloat(), (scrollArea.top - area.top).toFloat())
+            true
+        }
     }
 
     /** In pixels of the stream. */
-    fun place(area: Rect, key: Rect) {
-        if (area == this.area && key == keyArea) return
+    fun place(area: Rect, key: Rect, scrollStrip: Rect = Rect()) {
+        if (area == this.area && key == keyArea && scrollStrip == scrollArea) return
         this.area = area
         keyArea = key
+        scrollArea = scrollStrip
         requestLayout()
     }
 
@@ -222,5 +379,7 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
         pad.layout(area.left, area.top, area.right, area.bottom)
         key.visibility = if (keyArea.isEmpty) GONE else VISIBLE
         key.layout(keyArea.left, keyArea.top, keyArea.right, keyArea.bottom)
+        scrollStrip.visibility = if (scrollArea.isEmpty) GONE else VISIBLE
+        scrollStrip.layout(scrollArea.left, scrollArea.top, scrollArea.right, scrollArea.bottom)
     }
 }

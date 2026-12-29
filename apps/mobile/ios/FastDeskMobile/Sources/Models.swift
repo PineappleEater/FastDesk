@@ -100,9 +100,10 @@ enum StreamPreset: String, CaseIterable, Identifiable {
 
     var resolution: (width: Int, height: Int) {
         switch self {
-        case .trueColorOffice: return (2560, 1600)
+        case .trueColorOffice: return (3024, 1890)
         case .smoothLowBandwidth: return (1280, 720)
-        case .balanced, .lowLatencyGaming: return (1920, 1080)
+        case .balanced: return (2560, 1600)
+        case .lowLatencyGaming: return (2560, 1440)
         }
     }
 

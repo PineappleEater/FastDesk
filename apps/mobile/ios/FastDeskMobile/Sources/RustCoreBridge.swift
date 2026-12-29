@@ -1129,12 +1129,12 @@ final class TouchTranslatorWrapper {
         fastdesk_mobile_touch_land(handle, id, place.rawValue)
     }
 
-    /// Which parts of the pad are in use, and how many fingers move the pointer, the page or the
-    /// picture. One that rests on a key does not count.
-    var state: (light: PadLight, fingers: Int) {
-        guard let handle else { return ([], 0) }
+    /// Which parts of the pad are in use, whether left-button drag lock is engaged (bit 3),
+    /// and how many fingers move the pointer, the page or the picture.
+    var state: (light: PadLight, dragging: Bool, fingers: Int) {
+        guard let handle else { return ([], false, 0) }
         let code = fastdesk_mobile_touch_state(handle)
-        return (PadLight(rawValue: UInt8(code & 7)), Int(code >> 8))
+        return (PadLight(rawValue: UInt8(code & 7)), (code & 8) != 0, Int(code >> 8))
     }
 
     var needsReleaseTick: Bool {

@@ -174,6 +174,11 @@ impl Keeper {
     async fn arrive(&mut self, why: Why, found: Result<Route, String>) {
         let Some(h) = self.current() else { return };
         let silent = h.health.lock().unwrap_or_else(|e| e.into_inner()).silent;
+        let discovered_direct = found
+            .as_ref()
+            .ok()
+            .filter(|r| r.road.direct)
+            .and_then(|r| lines::selected_direct_addr(&r.conn));
         let moved = match found {
             Ok(route) if why == Why::Silent && !silent => {
                 route.conn.close(0u32.into(), b"not_needed");
@@ -182,6 +187,13 @@ impl Keeper {
             Ok(route) => self.move_to(&h, route, why).await,
             Err(_) => false,
         };
+        if moved {
+            if let Some(addr) = discovered_direct {
+                self.target.direct.retain(|existing| *existing != addr);
+                self.target.direct.insert(0, addr);
+                self.target.direct.truncate(16);
+            }
+        }
         self.since = Instant::now();
         match why {
             Why::Asked => {

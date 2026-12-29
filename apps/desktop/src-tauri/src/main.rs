@@ -932,11 +932,11 @@ fn read_or_init_sidecar_token(cfg_path: &PathBuf, media_port: u16) -> Option<Str
 }
 
 fn ensure_local_sidecar(state: &AppState) -> Option<String> {
-    let host_enabled = state
+    let (host_enabled, has_passphrase) = state
         .workspace_cfg
         .lock()
-        .map(|c| c.host_mode_enabled)
-        .unwrap_or(true);
+        .map(|c| (c.host_mode_enabled, !c.passphrase.trim().is_empty()))
+        .unwrap_or((true, false));
     if !host_enabled {
         if let Ok(mut sc) = state.local_sidecar.lock() {
             if let Some(mut child) = sc.take() {
@@ -976,6 +976,10 @@ fn ensure_local_sidecar(state: &AppState) -> Option<String> {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            #[cfg(target_os = "macos")]
+            if host_enabled && has_passphrase {
+                cmd.env("FASTDESK_EXTERNAL_CORE_HOST", "1");
+            }
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
@@ -1182,13 +1186,37 @@ async fn ensure_p2p_runtime(state: &AppState) -> Result<Arc<P2pRuntime>, String>
 }
 
 #[cfg(target_os = "macos")]
+async fn notify_local_sidecar_core_ready(token: Option<String>, ready: bool) {
+    let Some(tok) = token.filter(|s| !s.trim().is_empty()) else {
+        return;
+    };
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return;
+    };
+    let _ = client
+        .post("http://127.0.0.1:27995/v1/host/core-status")
+        .header("X-FastDesk-Token", tok)
+        .json(&json!({ "ready": ready }))
+        .send()
+        .await;
+}
+
+#[cfg(target_os = "macos")]
 async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &WorkspaceConfig) {
     use fastdesk_core_proto::session::{CoreHostConfig, CoreHostServer};
     use fastdesk_p2p::crypto::derive_workspace_keys;
     use fastdesk_p2p::tunnel::CoreConnDispatcher;
 
+    let sidecar_tok = state.local_sidecar_token.lock().ok().and_then(|g| g.clone());
+
     if !cfg.host_mode_enabled || cfg.passphrase.trim().is_empty() {
         rt.set_core_dispatcher(None);
+        let _ = rt.refresh_local_media_status().await;
+        notify_local_sidecar_core_ready(sidecar_tok, false).await;
         let existing = state.local_mac_core.lock().ok().and_then(|g| g.clone());
         if let Some(srv) = existing {
             srv.set_enabled(false);
@@ -1199,6 +1227,8 @@ async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &Workspace
 
     let Ok(keys) = derive_workspace_keys(&cfg.passphrase) else {
         rt.set_core_dispatcher(None);
+        let _ = rt.refresh_local_media_status().await;
+        notify_local_sidecar_core_ready(sidecar_tok, false).await;
         return;
     };
     let allowed = if cfg.strict_peer_allowlist {
@@ -1241,6 +1271,8 @@ async fn sync_local_core_host(state: &AppState, rt: &P2pRuntime, cfg: &Workspace
         });
     });
     rt.set_core_dispatcher(Some(dispatcher));
+    let _ = rt.refresh_local_media_status().await;
+    notify_local_sidecar_core_ready(sidecar_tok, true).await;
 }
 
 #[cfg(not(target_os = "macos"))]
