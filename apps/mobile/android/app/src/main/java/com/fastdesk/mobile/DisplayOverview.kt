@@ -295,7 +295,7 @@ internal fun DisplayOverview(
                 translationY = move.y
             }) {
                 for (screen in screens) key(screen.id) {
-                    val screenRect = placement.rects[screen.id] ?: continue
+                    val screenRect = placement.rects[screen.id] ?: return@key
                     val active = screen.id == snapshot.active_display_id
                     val x = (w - width * fit) / 2 + (screenRect.left - left) * fit
                     val y = (h - height * fit) / 2 + (screenRect.top - top) * fit
