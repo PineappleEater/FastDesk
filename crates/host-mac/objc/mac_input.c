@@ -21,6 +21,9 @@ static double g_last_click_x = 0.0;
 static double g_last_click_y = 0.0;
 static uint8_t g_last_click_btn = 0;
 static int64_t g_click_count = 1;
+static double g_scroll_rem_y = 0.0;
+static double g_scroll_rem_x = 0.0;
+static uint64_t g_last_scroll_ms = 0;
 static CGEventFlags g_mod_flags = 0;
 
 static CGEventSourceRef get_private_event_source(void) {
@@ -445,16 +448,31 @@ void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
 }
 
 void fd_host_mac_scroll(int16_t vertical, int16_t horizontal) {
-    // Moonlight sends 120 units per standard notch; map smoothly to macOS pixel scroll units
-    // and attach live modifier flags so Cmd/Ctrl+Scroll zoom works natively on macOS hosts.
-    int32_t vy = (int32_t)lround((double)vertical * 0.35);
-    if (vertical != 0 && vy == 0) vy = vertical > 0 ? 1 : -1;
-    int32_t hx = (int32_t)lround((double)horizontal * 0.35);
-    if (horizontal != 0 && hx == 0) hx = horizontal > 0 ? 1 : -1;
-
+    // Moonlight sends 120 units per standard notch; accumulate fractional macOS pixel units
+    // so the inertia tail glides smoothly down to rest without 1-pixel staircase jumps.
     os_unfair_lock_lock(&g_input_lock);
+    uint64_t t = now_ms();
+    if (g_last_scroll_ms != 0 && t >= g_last_scroll_ms && (t - g_last_scroll_ms) > 250) {
+        g_scroll_rem_y = 0.0;
+        g_scroll_rem_x = 0.0;
+    }
+    g_last_scroll_ms = t;
+
+    double exact_y = (double)vertical * 0.35;
+    double exact_x = (double)horizontal * 0.35;
+    if (g_scroll_rem_y * exact_y < 0.0) g_scroll_rem_y = 0.0;
+    if (g_scroll_rem_x * exact_x < 0.0) g_scroll_rem_x = 0.0;
+    g_scroll_rem_y += exact_y;
+    g_scroll_rem_x += exact_x;
+
+    int32_t vy = (int32_t)trunc(g_scroll_rem_y);
+    int32_t hx = (int32_t)trunc(g_scroll_rem_x);
+    g_scroll_rem_y -= (double)vy;
+    g_scroll_rem_x -= (double)hx;
     CGEventFlags mods = g_mod_flags;
     os_unfair_lock_unlock(&g_input_lock);
+
+    if (vy == 0 && hx == 0) return;
 
     CGEventRef ev = CGEventCreateScrollWheelEvent(get_private_event_source(), kCGScrollEventUnitPixel, 2, vy, -hx);
     if (ev) {

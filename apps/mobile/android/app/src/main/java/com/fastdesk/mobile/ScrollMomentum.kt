@@ -3,6 +3,7 @@ package com.fastdesk.mobile
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -19,6 +20,8 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     var speed = 1f
     val wheelPerPixel get() = 120f / metrics.scaledVerticalScrollFactor * speed
     private var stripped = false
+    private var stripGain = false
+    private var edgeStrip = false
     private val scroller = OverScroller(context)
     private val frames = Choreographer.getInstance()
     private var tracker: VelocityTracker? = null
@@ -26,6 +29,9 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
     private var blocked = false
     private var lastX = 0f
     private var lastY = 0f
+    private var lastDeltaY = 0f
+    private var brakeVelocityY = 0f
+    private var brakeAt = 0L
     private var remainderX = 0f
     private var remainderY = 0f
     private var brake = false
@@ -56,12 +62,25 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         sliding = false
         coasting = false
         panned = false
+        onStrip = false
+        stripGain = false
+        edgeStrip = false
+        lastDeltaY = 0f
     }
 
     fun beginTouch() {
         val moving = !scroller.isFinished
+        val velY = if (moving && lastDeltaY != 0f) {
+            scroller.currVelocity * (if (lastDeltaY > 0f) 1f else -1f)
+        } else 0f
         stop()
         brake = moving
+        if (moving && velY != 0f) {
+            brakeVelocityY = velY
+            brakeAt = SystemClock.uptimeMillis()
+        } else {
+            brakeVelocityY = 0f
+        }
     }
 
     fun brakeOnly(event: MotionEvent) = brake && event.actionMasked == MotionEvent.ACTION_UP
@@ -101,27 +120,33 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         }
         if (one && (moved || scrolled)) {
             sliding = true
-            onStrip = strip && !pageOnly
+            stripGain = strip && !pageOnly
+            edgeStrip = strip
+            onStrip = stripGain
+        }
+        if (scrolled || moved) {
+            brake = false
         }
         if (scrolled || sliding) scrolling = true
         tracker?.addMovement(event)
         if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.pointerCount == 2) {
             // Fingers that just enlarged it rarely lift together. That is no throw.
             if (panned && event.eventTime - pinchedAt < 100) blocked = true
-            finish(event, strip = false)
+            finish(event, strip = false, edgeStrip = false)
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) {
-            coasting = sliding && !pageOnly && !onStrip
-            if (sliding) finish(event, strip = onStrip) else { tracker?.recycle(); tracker = null }
+            coasting = sliding && !pageOnly && !edgeStrip
+            if (sliding) finish(event, strip = stripGain, edgeStrip = edgeStrip) else { tracker?.recycle(); tracker = null }
         }
     }
 
-    private fun finish(event: MotionEvent, strip: Boolean) {
+    private fun finish(event: MotionEvent, strip: Boolean, edgeStrip: Boolean) {
         val velocity = tracker ?: return
         tracker = null
         try {
             if (!(scrolling || panned) || blocked || !ValueAnimator.areAnimatorsEnabled()) return
-            velocity.computeCurrentVelocity(1000, metrics.scaledMaximumFlingVelocity.toFloat())
+            val maxFling = metrics.scaledMaximumFlingVelocity
+            velocity.computeCurrentVelocity(1000, maxFling.toFloat())
             fun speed(horizontal: Boolean): Int {
                 var sum = 0f
                 for (i in 0 until event.pointerCount) {
@@ -131,15 +156,21 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
                 val v = sum / event.pointerCount
                 return if (abs(v) >= metrics.scaledMinimumFlingVelocity) v.roundToInt() else 0
             }
-            val vx = if (strip || (pageOnly && !panned)) 0 else speed(true)
-            val vy = speed(false)
+            val vx = if (strip || edgeStrip || (pageOnly && !panned)) 0 else speed(true)
+            var vy = speed(false)
+            if (!panned && vy != 0 && brakeVelocityY != 0f &&
+                SystemClock.uptimeMillis() - brakeAt < 220L &&
+                brakeVelocityY * vy > 0f
+            ) {
+                vy = (vy + brakeVelocityY * 0.65f).roundToInt().coerceIn(-maxFling, maxFling)
+            }
+            brakeVelocityY = 0f
             if (vx == 0 && vy == 0) return
             lastX = 0f
             lastY = 0f
             stripped = strip
-            // The page settles sooner than in a phone app, because the remote picture follows a moment later.
-            // An enlarged picture is only a few screens wide, so it settles sooner still.
-            scroller.setFriction(ViewConfiguration.getScrollFriction() * if (strip) 1f else if (panned) 2.4f else 1.6f)
+            // Match native Android scroll friction for smooth inertia parity with trackpad scrolling.
+            scroller.setFriction(ViewConfiguration.getScrollFriction() * if (panned) 2.4f else 1f)
             scroller.fling(0, 0, vx, vy, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE)
             frames.postFrameCallback(this)
         } finally {
@@ -151,7 +182,9 @@ internal class ScrollMomentum(context: Context, private val emit: (Short, Short)
         if (!scroller.computeScrollOffset()) return
         val x = scroller.currX.toFloat()
         val y = scroller.currY.toFloat()
-        send(x - lastX, (y - lastY) * if (stripped) STRIP else 1f)
+        val dy = y - lastY
+        if (dy != 0f) lastDeltaY = dy
+        send(x - lastX, dy * if (stripped) STRIP else 1f)
         lastX = x
         lastY = y
         if (!scroller.isFinished) frames.postFrameCallback(this)
@@ -201,7 +234,7 @@ internal object ScrollSpeed {
     }
 
     fun get(prefs: SharedPreferences, mode: TouchControlMode) =
-        prefs.getFloat(key(mode), if (mode == TouchControlMode.FULL_TRACKPAD) 0.5f else 1f).coerceIn(range)
+        prefs.getFloat(key(mode), 1f).coerceIn(range)
 
     fun set(prefs: SharedPreferences, mode: TouchControlMode, speed: Float) =
         prefs.edit().putFloat(key(mode), speed).apply()

@@ -16,12 +16,88 @@ struct WheelProjection {
         remaining = CGPoint(x: velocity.x * factor, y: velocity.y * factor)
     }
 
+    var currentVelocity: CGPoint {
+        let scale = rate > 0 && rate < 1 ? CGFloat(-1000.0 * log(Double(rate))) : 0
+        return CGPoint(x: remaining.x * scale, y: remaining.y * scale)
+    }
+
     mutating func advance(seconds: TimeInterval) -> CGPoint {
         let before = remaining
         let fraction = CGFloat(pow(Double(rate), max(0, seconds) * 1000))
         remaining.x *= fraction
         remaining.y *= fraction
         return CGPoint(x: before.x - remaining.x, y: before.y - remaining.y)
+    }
+}
+
+/// Computes release velocity from raw touch samples (including 120 Hz coalesced touches)
+/// without relying on UIPanGestureRecognizer, which misses sibling relay views cleanly.
+struct ScrollVelocityTracker {
+    private struct Sample {
+        let y: CGFloat
+        let time: TimeInterval
+    }
+
+    private var samples: [Sample] = []
+
+    mutating func reset() {
+        samples.removeAll(keepingCapacity: true)
+    }
+
+    mutating func begin(y: CGFloat, time: TimeInterval) {
+        reset()
+        add(y: y, time: time)
+    }
+
+    mutating func add(y: CGFloat, time: TimeInterval) {
+        guard y.isFinite, time.isFinite else { return }
+        if let last = samples.last {
+            if time < last.time { return }
+            if time == last.time {
+                samples[samples.count - 1] = Sample(y: y, time: time)
+                return
+            }
+        }
+        samples.append(Sample(y: y, time: time))
+        let cutoff = time - 0.11
+        while samples.count > 2, let first = samples.first, first.time < cutoff {
+            samples.removeFirst()
+        }
+        if samples.count > 24 {
+            samples.removeFirst(samples.count - 24)
+        }
+    }
+
+    func velocityY(endTime: TimeInterval) -> CGFloat {
+        guard samples.count >= 2, endTime.isFinite, let last = samples.last else { return 0 }
+        guard endTime - last.time <= 0.065 else { return 0 }
+
+        var lastDir: CGFloat = 0
+        var endIdx = samples.count - 1
+        while endIdx > 0 {
+            let d = samples[endIdx].y - samples[endIdx - 1].y
+            if d != 0 {
+                lastDir = d > 0 ? 1 : -1
+                break
+            }
+            endIdx -= 1
+        }
+        guard lastDir != 0 else { return 0 }
+
+        var startIdx = endIdx
+        while startIdx > 0 && last.time - samples[startIdx - 1].time <= 0.09 {
+            let d = samples[startIdx].y - samples[startIdx - 1].y
+            if d * lastDir < 0 { break }
+            startIdx -= 1
+        }
+
+        let first = samples[startIdx]
+        let dy = last.y - first.y
+        let dt = last.time - first.time
+        guard dt >= 0.004, abs(dy) >= 2.0 else { return 0 }
+        let v = dy / CGFloat(dt)
+        guard abs(v) >= 60 else { return 0 }
+        return min(max(v, -6000), 6000)
     }
 }
 
@@ -41,6 +117,7 @@ final class ScrollMomentum: NSObject {
     private var slide: ((CGPoint) -> Void)?
 
     var active: Bool { link != nil }
+    var activeVelocity: CGPoint { pending?.currentVelocity ?? .zero }
 
     func stop() {
         link?.invalidate()
@@ -67,7 +144,8 @@ final class ScrollMomentum: NSObject {
 
     @objc private func step(_ frame: CADisplayLink) {
         guard var projection = pending else { stop(); return }
-        let delta = projection.advance(seconds: frame.targetTimestamp - lastTime)
+        let dt = min(max(frame.targetTimestamp - lastTime, 0), 0.05)
+        let delta = projection.advance(seconds: dt)
         lastTime = frame.targetTimestamp
         pending = projection
         if let slide {
@@ -81,7 +159,7 @@ final class ScrollMomentum: NSObject {
             fraction.y -= CGFloat(v)
             if v != 0 || h != 0 { emit?(v, h) }
         }
-        if max(abs(projection.remaining.x), abs(projection.remaining.y)) * wheel < 1 {
+        if max(abs(projection.remaining.x), abs(projection.remaining.y)) * wheel < 0.5 {
             stop()
         }
     }

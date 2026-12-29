@@ -433,6 +433,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var longPressTimer: Timer?
     private let touchDefaults = UILongPressGestureRecognizer()
     private let momentum = ScrollMomentum()
+    private var stripVelocity = ScrollVelocityTracker()
+    private var stripBrakeVelocityY: CGFloat = 0
+    private var stripBrakeTime: TimeInterval = 0
     private var touchScrolled = false
     /// One finger is moving the picture or the page.
     private var pictureSlid = false
@@ -936,6 +939,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     func stopScrolling() {
         momentum.stop()
+        stripVelocity.reset()
+        stripBrakeVelocityY = 0
         touchScrolled = false
         pictureSlid = false
         picturePanned = false
@@ -949,13 +954,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
+        if onStrip { return }
         pictureSlid = false
-        if onStrip {
-            // It moves the page alone, even while the picture is enlarged.
-            momentum.start(WheelProjection(velocity: CGPoint(x: 0, y: pan.velocity(in: self).y), rate: ScrollSpeed.coast),
-                           wheel: ScrollMomentum.wheelPerPoint(touchMode) * (touchMode == .fullTrackpad ? 1 : ScrollSpeed.strip))
-            return
-        }
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
                                        rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode)) { [weak self] delta in
@@ -1442,6 +1442,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
             translator.aimTap(at: touches[0].location(in: self)) { TapMagnet.shownPicture(displayLayer) }
         }
+        let wasOnStrip = onStrip
+        let hadSlid = pictureSlid
         var events: [DecodedInputEvent]
         if phase == UInt8(FD_TOUCH_PHASE_MOVED),
            touches.count == 1,
@@ -1449,28 +1451,53 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
            let coalesced = event?.coalescedTouches(for: touches[0]),
            coalesced.count > 1 {
             let tid = id(for: touches[0])
+            let trackStrip = onStrip || translator.state.light.contains(.strip)
+            if trackStrip { stoppingTouch = nil }
             events = []
             for sample in coalesced {
                 let loc = sample.location(in: self)
                 lastFinger = loc
+                if trackStrip {
+                    stripVelocity.add(y: loc.y, time: sample.timestamp)
+                }
                 events.append(contentsOf: translator.process(
                     points: [FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase)],
                     nowMs: ms(sample.timestamp)
                 ))
             }
         } else {
+            if phase == UInt8(FD_TOUCH_PHASE_MOVED),
+               touches.count == 1,
+               touchIds.count == 1,
+               onStrip || translator.state.light.contains(.strip) {
+                stoppingTouch = nil
+                stripVelocity.add(y: touches[0].location(in: self).y, time: touches[0].timestamp)
+            }
             events = translator.process(points: pts, nowMs: nowMs)
         }
         let state = translator.state
+        if phase == UInt8(FD_TOUCH_PHASE_BEGAN) {
+            if touchIds.count == 1 && state.light.contains(.strip) {
+                onStrip = true
+                stripVelocity.begin(y: touches[0].location(in: self).y, time: touches[0].timestamp)
+            } else if touchIds.count > 1 {
+                stripVelocity.reset()
+                stripBrakeVelocityY = 0
+            }
+        }
         // Every other one-finger gesture sends pointer or button events.
         let oneFinger = state.fingers == 1
         for event in events {
             switch event {
             case .highResScroll where oneFinger, .viewportChanged where oneFinger:
+                stoppingTouch = nil
                 pictureSlid = true
-                onStrip = state.light.contains(.strip)
-            case .highResScroll: touchScrolled = true
+                onStrip = onStrip || state.light.contains(.strip)
+            case .highResScroll:
+                stoppingTouch = nil
+                touchScrolled = true
             case let .viewportChanged(zoom, _, _):
+                stoppingTouch = nil
                 blockCoast = true
                 picturePanned = state.fingers == 2
                 if abs(CGFloat(zoom) - currentZoom) > 0.002 { pinched = ProcessInfo.processInfo.systemUptime }
@@ -1485,6 +1512,32 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             startLongPressTimerIfNeeded()
         }
         dispatchTouch(events)
+        if phase == UInt8(FD_TOUCH_PHASE_ENDED) && wasOnStrip && touchIds.isEmpty {
+            if hadSlid && !explicitHold {
+                var vy = stripVelocity.velocityY(endTime: touches[0].timestamp)
+                if vy != 0 {
+                    if ProcessInfo.processInfo.systemUptime - stripBrakeTime < 0.22 && stripBrakeVelocityY * vy > 0 {
+                        vy = min(max(vy + stripBrakeVelocityY * 0.65, -6500), 6500)
+                    }
+                    let stripMult: CGFloat = touchMode == .fullTrackpad ? 1 : ScrollSpeed.strip
+                    momentum.start(
+                        WheelProjection(velocity: CGPoint(x: 0, y: vy), rate: ScrollSpeed.coast),
+                        wheel: ScrollMomentum.wheelPerPoint(touchMode) * stripMult
+                    )
+                }
+            }
+            onStrip = false
+            pictureSlid = false
+            stripBrakeVelocityY = 0
+            stripVelocity.reset()
+        } else if phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
+            stripVelocity.reset()
+            stripBrakeVelocityY = 0
+            if touchIds.isEmpty {
+                onStrip = false
+                pictureSlid = false
+            }
+        }
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
@@ -1548,6 +1601,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         stoppingTouch = nil
         dragHaptic.prepare()
         if momentum.active {
+            stripBrakeVelocityY = momentum.activeVelocity.y
+            stripBrakeTime = ProcessInfo.processInfo.systemUptime
             momentum.stop()
             if touches.count == 1, let touch = touches.first, touch.type == .direct {
                 stoppingTouch = ObjectIdentifier(touch)

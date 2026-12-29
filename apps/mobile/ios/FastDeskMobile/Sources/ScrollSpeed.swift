@@ -4,9 +4,8 @@ import Foundation
 /// for each input mode: a finger on the full screen travels much further than one on a small pad.
 enum ScrollSpeed {
     static let range = 0.25...3.0
-    /// Between the two system rates. The page settles sooner than in a phone app,
-    /// because the remote picture follows a moment later.
-    static let coast: CGFloat = 0.9965
+    /// Matches native trackpad deceleration so inertia carries smoothly without cutting short.
+    static let coast: CGFloat = 0.998
     /// An enlarged picture is only a few screens wide, so it settles sooner than a page.
     static let pictureCoast: CGFloat = 0.995
     /// The strip is short, so it covers more of the page than a finger on it would.
@@ -20,7 +19,7 @@ enum ScrollSpeed {
         }
     }
 
-    static func standard(_ mode: TouchControlMode) -> Double { mode == .fullTrackpad ? 0.5 : 1 }
+    static func standard(_ mode: TouchControlMode) -> Double { 1 }
 
     static func value(_ mode: TouchControlMode) -> CGFloat {
         let saved = UserDefaults.standard.double(forKey: key(mode))

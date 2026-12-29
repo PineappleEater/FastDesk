@@ -2607,14 +2607,18 @@ fun StreamScreen(
                     }
                     onScrollStrip = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                copyAt = null
+                                momentum.beginTouch()
+                            }
                             val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
                             if (!lifted) {
                                 stripY = event.y
                                 rightScrollTouch = Offset(event.x, event.y)
                             }
-                            val decoded = readFingers(event, dx, dy) { _, _ -> PadPlace.STRIP }
+                            val decoded = readFingers(event, dx, dy, brake = momentum.brakeOnly(event)) { _, _ -> PadPlace.STRIP }
                             val light = NativeCore.touchState(touchHandle)
+                            momentum.observe(event, decoded, holding = light and 1 != 0, strip = true)
                             stripInUse = !lifted && (light and 4 != 0 || decoded.any { it.kind == "high_res_scroll" })
                             applyFingers(decoded)
                         }
