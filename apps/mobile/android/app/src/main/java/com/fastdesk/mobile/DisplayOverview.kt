@@ -294,33 +294,35 @@ internal fun DisplayOverview(
                 translationX = move.x
                 translationY = move.y
             }) {
-                for (screen in screens) key(screen.id) {
-                    val screenRect = placement.rects[screen.id] ?: return@key
-                    val active = screen.id == snapshot.active_display_id
-                    val x = (w - width * fit) / 2 + (screenRect.left - left) * fit
-                    val y = (h - height * fit) / 2 + (screenRect.top - top) * fit
-                    val tileWidth = with(density) { (screenRect.width * fit).toDp() }
-                    val tileHeight = with(density) { (screenRect.height * fit).toDp() }
-                    val shown = stage.shown == screen.id
-                    val tileShape = RoundedCornerShape(4.dp)
-                    Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
-                        .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
-                        .size(tileWidth, tileHeight)
-                        .padding(if (moving && shown) 0.dp else 2.dp)
-                        .clip(tileShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .clickable(enabled = !stage.leaving) { select(screen) }) {
-                        if (active) PrimaryMonitor(primary, moving && shown)
-                        else SecondaryMonitor(generation, screen.id)
-                        // The outline and the name only belong to the board.
-                        Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
-                            .border(if (active) 2.dp else 1.dp,
-                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, tileShape))
-                        Text(screen.name.ifBlank { screen.id },
-                            Modifier.align(Alignment.BottomStart).graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = .65f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            color = Color.White, style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                for (screen in screens) {
+                    val screenRect = placement.rects[screen.id] ?: continue
+                    key(screen.id) {
+                        val active = screen.id == snapshot.active_display_id
+                        val x = (w - width * fit) / 2 + (screenRect.left - left) * fit
+                        val y = (h - height * fit) / 2 + (screenRect.top - top) * fit
+                        val tileWidth = with(density) { (screenRect.width * fit).toDp() }
+                        val tileHeight = with(density) { (screenRect.height * fit).toDp() }
+                        val shown = stage.shown == screen.id
+                        val tileShape = RoundedCornerShape(4.dp)
+                        Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
+                            .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
+                            .size(tileWidth, tileHeight)
+                            .padding(if (moving && shown) 0.dp else 2.dp)
+                            .clip(tileShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable(enabled = !stage.leaving) { select(screen) }) {
+                            if (active) PrimaryMonitor(primary, moving && shown)
+                            else SecondaryMonitor(generation, screen.id)
+                            // The outline and the name only belong to the board.
+                            Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
+                                .border(if (active) 2.dp else 1.dp,
+                                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, tileShape))
+                            Text(screen.name.ifBlank { screen.id },
+                                Modifier.align(Alignment.BottomStart).graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = .65f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = Color.White, style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
