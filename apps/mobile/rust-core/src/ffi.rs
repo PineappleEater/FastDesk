@@ -961,9 +961,11 @@ pub extern "C" fn fastdesk_mobile_touch_configure_ios(
     input_height: f32,
 ) {
     if let Some(t) = unsafe { ptr.as_mut() } {
-        // UIKit supplies tap count, so the time window here is only used
-        // for a finger handoff and limiting the duration of a single tap.
-        t.0.set_gesture_metrics(hold_ms, slop, edge, hold_ms, slop, wheel_per_point);
+        // UIKit's double-tap window/tolerance are wider than a single tap slop so rapid second taps
+        // don't drop back to 1pt trackpad slop after slight finger drift.
+        let double_tap_ms = hold_ms.min(350);
+        let double_tap_slop = (slop * 4.8).max(48.0);
+        t.0.set_gesture_metrics(hold_ms, slop, edge, double_tap_ms, double_tap_slop, wheel_per_point);
         t.0.set_display_scale(display_scale);
         t.0.input_height = input_height;
     }

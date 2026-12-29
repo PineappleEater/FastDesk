@@ -430,3 +430,31 @@ fn double_tap_hold_sets_drag_state_bit_for_haptic_in_full_trackpad() {
     assert!(pad.process_touches(&[TouchPoint { id: 4, x: 230., y: 200., phase: Ended }], 1200).contains(&LEFT_UP));
     assert_eq!(pad.state_code() & 8, 0);
 }
+
+#[test]
+fn double_tap_with_finger_drift_and_post_180ms_gap_emits_two_clicks() {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 756., 393., 1920, 1080);
+    pad.set_gesture_metrics(500, 10.0, 20.0, 350, 48.0, 2.4);
+
+    // Case 1: Tap 1 (0..50ms, 0.8pt jitter), gap past 180ms TAP_HOLD_MS, Tap 2 lands 35pt away at 240ms and rolls 5pt.
+    assert!(pad.process_touches(&[TouchPoint { id: 1, x: 200., y: 200., phase: Began }], 0).is_empty());
+    assert!(pad.process_touches(&[TouchPoint { id: 1, x: 200.8, y: 200., phase: Moved }], 25).is_empty());
+    let tap1 = pad.process_touches(&[TouchPoint { id: 1, x: 200.8, y: 200., phase: Ended }], 50);
+    assert_eq!(tap1, [LEFT_DOWN]);
+    let rel1 = pad.tick_long_press(235);
+    assert_eq!(rel1, [LEFT_UP]);
+    assert!(pad.process_touches(&[TouchPoint { id: 2, x: 235., y: 200., phase: Began }], 240).is_empty());
+    let move2 = pad.process_touches(&[TouchPoint { id: 2, x: 240., y: 200., phase: Moved }], 265);
+    assert!(move2.is_empty(), "expected no cursor drift on second tap: {move2:?}");
+    let tap2 = pad.process_touches(&[TouchPoint { id: 2, x: 240., y: 200., phase: Ended }], 290);
+    assert_eq!(tap2, [LEFT_DOWN]);
+    assert_eq!(pad.tick_long_press(480), [LEFT_UP]);
+
+    // Case 2: Fast double-tap (80ms gap, 25pt drift, 4pt roll on Tap 2).
+    assert!(pad.process_touches(&[TouchPoint { id: 3, x: 300., y: 200., phase: Began }], 500).is_empty());
+    assert_eq!(pad.process_touches(&[TouchPoint { id: 3, x: 300., y: 200., phase: Ended }], 540), [LEFT_DOWN]);
+    assert!(pad.process_touches(&[TouchPoint { id: 4, x: 325., y: 200., phase: Began }], 620).is_empty());
+    assert!(pad.process_touches(&[TouchPoint { id: 4, x: 329., y: 200., phase: Moved }], 640).is_empty());
+    let fast2 = pad.process_touches(&[TouchPoint { id: 4, x: 329., y: 200., phase: Ended }], 660);
+    assert_eq!(fast2, [LEFT_UP, LEFT_DOWN]);
+}

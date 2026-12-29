@@ -25,11 +25,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -393,7 +395,8 @@ fun StreamScreen(
     var dockOrbDragX by remember { mutableFloatStateOf(0f) }
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
-    var leftKeyTouchY by remember { mutableFloatStateOf(-1f) }
+    var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
+    var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -2593,10 +2596,9 @@ fun StreamScreen(
                             when (event.actionMasked) {
                                 MotionEvent.ACTION_DOWN -> {
                                     copyAt = null
-                                    leftKeyTouchY = event.y
+                                    leftKeyTouch = Offset(event.x, event.y)
                                 }
-                                MotionEvent.ACTION_MOVE -> leftKeyTouchY = event.y
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> leftKeyTouchY = -1f
+                                MotionEvent.ACTION_MOVE -> leftKeyTouch = Offset(event.x, event.y)
                             }
                             applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
                         }
@@ -2605,7 +2607,10 @@ fun StreamScreen(
                         if (inputDispatcher.enabled) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
                             val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
-                            if (!lifted) stripY = event.y
+                            if (!lifted) {
+                                stripY = event.y
+                                rightScrollTouch = Offset(event.x, event.y)
+                            }
                             val decoded = readFingers(event, dx, dy) { _, _ -> PadPlace.STRIP }
                             val light = NativeCore.touchState(touchHandle)
                             stripInUse = !lifted && (light and 4 != 0 || decoded.any { it.kind == "high_res_scroll" })
@@ -2628,8 +2633,8 @@ fun StreamScreen(
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
-            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouchY, ::clickKey, placed(it)) }
-            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, stripY, placed(it)) }
+            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, ::clickKey, placed(it)) }
+            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
@@ -3120,56 +3125,61 @@ private fun BoxScope.StreamControls(
     } else {
         expandedDock.bar?.let { bar ->
             val foldArea = expandedDock.fold
-            val groupLeft = minOf(bar.left, foldArea?.left ?: bar.left)
-            val groupTop = minOf(bar.top, foldArea?.top ?: bar.top)
-            val groupRight = maxOf(bar.right, foldArea?.right ?: bar.right)
-            val groupBottom = maxOf(bar.bottom, foldArea?.bottom ?: bar.bottom)
-            Box(placed(Rect(groupLeft, groupTop, groupRight, groupBottom))) {
+            val opensBelow = foldArea == null || bar.top >= foldArea.bottom
+            val opensAbove = foldArea != null && bar.bottom <= foldArea.top
+            val opensRight = foldArea != null && bar.left >= foldArea.right
+            val barEnter = when {
+                opensBelow -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Top) + fadeIn(tween(180))
+                opensAbove -> expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Bottom) + fadeIn(tween(180))
+                opensRight -> expandHorizontally(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.Start) + fadeIn(tween(180))
+                else -> expandHorizontally(spring(dampingRatio = 0.78f, stiffness = 420f), expandFrom = Alignment.End) + fadeIn(tween(180))
+            }
+            val barExit = when {
+                opensBelow -> shrinkVertically(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Top) + fadeOut(tween(140))
+                opensAbove -> shrinkVertically(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Bottom) + fadeOut(tween(140))
+                opensRight -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.Start) + fadeOut(tween(140))
+                else -> shrinkHorizontally(spring(dampingRatio = 0.84f, stiffness = 480f), shrinkTowards = Alignment.End) + fadeOut(tween(140))
+            }
+            val collapseIcon = when {
+                opensBelow -> Icons.Outlined.KeyboardArrowUp
+                opensAbove -> Icons.Outlined.KeyboardArrowDown
+                opensRight -> Icons.AutoMirrored.Outlined.KeyboardArrowLeft
+                else -> Icons.AutoMirrored.Outlined.KeyboardArrowRight
+            }
+            Box(placed(bar)) {
+                AnimatedVisibility(visible = !folded, enter = barEnter, exit = barExit) {
+                    StreamDock(
+                        landscape = true,
+                        ready = ready,
+                        open = panel,
+                        toggle = { choose(if (panel == it) null else it) },
+                        rotate = rotate,
+                        keyboard = keyboard,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (foldArea != null) {
+                val label = words("收起控制栏", "Hide the controls")
                 AnimatedVisibility(
                     visible = !folded,
-                    enter = expandVertically(
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-                        expandFrom = Alignment.Top
-                    ) + fadeIn(tween(180)),
-                    exit = shrinkVertically(
-                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f),
-                        shrinkTowards = Alignment.Top
-                    ) + fadeOut(tween(140))
+                    enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f), initialScale = 0.78f) + fadeIn(tween(150)),
+                    exit = scaleOut(tween(130), targetScale = 0.78f) + fadeOut(tween(120)),
+                    modifier = placed(foldArea)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(DockLayout.COLLAPSE_GAP.dp)
-                    ) {
-                        if (foldArea != null) {
-                            val label = words("收起控制栏", "Hide the controls")
-                            Box(
-                                modifier = Modifier
-                                    .size(DockLayout.ORB_SIZE.dp)
-                                    .clip(CircleShape)
-                                    .remoteSurface(CircleShape)
-                                    .clickable(role = Role.Button) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                                        fold()
-                                    }
-                                    .semantics { contentDescription = label },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Outlined.KeyboardArrowUp,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .remoteSurface(CircleShape)
+                            .clickable(role = Role.Button) {
+                                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                fold()
                             }
-                        }
-                        StreamDock(
-                            landscape = true,
-                            ready = ready,
-                            open = panel,
-                            toggle = { choose(if (panel == it) null else it) },
-                            rotate = rotate,
-                            keyboard = keyboard,
-                            modifier = Modifier.size(bar.width.dp, bar.height.dp)
-                        )
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(collapseIcon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }

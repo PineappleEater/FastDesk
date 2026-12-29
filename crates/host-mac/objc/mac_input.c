@@ -411,7 +411,7 @@ void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
     if (down) {
         g_btn_mask |= bit;
         double dist = hypot(pt.x - g_last_click_x, pt.y - g_last_click_y);
-        if (ml_button == g_last_click_btn && (t - g_last_click_ms) <= 450 && dist <= 8.0) {
+        if (ml_button == g_last_click_btn && (t - g_last_click_ms) <= 550 && dist <= 10.0) {
             g_click_count = (g_click_count < 3) ? (g_click_count + 1) : 1;
         } else {
             g_click_count = 1;

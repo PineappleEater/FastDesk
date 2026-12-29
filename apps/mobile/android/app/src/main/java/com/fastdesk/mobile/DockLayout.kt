@@ -129,56 +129,57 @@ internal class DockLayout(
                     }
                 }
                 val orbOrigin = resolveOrbOrigin(rawOrbX, rawOrbY, w, h, bottom, cutout)
+                val foldFrame = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + ORB_SIZE)
 
-                val maxStackTop = maxOf(bounds.minY, h - bottomPad - totalH)
-                val stackTop = orbOrigin.y.coerceIn(bounds.minY, maxStackTop)
-                val minStackX = EDGE_PAD
-                val maxStackX = maxOf(minStackX, w - EDGE_PAD - LANDSCAPE_BAR_WIDTH)
-                var stackX = (orbOrigin.x + (ORB_SIZE - LANDSCAPE_BAR_WIDTH) * 0.5f).coerceIn(minStackX, maxStackX)
+                // Keep `fold` strictly stationary at the orb position; open `bar` straight below, straight
+                // above, or immediately beside it (only shifting past a hardware cutout, never away from a bezel).
+                val minBarX = EDGE_PAD
+                val maxBarX = maxOf(minBarX, w - EDGE_PAD - LANDSCAPE_BAR_WIDTH)
+                val alignedX = (foldFrame.center.x - LANDSCAPE_BAR_WIDTH * 0.5f).coerceIn(minBarX, maxBarX)
+                val belowY = foldFrame.bottom + COLLAPSE_GAP
+                val aboveY = foldFrame.top - COLLAPSE_GAP - barH
+                val belowRect = Rect(alignedX, belowY, alignedX + LANDSCAPE_BAR_WIDTH, belowY + barH)
+                val aboveRect = Rect(alignedX, aboveY, alignedX + LANDSCAPE_BAR_WIDTH, aboveY + barH)
+                fun clearsCutout(rect: Rect) = cutout == null || !rect.overlaps(cutout)
 
-                fun stackRect() = Rect(stackX, stackTop, stackX + LANDSCAPE_BAR_WIDTH, stackTop + totalH)
-                if (cutout != null && stackRect().overlaps(cutout)) {
-                    stackX = if (cutout.left < w * 0.5f) {
-                        maxOf(cutout.right + 8f, stackX).coerceAtMost(maxStackX)
-                    } else {
-                        minOf(cutout.left - 8f - LANDSCAPE_BAR_WIDTH, stackX).coerceAtLeast(minStackX)
+                val barFrame = when {
+                    belowY + barH <= h - bottomPad && clearsCutout(belowRect) -> belowRect
+                    aboveY >= TOP_PAD && clearsCutout(aboveRect) -> aboveRect
+                    else -> {
+                        val openRight = foldFrame.center.x <= w * 0.5f
+                        var sideX = (if (openRight) foldFrame.right + COLLAPSE_GAP else foldFrame.left - COLLAPSE_GAP - LANDSCAPE_BAR_WIDTH)
+                            .coerceIn(minBarX, maxBarX)
+                        val sideY = foldFrame.top.coerceIn(TOP_PAD, maxOf(TOP_PAD, h - bottomPad - barH))
+                        if (cutout != null && Rect(sideX, sideY, sideX + LANDSCAPE_BAR_WIDTH, sideY + barH).overlaps(cutout)) {
+                            sideX = if (cutout.left < w * 0.5f) {
+                                maxOf(cutout.right + 6f, sideX).coerceAtMost(maxBarX)
+                            } else {
+                                minOf(cutout.left - 6f - LANDSCAPE_BAR_WIDTH, sideX).coerceAtLeast(minBarX)
+                            }
+                        }
+                        Rect(sideX, sideY, sideX + LANDSCAPE_BAR_WIDTH, sideY + barH)
                     }
                 }
-                leftKey?.let { key ->
-                    if (stackRect().overlaps(key)) {
-                        stackX = maxOf(key.right + 8f, stackX).coerceAtMost(maxStackX)
-                    }
-                }
-                rightScroll?.let { scroll ->
-                    if (stackRect().overlaps(scroll)) {
-                        stackX = minOf(scroll.left - 8f - LANDSCAPE_BAR_WIDTH, stackX).coerceAtLeast(minStackX)
-                    }
-                }
 
+                val controlsLeft = minOf(barFrame.left, foldFrame.left)
+                val controlsRight = maxOf(barFrame.right, foldFrame.right)
                 val leftLimit = maxOf(lb, 12f) + 8f
                 val rightLimit = w - maxOf(rb, 12f) - 8f
-                val anchorMidX = stackX + LANDSCAPE_BAR_WIDTH * 0.5f
+                val anchorMidX = (controlsLeft + controlsRight) * 0.5f
                 val panelGap = 10f
                 val px: Float
                 val pw: Float
                 if (anchorMidX <= w * 0.5f) {
-                    px = stackX + LANDSCAPE_BAR_WIDTH + panelGap
+                    px = controlsRight + panelGap
                     pw = minOf(rightLimit - px, 400f).coerceAtLeast(1f)
                 } else {
-                    pw = minOf(stackX - panelGap - leftLimit, 400f).coerceAtLeast(1f)
-                    px = maxOf(leftLimit, stackX - panelGap - pw)
+                    pw = minOf(controlsLeft - panelGap - leftLimit, 400f).coerceAtLeast(1f)
+                    px = maxOf(leftLimit, controlsLeft - panelGap - pw)
                 }
                 panel = Rect(px, 12f, px + pw, (h - 12f).coerceAtLeast(13f))
 
-                if (folded) {
-                    bar = null
-                    fold = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + ORB_SIZE)
-                } else {
-                    val foldLeft = stackX + (LANDSCAPE_BAR_WIDTH - ORB_SIZE) * 0.5f
-                    fold = Rect(foldLeft, stackTop, foldLeft + ORB_SIZE, stackTop + ORB_SIZE)
-                    val barTop = stackTop + ORB_SIZE + COLLAPSE_GAP
-                    bar = Rect(stackX, barTop, stackX + LANDSCAPE_BAR_WIDTH, barTop + barH)
-                }
+                fold = foldFrame
+                bar = if (folded) null else barFrame
             }
         }
     }

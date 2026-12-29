@@ -1556,14 +1556,21 @@ struct StreamView: View {
                 .modifier(Placed(scrollBezel))
                 .allowsHitTesting(panel == nil)
             }
+            let barAnchor: UnitPoint = {
+                guard let bar = dock.bar, let fold = dock.fold else { return .top }
+                if bar.minY >= fold.maxY { return .top }
+                if bar.maxY <= fold.minY { return .bottom }
+                if bar.minX >= fold.maxX { return .topLeading }
+                return .topTrailing
+            }()
             if let bar = dock.bar {
                 StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
                            rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
                     .modifier(Placed(bar))
                     .transition(landscape
                         ? .asymmetric(
-                            insertion: .scale(scale: 0.72, anchor: .top).combined(with: .opacity),
-                            removal: .scale(scale: 0.72, anchor: .top).combined(with: .opacity))
+                            insertion: .scale(scale: 0.72, anchor: barAnchor).combined(with: .opacity),
+                            removal: .scale(scale: 0.72, anchor: barAnchor).combined(with: .opacity))
                         : .opacity)
             }
             if let fold = dock.fold {
@@ -1571,9 +1578,9 @@ struct StreamView: View {
                     landscapeDockOrb(dock, in: size, edges: edges)
                         .transition(.scale(scale: 0.78).combined(with: .opacity))
                 } else {
-                    collapseButton
+                    collapseButton(chevron: collapseChevron(bar: dock.bar, fold: fold))
                         .modifier(Placed(fold))
-                        .transition(.scale(scale: 0.78, anchor: .top).combined(with: .opacity))
+                        .transition(.scale(scale: 0.78, anchor: barAnchor).combined(with: .opacity))
                 }
             }
             if let panel {
@@ -1594,7 +1601,15 @@ struct StreamView: View {
         }
     }
 
-    private var collapseButton: some View {
+    private func collapseChevron(bar: CGRect?, fold: CGRect) -> String {
+        guard let bar else { return "chevron.up" }
+        if bar.minY >= fold.maxY { return "chevron.up" }
+        if bar.maxY <= fold.minY { return "chevron.down" }
+        if bar.minX >= fold.maxX { return "chevron.left" }
+        return "chevron.right"
+    }
+
+    private func collapseButton(chevron: String) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             closePanel()
@@ -1603,7 +1618,7 @@ struct StreamView: View {
                 dockFolded = true
             }
         } label: {
-            Image(systemName: "chevron.up")
+            Image(systemName: chevron)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.primary)
                 .frame(width: DockLayout.orbSize, height: DockLayout.orbSize)

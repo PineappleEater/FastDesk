@@ -187,10 +187,11 @@ internal fun MouseKeyFace(button: Int, light: Int, click: (Int) -> Unit, modifie
 }
 
 /** Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
- * Pure black at rest with no button chrome; emits a left-edge glow only while pressed. */
+ * Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
+ * finger-centered optical bloom while pressed, fading out in place on lift. */
 @Composable
-internal fun LeftMouseKeyGlow(down: Boolean, touchY: Float, click: (Int) -> Unit, modifier: Modifier) {
-    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 200), label = "left bezel glow")
+internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -> Unit, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 220), label = "left bezel glow")
     val accent = MaterialTheme.colorScheme.primary
     val label = stringResource(R.string.mobile_key_left)
     Box(
@@ -198,42 +199,57 @@ internal fun LeftMouseKeyGlow(down: Boolean, touchY: Float, click: (Int) -> Unit
             .clip(androidx.compose.ui.graphics.RectangleShape)
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
-                    val edge = 32.dp.toPx()
-                    val cy = (if (touchY >= 0f) touchY else size.height * 0.55f)
-                        .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
-                    val pivot = Offset(0f, cy)
-                    val outerRadius = 68.dp.toPx()
-                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accent.copy(alpha = 0.26f * glowAlpha),
-                                    accent.copy(alpha = 0.08f * glowAlpha),
-                                    Color.Transparent
-                                ),
-                                center = pivot,
-                                radius = outerRadius
-                            ),
-                            radius = outerRadius,
-                            center = pivot
+                    val w = size.width.coerceAtLeast(1f)
+                    val h = size.height.coerceAtLeast(1f)
+                    // Layer 1: feathered full-zone ambient wash (soft seam at top, fades toward canvas).
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                accent.copy(alpha = 0.08f * glowAlpha),
+                                Color.White.copy(alpha = 0.02f * glowAlpha)
+                            )
                         )
-                    }
-                    val innerRadius = 46.dp.toPx()
-                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.60f * glowAlpha),
-                                    Color.White.copy(alpha = 0.18f * glowAlpha),
-                                    Color.Transparent
-                                ),
-                                center = pivot,
-                                radius = innerRadius
-                            ),
-                            radius = innerRadius,
-                            center = pivot
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 1f),
+                            0.22f to Color.Transparent,
+                            1.0f to Color.Transparent
                         )
-                    }
+                    )
+                    // Layer 2: finger-centered optical bloom (retains last touchPoint across fade-out).
+                    val cx = (touchPoint?.x ?: w * 0.5f).coerceIn(10f.dp.toPx(), (w - 10f.dp.toPx()).coerceAtLeast(10f.dp.toPx()))
+                    val cy = (touchPoint?.y ?: h * 0.56f).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
+                    val center = Offset(cx, cy)
+                    val outerRadius = 58.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.24f * glowAlpha),
+                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerRadius
+                        ),
+                        radius = outerRadius,
+                        center = center
+                    )
+                    val innerRadius = 30.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.48f * glowAlpha),
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = innerRadius
+                        ),
+                        radius = innerRadius,
+                        center = center
+                    )
                 }
             }
             .clearAndSetSemantics {
@@ -245,10 +261,11 @@ internal fun LeftMouseKeyGlow(down: Boolean, touchY: Float, click: (Int) -> Unit
 }
 
 /** Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
- * Pure black at rest; emits a matching right-edge glow tracking the scrolling finger. */
+ * Pure OLED black at rest; illuminates the whole bezel softly plus a finger-centered optical bloom
+ * while scrolling, fading out in place on lift. */
 @Composable
-internal fun RightScrollBezelGlow(inUse: Boolean, stripY: Float, modifier: Modifier) {
-    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(if (inUse) 80 else 200), label = "right bezel glow")
+internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: Float, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(if (inUse) 80 else 220), label = "right bezel glow")
     val accent = MaterialTheme.colorScheme.primary
     val label = stringResource(R.string.mobile_pad_scroll)
     Box(
@@ -256,42 +273,59 @@ internal fun RightScrollBezelGlow(inUse: Boolean, stripY: Float, modifier: Modif
             .clip(androidx.compose.ui.graphics.RectangleShape)
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
-                    val edge = 36.dp.toPx()
-                    val cy = (if (stripY >= 0f) stripY else size.height * 0.5f)
-                        .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
-                    val pivot = Offset(size.width, cy)
-                    val outerRadius = 68.dp.toPx()
-                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accent.copy(alpha = 0.22f * glowAlpha),
-                                    accent.copy(alpha = 0.06f * glowAlpha),
-                                    Color.Transparent
-                                ),
-                                center = pivot,
-                                radius = outerRadius
-                            ),
-                            radius = outerRadius,
-                            center = pivot
+                    val w = size.width.coerceAtLeast(1f)
+                    val h = size.height.coerceAtLeast(1f)
+                    // Layer 1: feathered full-bezel ambient wash (soft fades at top/bottom curved tips).
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.02f * glowAlpha),
+                                accent.copy(alpha = 0.06f * glowAlpha),
+                                Color.White.copy(alpha = 0.11f * glowAlpha)
+                            )
                         )
-                    }
-                    val innerRadius = 46.dp.toPx()
-                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.56f * glowAlpha),
-                                    Color.White.copy(alpha = 0.16f * glowAlpha),
-                                    Color.Transparent
-                                ),
-                                center = pivot,
-                                radius = innerRadius
-                            ),
-                            radius = innerRadius,
-                            center = pivot
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 1f),
+                            0.08f to Color.Transparent,
+                            0.92f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 1f)
                         )
-                    }
+                    )
+                    // Layer 2: finger-centered optical bloom.
+                    val fallbackY = if (stripY >= 0f) stripY else h * 0.5f
+                    val cx = (touchPoint?.x ?: w * 0.5f).coerceIn(10f.dp.toPx(), (w - 10f.dp.toPx()).coerceAtLeast(10f.dp.toPx()))
+                    val cy = (touchPoint?.y ?: fallbackY).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
+                    val center = Offset(cx, cy)
+                    val outerRadius = 58.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.24f * glowAlpha),
+                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = outerRadius
+                        ),
+                        radius = outerRadius,
+                        center = center
+                    )
+                    val innerRadius = 30.dp.toPx()
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.48f * glowAlpha),
+                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = innerRadius
+                        ),
+                        radius = innerRadius,
+                        center = center
+                    )
                 }
             }
             .clearAndSetSemantics { contentDescription = label }

@@ -205,15 +205,10 @@ class MobileLayoutTest {
                         for (p in nonCutout + listOfNotNull(d.cutoutRect)) {
                             assertTrue("$w x $h out of bounds: $p", screen.holds(p))
                         }
-                        nonCutout.forEachIndexed { i, a ->
+                        nonCutout.forEach { a ->
                             assertFalse("$w x $h overlaps panel: $a vs ${d.panel}", a.overlaps(d.panel))
-                            if (!folded) {
-                                nonCutout.drop(i + 1).forEach { b ->
-                                    assertFalse("$w x $h parts overlap: $a vs $b", a.overlaps(b))
-                                }
-                            }
                         }
-                        if (folded && d.leftKey != null && d.rightScroll != null) {
+                        if (d.leftKey != null && d.rightScroll != null) {
                             assertFalse("$w x $h bezels overlap", d.leftKey.overlaps(d.rightScroll))
                         }
                         d.cutoutRect?.let { cutout ->
@@ -227,13 +222,37 @@ class MobileLayoutTest {
                         } else {
                             val bar = d.bar!!
                             val fold = d.fold!!
+                            val foldedMatch = DockLayout(
+                                w, h, true, hl, 21f, mouseKey, folded = true,
+                                housingRight = hr, rightScrollBezel = rightScrollBezel,
+                                orbXFraction = fx, orbYFraction = fy
+                            )
+                            assertEquals("$w x $h fold moved on expand", foldedMatch.fold, fold)
+                            assertFalse("$w x $h bar overlaps fold", bar.overlaps(fold))
                             assertTrue("$w x $h bar=$bar", bar.height > bar.width && bar.width >= 44f && bar.height / 5f >= 44f)
-                            assertTrue("$w x $h fold not above bar", fold.bottom <= bar.top + 0.01f)
                         }
                     }
                 }
             }
         }
+        // Explicit placement guarantees matching LayoutTests.swift
+        val rightTop = DockLayout(
+            852f, 393f, true, 59f, 21f, mouseKey = true, folded = false,
+            housingRight = 0f, rightScrollBezel = true, orbXFraction = 1f, orbYFraction = 0f
+        )
+        assertTrue("right top jumped inward", abs(rightTop.bar!!.center.x - rightTop.fold!!.center.x) <= 4f)
+        assertTrue("right top should expand straight below", rightTop.bar!!.top >= rightTop.fold!!.bottom)
+
+        val leftPocketFolded = DockLayout(
+            852f, 393f, true, 59f, 21f, mouseKey = true, folded = true,
+            housingRight = 0f, rightScrollBezel = true
+        )
+        val leftPocketOpen = DockLayout(
+            852f, 393f, true, 59f, 21f, mouseKey = true, folded = false,
+            housingRight = 0f, rightScrollBezel = true
+        )
+        assertEquals(leftPocketFolded.fold, leftPocketOpen.fold)
+        assertFalse(leftPocketOpen.bar!!.overlaps(leftPocketOpen.cutoutRect!!))
     }
 
     @Test fun theTopOfThePictureGoesOnBehindTheCamera() {

@@ -243,6 +243,8 @@ pub struct TouchInputTranslator {
     tap_release: Option<u64>,
     // This contact landed while it was down: it drags, or taps again.
     second_touch: bool,
+    // Persists across Tap 2 even if TAP_HOLD_MS expired before Tap 2 landed.
+    follows_recent_tap: bool,
     direct_dragging: bool,
     // A held button can outlive its contact only at the edge of a full pad.
     edge_deadline: Option<u64>,
@@ -303,6 +305,7 @@ impl TouchInputTranslator {
             last_tap_up_ms: None,
             tap_release: None,
             second_touch: false,
+            follows_recent_tap: false,
             direct_dragging: false,
             edge_deadline: None,
             edge_pan_ms: 0,
@@ -374,6 +377,7 @@ impl TouchInputTranslator {
         let already_held = self.holds_left();
         self.direct_dragging = false;
         self.second_touch = false;
+        self.follows_recent_tap = false;
         self.tap_release = None;
         self.edge_deadline = None;
         self.last_tap_up_ms = None;
@@ -416,6 +420,7 @@ impl TouchInputTranslator {
         self.last_two_finger_dist = None;
         self.last_two_finger_mid = None;
         self.second_touch = false;
+        self.follows_recent_tap = false;
         self.tap_release = None;
         self.direct_dragging = false;
         self.edge_deadline = None;
@@ -625,6 +630,7 @@ impl TouchInputTranslator {
             && self.fingers.values().all(|f| now_ms.saturating_sub(f.down_ms) >= second_hold_ms)
         {
             self.second_touch = false;
+            self.follows_recent_tap = false;
             self.direct_dragging = true;
         }
         out.extend(self.follow_drag_past_edge(now_ms));
@@ -763,11 +769,17 @@ impl TouchInputTranslator {
                         self.last_two_finger_mid = None;
                         self.on_picture = place.is_none() && self.hits_picture(pt.x, pt.y);
                         self.tap_target = None;
+                        let double_slop = if self.on_picture {
+                            self.double_tap_slop
+                        } else {
+                            self.double_tap_slop.max(88.0)
+                        };
                         let follows_tap = self.last_tap_up_ms.take().is_some_and(|(up, x, y)| {
                             !strip && now_ms.saturating_sub(up) <= self.double_tap_ms
-                                && (pt.x - x).hypot(pt.y - y) <= self.double_tap_slop * units
+                                && (pt.x - x).hypot(pt.y - y) <= double_slop * units
                                 && self.on_picture == self.picture_tap.is_some()
                         });
+                        self.follows_recent_tap = follows_tap;
                         if !follows_tap {
                             self.picture_tap = None;
                         }
@@ -856,7 +868,7 @@ impl TouchInputTranslator {
                         let (prev_x, prev_y) = (f.last_x, f.last_y);
                         f.last_x = pt.x;
                         f.last_y = pt.y;
-                        let slop = if self.on_picture || self.second_touch {
+                        let slop = if self.on_picture || self.second_touch || (self.follows_recent_tap && !self.direct_dragging) {
                             self.touch_slop * units
                         } else {
                             1.0 * units
@@ -870,6 +882,7 @@ impl TouchInputTranslator {
                             let one = self.max_fingers_in_gesture == 1;
                             if self.second_touch {
                                 self.second_touch = false;
+                                self.follows_recent_tap = false;
                                 self.direct_dragging = true;
                             } else if self.on_picture && one && !self.direct_dragging
                                 && !self.drag_lock_active && held >= self.hold_ms
@@ -946,6 +959,7 @@ impl TouchInputTranslator {
                             }
                             self.drag_owner = Some(id);
                             self.drag_anchor = None;
+                            self.follows_recent_tap = false;
                             let next = self.fingers.get_mut(&id).unwrap();
                             next.start_x = next.last_x;
                             next.start_y = next.last_y;
@@ -1064,6 +1078,7 @@ impl TouchInputTranslator {
                             }
                             self.max_fingers_in_gesture = 0;
                             self.two_finger_moved = false;
+                            self.follows_recent_tap = false;
                             self.last_two_finger_dist = None;
                             self.last_two_finger_mid = None;
                         } else if pt.phase == TouchPhase::Cancelled {
@@ -1074,6 +1089,7 @@ impl TouchInputTranslator {
                             if self.fingers.is_empty() {
                                 self.max_fingers_in_gesture = 0;
                                 self.two_finger_moved = false;
+                                self.follows_recent_tap = false;
                                 self.last_two_finger_dist = None;
                                 self.last_two_finger_mid = None;
                             }

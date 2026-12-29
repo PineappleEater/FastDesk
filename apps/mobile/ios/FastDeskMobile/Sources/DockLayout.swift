@@ -194,49 +194,59 @@ struct DockLayout {
         }
         let orbOrigin = Self.resolveOrbOrigin(rawX: rawOrbX, rawY: rawOrbY, in: all.size, bottom: bottom,
                                               cutoutRect: cutout)
+        let foldFrame = CGRect(x: orbOrigin.x, y: orbOrigin.y, width: orb, height: orb)
 
-        let maxStackTop = max(bounds.minY, h - bottomPad - totalH)
-        let stackTop = min(max(orbOrigin.y, bounds.minY), maxStackTop)
-        let minStackX = Self.edgePad
-        let maxStackX = max(minStackX, w - Self.edgePad - barW)
-        var stackX = min(max(orbOrigin.x + (orb - barW) * 0.5, minStackX), maxStackX)
+        // Keep `fold` strictly stationary at the orb position; open `bar` straight below, straight
+        // above, or immediately beside it (only shifting past a hardware cutout, never away from a bezel).
+        let minBarX = Self.edgePad
+        let maxBarX = max(minBarX, w - Self.edgePad - barW)
+        let alignedX = min(max(foldFrame.midX - barW * 0.5, minBarX), maxBarX)
+        let belowY = foldFrame.maxY + Self.collapseGap
+        let aboveY = foldFrame.minY - Self.collapseGap - barH
+        let belowRect = CGRect(x: alignedX, y: belowY, width: barW, height: barH)
+        let aboveRect = CGRect(x: alignedX, y: aboveY, width: barW, height: barH)
+        let clearsCutout: (CGRect) -> Bool = { rect in
+            guard let cutout else { return true }
+            return !rect.intersects(cutout)
+        }
 
-        func stackRect() -> CGRect { CGRect(x: stackX, y: stackTop, width: barW, height: totalH) }
-        if let cutout, stackRect().intersects(cutout) {
-            if cutout.minX < w * 0.5 {
-                stackX = min(max(cutout.maxX + 8, stackX), maxStackX)
-            } else {
-                stackX = max(minStackX, min(cutout.minX - 8 - barW, stackX))
+        let barFrame: CGRect
+        if belowY + barH <= h - bottomPad && clearsCutout(belowRect) {
+            barFrame = belowRect
+        } else if aboveY >= Self.topPad && clearsCutout(aboveRect) {
+            barFrame = aboveRect
+        } else {
+            let openRight = foldFrame.midX <= w * 0.5
+            var sideX = min(max(openRight ? (foldFrame.maxX + Self.collapseGap) : (foldFrame.minX - Self.collapseGap - barW),
+                                minBarX), maxBarX)
+            let maxSideY = max(Self.topPad, h - bottomPad - barH)
+            let sideY = min(max(foldFrame.minY, Self.topPad), maxSideY)
+            if let cutout, CGRect(x: sideX, y: sideY, width: barW, height: barH).intersects(cutout) {
+                sideX = cutout.minX < w * 0.5
+                    ? min(max(cutout.maxX + 6, sideX), maxBarX)
+                    : max(minBarX, min(cutout.minX - 6 - barW, sideX))
             }
-        }
-        if let key = leftKey, stackRect().intersects(key) {
-            stackX = min(max(key.maxX + 8, stackX), maxStackX)
-        }
-        if let scroll = rightScroll, stackRect().intersects(scroll) {
-            stackX = max(minStackX, min(scroll.minX - 8 - barW, stackX))
+            barFrame = CGRect(x: sideX, y: sideY, width: barW, height: barH)
         }
 
+        let controlsLeft = min(barFrame.minX, foldFrame.minX)
+        let controlsRight = max(barFrame.maxX, foldFrame.maxX)
         let leftLimit = max(lb, 12) + 8
         let rightLimit = w - max(rb, 12) - 8
-        let anchorMidX = stackX + barW * 0.5
+        let anchorMidX = (controlsLeft + controlsRight) * 0.5
         let panelGap: CGFloat = 10
         let px: CGFloat
         let pw: CGFloat
         if anchorMidX <= w * 0.5 {
-            px = stackX + barW + panelGap
+            px = controlsRight + panelGap
             pw = max(1, min(rightLimit - px, 400))
         } else {
-            pw = max(1, min(stackX - panelGap - leftLimit, 400))
-            px = max(leftLimit, stackX - panelGap - pw)
+            pw = max(1, min(controlsLeft - panelGap - leftLimit, 400))
+            px = max(leftLimit, controlsLeft - panelGap - pw)
         }
         panel = CGRect(x: px, y: 12, width: pw, height: max(1, h - 24))
 
-        if folded {
-            bar = nil
-            fold = CGRect(x: orbOrigin.x, y: orbOrigin.y, width: orb, height: orb)
-        } else {
-            fold = CGRect(x: stackX + (barW - orb) * 0.5, y: stackTop, width: orb, height: orb)
-            bar = CGRect(x: stackX, y: stackTop + orb + Self.collapseGap, width: barW, height: barH)
-        }
+        fold = foldFrame
+        bar = folded ? nil : barFrame
     }
 }

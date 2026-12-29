@@ -221,43 +221,64 @@ struct TrackpadControls: View {
 }
 
 /// Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
-/// Pure black at rest with no button chrome; lights up with an edge glow only while pressed.
+/// Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
+/// finger-centered optical bloom while pressed, fading out in place on lift.
 struct LeftMouseKey: View {
     let down: Bool
     let canvas: () -> VideoCanvasUIView?
-    @State private var touchY: CGFloat?
+    @State private var touchPoint: CGPoint?
 
     var body: some View {
         GeometryReader { proxy in
-            let height = proxy.size.height
-            let targetY = min(max(32, touchY ?? height * 0.55), max(32, height - 32))
+            let w = max(1, proxy.size.width)
+            let h = max(1, proxy.size.height)
+            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: h * 0.56)
+            let cx = min(max(10, pt.x), max(10, w - 10))
+            let cy = min(max(20, pt.y), max(20, h - 20))
             ZStack {
-                Color.clear
-                RadialGradient(
-                    colors: [Color.accentColor.opacity(0.26), Color.accentColor.opacity(0.08), .clear],
-                    center: .center,
-                    startRadius: 4,
-                    endRadius: 68
+                // Layer 1: feathered full-zone ambient gradient wash (soft seam at top, fades toward canvas).
+                LinearGradient(
+                    colors: [Color.white.opacity(0.14), Color.accentColor.opacity(0.08), Color.white.opacity(0.02)],
+                    startPoint: .leading,
+                    endPoint: .trailing
                 )
-                .frame(width: 136, height: 136)
-                .scaleEffect(x: 0.55, y: 1.0)
-                .position(x: 0, y: targetY)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white, location: 0.22),
+                            .init(color: .white, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(down ? 1 : 0)
+
+                // Layer 2: finger-centered optical light bloom (follows real touchX/touchY, retains position on fade-out).
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 58
+                )
+                .frame(width: 116, height: 116)
+                .position(x: cx, y: cy)
                 .opacity(down ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.60), Color.white.opacity(0.18), .clear],
+                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
                     center: .center,
                     startRadius: 1,
-                    endRadius: 46
+                    endRadius: 30
                 )
-                .frame(width: 92, height: 92)
-                .scaleEffect(x: 0.55, y: 1.0)
-                .position(x: 0, y: targetY)
+                .frame(width: 60, height: 60)
+                .position(x: cx, y: cy)
                 .opacity(down ? 1 : 0)
             }
-            .animation(.easeOut(duration: down ? 0.08 : 0.20), value: down)
+            .animation(.easeOut(duration: down ? 0.08 : 0.22), value: down)
             .clipped()
-            .overlay(TouchRelay(padPlace: .sideLeftKey, onTouchY: { touchY = $0 }, canvas: canvas))
+            .overlay(TouchRelay(padPlace: .sideLeftKey, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
             .accessibilityElement()
             .accessibilityLabel(mobileActionLabel("左键", "Left"))
             .accessibilityAddTraits(.isButton)
@@ -267,45 +288,67 @@ struct LeftMouseKey: View {
 }
 
 /// Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
-/// Pure black at rest; emits a matching right-edge glow tracking the scrolling finger.
+/// Pure OLED black at rest; illuminates the whole bezel softly plus a finger-centered optical bloom
+/// while scrolling, fading out in place on lift.
 struct RightScrollBezel: View {
     let inUse: Bool
     let stripY: CGFloat?
     let canvas: () -> VideoCanvasUIView?
     let scroll: (Int16) -> Void
-    @State private var localY: CGFloat?
+    @State private var touchPoint: CGPoint?
 
     var body: some View {
         GeometryReader { proxy in
-            let height = proxy.size.height
-            let targetY = min(max(36, localY ?? stripY ?? height * 0.5), max(36, height - 36))
+            let w = max(1, proxy.size.width)
+            let h = max(1, proxy.size.height)
+            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: stripY ?? h * 0.5)
+            let cx = min(max(10, pt.x), max(10, w - 10))
+            let cy = min(max(20, pt.y), max(20, h - 20))
             ZStack {
-                Color.clear
-                RadialGradient(
-                    colors: [Color.accentColor.opacity(0.22), Color.accentColor.opacity(0.06), .clear],
-                    center: .center,
-                    startRadius: 4,
-                    endRadius: 68
+                // Layer 1: feathered full-bezel ambient gradient wash (soft fades at top/bottom curved tips).
+                LinearGradient(
+                    colors: [Color.white.opacity(0.02), Color.accentColor.opacity(0.06), Color.white.opacity(0.11)],
+                    startPoint: .leading,
+                    endPoint: .trailing
                 )
-                .frame(width: 136, height: 136)
-                .scaleEffect(x: 0.55, y: 1.0)
-                .position(x: proxy.size.width, y: targetY)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .white, location: 0.08),
+                            .init(color: .white, location: 0.92),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(inUse ? 1 : 0)
+
+                // Layer 2: finger-centered optical light bloom.
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    center: .center,
+                    startRadius: 2,
+                    endRadius: 58
+                )
+                .frame(width: 116, height: 116)
+                .position(x: cx, y: cy)
                 .opacity(inUse ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.56), Color.white.opacity(0.16), .clear],
+                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
                     center: .center,
                     startRadius: 1,
-                    endRadius: 46
+                    endRadius: 30
                 )
-                .frame(width: 92, height: 92)
-                .scaleEffect(x: 0.55, y: 1.0)
-                .position(x: proxy.size.width, y: targetY)
+                .frame(width: 60, height: 60)
+                .position(x: cx, y: cy)
                 .opacity(inUse ? 1 : 0)
             }
-            .animation(.easeOut(duration: inUse ? 0.08 : 0.20), value: inUse)
+            .animation(.easeOut(duration: inUse ? 0.08 : 0.22), value: inUse)
             .clipped()
-            .overlay(TouchRelay(padPlace: .strip, onTouchY: { localY = $0 }, canvas: canvas))
+            .overlay(TouchRelay(padPlace: .strip, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
             .accessibilityElement()
             .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
             .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
@@ -334,31 +377,31 @@ private struct MouseKeyFace: View {
 
 private struct TouchRelay: UIViewRepresentable {
     var padPlace: PadPlace = .sideLeftKey
-    var onTouchY: ((CGFloat?) -> Void)? = nil
+    var onTouchPoint: ((CGPoint) -> Void)? = nil
     let canvas: () -> VideoCanvasUIView?
 
     func makeUIView(context: Context) -> TouchRelayView { TouchRelayView() }
     func updateUIView(_ view: TouchRelayView, context: Context) {
         view.padPlace = padPlace
-        view.onTouchY = onTouchY
+        view.onTouchPoint = onTouchPoint
         view.canvas = canvas
     }
 }
 
 final class TouchRelayView: UIView {
     var padPlace: PadPlace = .sideLeftKey
-    var onTouchY: ((CGFloat?) -> Void)?
+    var onTouchPoint: ((CGPoint) -> Void)?
     var canvas: (() -> VideoCanvasUIView?)?
     private var touched = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         touched = true
-        if let first = touches.first { onTouchY?(first.location(in: self).y) }
+        if let first = touches.first { onTouchPoint?(first.location(in: self)) }
         canvas?()?.touchesBegan(touches, with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let first = touches.first { onTouchY?(first.location(in: self).y) }
+        if let first = touches.first { onTouchPoint?(first.location(in: self)) }
         canvas?()?.touchesMoved(touches, with: event)
     }
 
@@ -366,7 +409,6 @@ final class TouchRelayView: UIView {
         let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
         if remaining.isEmpty {
             touched = false
-            onTouchY?(nil)
         }
         canvas?()?.touchesEnded(touches, with: event)
     }
@@ -375,7 +417,6 @@ final class TouchRelayView: UIView {
         let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
         if remaining.isEmpty {
             touched = false
-            onTouchY?(nil)
         }
         canvas?()?.touchesCancelled(touches, with: event)
     }
@@ -385,7 +426,6 @@ final class TouchRelayView: UIView {
         super.willMove(toWindow: newWindow)
         if newWindow == nil, touched {
             touched = false
-            onTouchY?(nil)
             canvas?()?.releaseInput()
         }
     }

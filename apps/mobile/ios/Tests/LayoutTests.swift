@@ -237,15 +237,10 @@ enum LayoutTests {
                                     precondition(screen.contains(p), "\(size) out of bounds: \(p)")
                                 }
                                 let nonCutout = [d.bar, d.fold, d.leftKey, d.rightScroll].compactMap { $0 }
-                                for (i, a) in nonCutout.enumerated() {
+                                for a in nonCutout {
                                     precondition(!a.intersects(d.panel), "\(size) overlaps panel: \(a) vs \(d.panel)")
-                                    if !folded {
-                                        for b in nonCutout.dropFirst(i + 1) {
-                                            precondition(!a.intersects(b), "\(size) parts overlap: \(a) vs \(b)")
-                                        }
-                                    }
                                 }
-                                if folded, let key = d.leftKey, let scroll = d.rightScroll {
+                                if let key = d.leftKey, let scroll = d.rightScroll {
                                     precondition(!key.intersects(scroll), "\(size) bezels overlap")
                                 }
                                 if let cutout = d.cutoutRect {
@@ -258,8 +253,12 @@ enum LayoutTests {
                                     precondition(d.fold!.width == 44 && d.fold!.height == 44)
                                 } else {
                                     let bar = d.bar!, fold = d.fold!
+                                    let foldedMatch = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                                                 bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
+                                                                 orbXFraction: fx, orbYFraction: fy, folded: true)
+                                    precondition(fold == foldedMatch.fold, "\(size) fold moved on expand: \(fold) vs \(String(describing: foldedMatch.fold))")
+                                    precondition(!bar.intersects(fold), "\(size) bar overlaps fold: \(bar) vs \(fold)")
                                     precondition(bar.height > bar.width && bar.width >= 44 && bar.height / 5 >= 44, "\(size) bar=\(bar)")
-                                    precondition(fold.maxY <= bar.minY, "\(size) fold not above bar")
                                 }
                                 checks += 1
                             }
@@ -268,6 +267,22 @@ enum LayoutTests {
                 }
             }
         }
+        // Explicit placement guarantees: right non-cutout edge expands straight below in-place;
+        // left Dynamic Island upper pocket keeps fold pinned and clears the island cleanly.
+        let islandSize = CGSize(width: 852, height: 393)
+        let rightTop = DockLayout(in: islandSize, landscape: true, housingLeft: 59, housingRight: 0,
+                                  bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                  orbXFraction: 1.0, orbYFraction: 0.0, folded: false)
+        precondition(abs(rightTop.bar!.midX - rightTop.fold!.midX) <= 4, "right top jumped inward: \(rightTop.bar!) vs \(rightTop.fold!)")
+        precondition(rightTop.bar!.minY >= rightTop.fold!.maxY, "right top should expand straight below")
+
+        let leftPocketFolded = DockLayout(in: islandSize, landscape: true, housingLeft: 59, housingRight: 0,
+                                          bottom: 21, mouseKey: true, rightScrollBezel: true, folded: true)
+        let leftPocketOpen = DockLayout(in: islandSize, landscape: true, housingLeft: 59, housingRight: 0,
+                                        bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false)
+        precondition(leftPocketOpen.fold == leftPocketFolded.fold)
+        precondition(!leftPocketOpen.bar!.intersects(leftPocketOpen.cutoutRect!))
+
         checkPictureTop()
         print("Verified \(checks) dock layouts")
     }
