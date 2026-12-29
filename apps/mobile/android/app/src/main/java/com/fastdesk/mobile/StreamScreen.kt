@@ -2903,6 +2903,19 @@ fun StreamScreen(
                 panel = panel,
                 choose = { next ->
                     releaseTouches()
+                    if (next == StreamPanel.CONTROLS) {
+                        runCatching {
+                            NativeCore.json.decodeFromString(StreamStatusResp.serializer(), NativeCore.streamStatusJson())
+                        }.getOrNull()?.let { st ->
+                            streamStatus = st.copy(
+                                connection_events = emptyList(), clipboardWaiting = false,
+                                frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
+                                live_fps = 0f, bitrate_mbps = 0f,
+                                rtt_ms = st.rtt_ms, line = st.line,
+                                status_text = if (st.connected && st.stage !in listOf("error", "stopped")) "" else st.status_text
+                            )
+                        }
+                    }
                     panel = next
                 },
                 close = { panel = null },
@@ -3427,11 +3440,20 @@ private fun BoxScope.StreamControls(
     var shown by remember { mutableStateOf(StreamPanel.CONTROLS) }
     SideEffect { panel?.let { shown = it } }
     Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.TopLeft else Alignment.BottomCenter) {
+        val density = LocalDensity.current
         AnimatedVisibility(panel != null,
             enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             val kind = panel ?: shown
+            val rootHeightDp = rootSizePx.height / density.density.coerceAtLeast(0.1f)
+            val displayMaxHeightDp = minOf(
+                dock.panel.height,
+                if (landscape) 440f else minOf(460f, maxOf(320f, rootHeightDp * 0.54f))
+            )
             key(kind) {
-                PanelSurface(kind.title) {
+                PanelSurface(
+                    kind.title,
+                    modifier = if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier
+                ) {
                     content(kind)
                 }
             }

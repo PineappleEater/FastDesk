@@ -1620,7 +1620,8 @@ struct StreamView: View {
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
-                PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
+                let displayMaxHeight = min(dock.panel.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
+                PanelSurface(maxHeight: panel == .display ? displayMaxHeight : nil) { content(of: panel, dock: dock, landscape: landscape) }
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
                            alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
@@ -1800,8 +1801,12 @@ struct StreamView: View {
     private func togglePanel(_ next: StreamPanel) {
         releaseInputState()
         offerCopy(at: nil)
-        if panel != next, next == .display, streamStatus?.isCoreEngine == true {
-            displayChoices = RustCoreBridge.coreGetDisplays()
+        if panel != next {
+            if next == .display, streamStatus?.isCoreEngine == true {
+                displayChoices = RustCoreBridge.coreGetDisplays()
+            } else if next == .controls, let fresh = RustCoreBridge.streamStatus() {
+                streamStatus = fresh.presentation(route: true)
+            }
         }
         panel = panel == next ? nil : next
     }

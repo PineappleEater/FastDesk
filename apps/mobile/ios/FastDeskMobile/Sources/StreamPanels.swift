@@ -120,16 +120,17 @@ struct StreamDock: View {
     }
 }
 
-/// One layer above the bar. It is as tall as its content and scrolls only when the window is short.
+/// One layer above the bar. It is as tall as its content and scrolls when tall or when capped.
 struct PanelSurface<Content: View>: View {
+    var maxHeight: CGFloat? = nil
     @ViewBuilder let content: Content
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             content.padding(16)
-            ScrollView { content.padding(16) }
+            ScrollView(.vertical, showsIndicators: true) { content.padding(16) }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: maxHeight)
         .clipShape(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
         .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
         .accessibilityElement(children: .contain)
