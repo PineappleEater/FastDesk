@@ -683,6 +683,13 @@ enum LayoutTests {
             precondition(!card.intersects(pf) && !card.intersects(sf), "portrait modeTrackpadTry overlap on \(size): \(card) vs \(pf) / \(sf)")
             let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pf)
             precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "portrait modeTrackpadTry arrow inside card on \(size)")
+            let rightStrip = CGRect(x: d.canvas.maxX - 48, y: d.canvas.minY + 6, width: 44, height: max(80, d.canvas.height - 12))
+            let scrollPref = CGSize(width: min(268, size.width - 72), height: min(194, max(142, size.height * 0.28)))
+            let scrollCard = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [rightStrip], preferredSize: scrollPref, preferTop: true)
+            precondition(d.canvas.contains(rightStrip) || rightStrip.maxY <= d.canvas.maxY + 0.5, "portrait rightScroll strip outside canvas on \(size)")
+            precondition(!scrollCard.intersects(rightStrip), "portrait rightScroll card overlapped strip on \(size): \(scrollCard) vs \(rightStrip)")
+            let scrollArrow = TutorialCardLayout.arrowAnchor(from: scrollCard, toward: rightStrip)
+            precondition(!scrollCard.contains(scrollArrow.from) && !scrollCard.contains(scrollArrow.midpoint), "portrait rightScroll arrow inside card on \(size)")
             padChecks += 1
         }
         for (size, depth) in landscapeSizes {

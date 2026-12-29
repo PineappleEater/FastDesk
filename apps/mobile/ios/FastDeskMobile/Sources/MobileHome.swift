@@ -494,6 +494,7 @@ struct HomeSettings: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage(AppLanguage.key) private var language = ""
+    @AppStorage(RemoteTutorial.completedKey) private var tutorialCompleted = false
     @State private var showingTutorial = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -579,10 +580,13 @@ struct HomeSettings: View {
                     NavigationLink {
                         GestureGuide()
                     } label: { Label(mobileActionLabel("手势说明", "Gestures"), systemImage: "hand.draw") }
+                    Toggle(isOn: Binding(get: { !tutorialCompleted }, set: { tutorialCompleted = !$0 })) {
+                        Label(mobileActionLabel("下次远控时显示教程", "Show tutorial next session"), systemImage: "sparkles")
+                    }
                     Button {
                         showingTutorial = true
                     } label: {
-                        row(mobileActionLabel("使用教程", "Tutorial"), "sparkles")
+                        row(mobileActionLabel("预览使用教程", "Preview tutorial"), "play.rectangle")
                     }
                     if let last = ConnectionTrace.last {
                         NavigationLink {
@@ -606,7 +610,6 @@ struct HomeSettings: View {
                     liveSize: .zero,
                     landscape: false,
                     onFinish: {
-                        UserDefaults.standard.set(true, forKey: RemoteTutorial.completedKey)
                         showingTutorial = false
                     }
                 )

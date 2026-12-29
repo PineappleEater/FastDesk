@@ -3158,6 +3158,7 @@ fun StreamScreen(
                 ),
                 onClosePanel = { panel = null },
                 onRevealFilter = { tutorialScrollToFilterToken += 1 },
+                onRotate = rotate,
                 onSetTouchMode = { mode ->
                     options = options.copy(touchMode = mode)
                     prefs.edit().putInt("remote.touch.layout", mode.code).apply()

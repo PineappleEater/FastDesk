@@ -60,7 +60,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v9.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v10.completed"
 }
 
 /** Live observable state & interaction tokens wired from StreamScreen so the 4-chapter,
@@ -125,9 +125,9 @@ private enum class TutorialStep {
         else -> false
     }
 
-    val isOpenCanvasStep: Boolean
-        get() = this == MODE_DIRECT ||
-            this == GESTURE_ZOOM_AND_DRAG || this == GESTURE_THREE_FINGER
+    fun isOpenCanvas(landscape: Boolean): Boolean =
+        this == MODE_DIRECT || this == GESTURE_ZOOM_AND_DRAG || this == GESTURE_THREE_FINGER ||
+            (!landscape && (this == LANDSCAPE_LEFT_KEY || this == LANDSCAPE_RIGHT_KEY))
 }
 
 private data class TutorialTarget(
@@ -199,6 +199,7 @@ internal fun RemoteTutorialOverlay(
     liveContext: TutorialLiveContext? = null,
     onClosePanel: () -> Unit = {},
     onRevealFilter: () -> Unit = {},
+    onRotate: () -> Unit = {},
     onSetTouchMode: (TouchControlMode) -> Unit = {},
     onFinish: () -> Unit
 ) {
@@ -377,6 +378,7 @@ internal fun RemoteTutorialOverlay(
             scrollDemo = scrollDemo,
             previewFilter = previewFilter,
             onPreviewFilter = { previewFilter = it },
+            onRotate = onRotate,
             onSetTouchMode = {
                 onSetTouchMode(it)
                 if (step == TutorialStep.MODE_FULL_SWITCH && it == TouchControlMode.FULL_TRACKPAD) complete(true)
@@ -424,6 +426,7 @@ private fun LiveInteractiveOverlay(
     scrollDemo: Float,
     previewFilter: Int,
     onPreviewFilter: (Int) -> Unit,
+    onRotate: () -> Unit,
     onSetTouchMode: (TouchControlMode) -> Unit,
     onCompleteOverview: () -> Unit,
     onBack: () -> Unit,
@@ -475,6 +478,7 @@ private fun LiveInteractiveOverlay(
         val tier = when (step) {
             TutorialStep.WELCOME, TutorialStep.MODE_TRACKPAD_TRY, TutorialStep.GESTURE_ZOOM_AND_DRAG -> 2
             TutorialStep.MODE_DIRECT, TutorialStep.GESTURE_THREE_FINGER, TutorialStep.ORB_DISPLAYS_AND_DONE -> 1
+            TutorialStep.LANDSCAPE_LEFT_KEY, TutorialStep.LANDSCAPE_RIGHT_KEY -> if (landscape) 0 else 1
             TutorialStep.MODE_FULL_SWITCH -> if (ctx.panel == StreamPanel.INPUT) 0 else 1
             TutorialStep.DISPLAY_QUALITY, TutorialStep.DISPLAY_FILTER -> if (ctx.panel == StreamPanel.DISPLAY) 1 else 0
             TutorialStep.CONTROL_CENTER -> if (ctx.panel == StreamPanel.CONTROLS) 1 else 0
@@ -514,7 +518,7 @@ private fun LiveInteractiveOverlay(
         // Touch-passthrough even-odd scrim (NO dimming veil on open-canvas gesture steps!)
         Canvas(Modifier.fillMaxSize()) {
             val d = density.density
-            if (!step.isOpenCanvasStep) {
+            if (!step.isOpenCanvas(landscape)) {
                 if (targets.isNotEmpty()) {
                     val scrimPath = Path().apply {
                         fillType = PathFillType.EvenOdd
@@ -609,6 +613,7 @@ private fun LiveInteractiveOverlay(
                 pulse = pulse,
                 previewFilter = previewFilter,
                 onPreviewFilter = onPreviewFilter,
+                onRotate = onRotate,
                 onSetTouchMode = onSetTouchMode,
                 onBack = onBack,
                 onNext = onNext,
@@ -698,9 +703,11 @@ private fun liveTargets(
             else -> rectTarget("dock.input", dock.barItemRect(3, landscape))
         }
         TutorialStep.ROTATE_LANDSCAPE -> if (landscape) emptyList() else rectTarget("dock.rotate", dock.barItemRect(1, false))
-        TutorialStep.LANDSCAPE_LEFT_KEY -> listOf(TutorialTarget(m["bezel.leftKey"] ?: dock.leftKey ?: Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -10f))
-        TutorialStep.LANDSCAPE_RIGHT_KEY -> listOf(TutorialTarget(m["bezel.rightKey"] ?: dock.rightKey ?: Rect(0f, h * 0.5f, maxOf(44f, dock.leftBezel), h), 10f, slotOffset = 10f))
-        TutorialStep.LANDSCAPE_RIGHT_SCROLL -> listOf(TutorialTarget(m["bezel.rightScroll"] ?: dock.rightScroll ?: Rect(w - maxOf(44f, dock.rightBezel), 0f, w, h), 10f, showScrollDot = true))
+        TutorialStep.LANDSCAPE_LEFT_KEY -> if (!landscape) emptyList() else listOf(TutorialTarget(m["bezel.leftKey"] ?: dock.leftKey ?: Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -10f))
+        TutorialStep.LANDSCAPE_RIGHT_KEY -> if (!landscape) emptyList() else listOf(TutorialTarget(m["bezel.rightKey"] ?: dock.rightKey ?: Rect(0f, h * 0.5f, maxOf(44f, dock.leftBezel), h), 10f, slotOffset = 10f))
+        TutorialStep.LANDSCAPE_RIGHT_SCROLL ->
+            if (landscape) listOf(TutorialTarget(m["bezel.rightScroll"] ?: dock.rightScroll ?: Rect(w - maxOf(44f, dock.rightBezel), 0f, w, h), 10f, showScrollDot = true))
+            else listOf(TutorialTarget(Rect(dock.canvas.right - 48f, dock.canvas.top + 6f, dock.canvas.right - 4f, maxOf(dock.canvas.top + 86f, dock.canvas.bottom - 6f)), 12f, showScrollDot = true))
         TutorialStep.DISPLAY_QUALITY, TutorialStep.DISPLAY_FILTER -> when {
             ctx.panel == StreamPanel.DISPLAY -> panelTarget(isDisplay = true, isInput = false)
             landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
@@ -733,13 +740,14 @@ private fun GuideCard(
     pulse: Float,
     previewFilter: Int,
     onPreviewFilter: (Int) -> Unit,
+    onRotate: () -> Unit = {},
     onSetTouchMode: (TouchControlMode) -> Unit,
     onBack: () -> Unit,
     onNext: (Boolean) -> Unit,
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (title, detail) = stepCopy(step, ctx, isLive)
+    val (title, detail) = stepCopy(step, ctx, isLive, landscape)
     val waiting = if (!isLive) step != TutorialStep.WELCOME && step != TutorialStep.ORB_DISPLAYS_AND_DONE && step != TutorialStep.CONTROL_CENTER
     else when (step) {
         TutorialStep.WELCOME, TutorialStep.ORB_DISPLAYS_AND_DONE -> false
@@ -801,7 +809,7 @@ private fun GuideCard(
                 fontSize = if (tightPanel || compact) 13.5.sp else 14.5.sp,
                 lineHeight = if (tightPanel) 18.5.sp else if (compact) 19.5.sp else 21.sp
             )
-            StepAuxiliary(step, ctx, isTablet, isLive, previewFilter, onPreviewFilter, onSetTouchMode)
+            StepAuxiliary(step, ctx, landscape, isTablet, isLive, previewFilter, onPreviewFilter, onRotate, onSetTouchMode)
         }
 
         val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
@@ -871,13 +879,58 @@ private fun GestureChip(key: String, value: String, modifier: Modifier = Modifie
 }
 
 @Composable
+private fun LandscapeBezelDiagram(highlightTop: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(scheme.onSurface.copy(alpha = 0.045f))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            Modifier
+                .size(74.dp, 42.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(scheme.onSurface.copy(alpha = 0.06f))
+                .border(1.dp, scheme.onSurface.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(Modifier.size(12.dp, 15.dp).clip(RoundedCornerShape(3.dp)).background(if (highlightTop) scheme.primary else scheme.onSurface.copy(alpha = 0.10f)))
+                Box(Modifier.size(12.dp, 15.dp).clip(RoundedCornerShape(3.dp)).background(if (!highlightTop) scheme.primary else scheme.onSurface.copy(alpha = 0.10f)))
+            }
+            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(scheme.onSurface.copy(alpha = 0.08f)))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                if (highlightTop) words("横屏左上 · 左键", "Landscape top-left · Left")
+                else words("横屏左下 · 右键", "Landscape bottom-left · Right"),
+                color = scheme.onSurface, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                if (highlightTop) words("左侧边框上半区按下即触发", "Upper half of the left bezel")
+                else words("左侧边框下半区按下即触发", "Lower half of the left bezel"),
+                color = scheme.onSurfaceVariant, fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
 private fun StepAuxiliary(
     step: TutorialStep,
     ctx: TutorialLiveContext?,
+    landscape: Boolean,
     isTablet: Boolean,
     isLive: Boolean,
     previewFilter: Int,
     onPreviewFilter: (Int) -> Unit,
+    onRotate: () -> Unit,
     onSetTouchMode: (TouchControlMode) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -921,6 +974,23 @@ private fun StepAuxiliary(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(words("直接切到「全屏触控板」", "Switch to Full Trackpad"), color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        TutorialStep.LANDSCAPE_LEFT_KEY, TutorialStep.LANDSCAPE_RIGHT_KEY -> if (isLive && !landscape) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LandscapeBezelDiagram(highlightTop = step == TutorialStep.LANDSCAPE_LEFT_KEY)
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(scheme.primary.copy(alpha = 0.12f))
+                        .clickable(role = Role.Button, onClick = onRotate)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.RotateRight, null, tint = scheme.primary, modifier = Modifier.size(13.dp))
+                    Text(words("旋转横屏试试", "Rotate to try"), color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> {
@@ -999,13 +1069,13 @@ private fun StepAuxiliary(
             if (isTablet) {
                 Text(words("平板支持外接键盘触控板与蓝牙鼠标悬停、滚轮和右键。", "Tablets support hardware trackpad & mouse hover, scroll, and right click."), color = scheme.onSurfaceVariant, fontSize = 12.sp)
             }
-            Text(words("随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。", "Replay anytime in Input → Tutorial or Home Settings → General → Tutorial."), color = scheme.onSurfaceVariant.copy(alpha = 0.78f), fontSize = 11.5.sp)
+            Text(words("随时可在「操作 → 使用教程」重看，或在「主页设置 → 通用」打开「下次远控时显示教程」。", "Replay anytime in Input → Tutorial or enable Show tutorial next session in Home Settings."), color = scheme.onSurfaceVariant.copy(alpha = 0.78f), fontSize = 11.5.sp)
         }
         else -> Unit
     }
 }
 
-private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Boolean): Pair<String, String> {
+private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Boolean, landscape: Boolean = true): Pair<String, String> {
     val folded = isLive && (ctx?.dockFolded == true)
     return when (step) {
         TutorialStep.WELCOME -> words("欢迎体验 FastDesk", "Welcome to FastDesk") to
@@ -1026,12 +1096,19 @@ private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Bool
                 else words("整屏都是触控板：滑动移指针、轻点单击、连点双击、双指右键，视野零遮挡。", "Whole screen is a trackpad: slide to move, tap to click, double-tap, 2-finger right click.")
         TutorialStep.ROTATE_LANDSCAPE -> words("旋转至横屏", "Rotate to Landscape") to
             words("点「旋转」或横握手机，解锁隐形侧边左右键与惯性滚轮。", "Tap Rotate or turn sideways for edge mouse keys and inertia scroll.")
-        TutorialStep.LANDSCAPE_LEFT_KEY -> words("左上角 · 左键", "Upper-left · Left Click") to
-            words("轻按左上角触发左键（微光+触感）；直接点画面也同样单击。", "Press the upper-left bezel for haptic left click — tapping the picture also clicks.")
-        TutorialStep.LANDSCAPE_RIGHT_KEY -> words("左下角 · 右键", "Lower-left · Right Click") to
-            words("轻按左下角触发右键；任意位置双指轻点同样是右键。", "Press the lower-left bezel for right click, or tap anywhere with two fingers.")
+        TutorialStep.LANDSCAPE_LEFT_KEY ->
+            if (isLive && !landscape) words("左键单击（竖屏 / 横屏）", "Left Click") to
+                words("当前竖屏：直接轻点画面即左键。横屏后，左上角边缘解锁专属左键（微光+触感）。", "In portrait, tap the picture to left-click. Rotate for the upper-left bezel key.")
+            else words("左上角 · 左键", "Upper-left · Left Click") to
+                words("轻按左上角触发左键（微光+触感）；直接点画面也同样单击。", "Press the upper-left bezel for haptic left click — tapping the picture also clicks.")
+        TutorialStep.LANDSCAPE_RIGHT_KEY ->
+            if (isLive && !landscape) words("右键单击（竖屏 / 横屏）", "Right Click") to
+                words("当前竖屏：双指轻点画面即右键。横屏后，左下角边缘解锁专属右键。", "In portrait, tap with two fingers to right-click. Rotate for the lower-left bezel key.")
+            else words("左下角 · 右键", "Lower-left · Right Click") to
+                words("轻按左下角触发右键；任意位置双指轻点同样是右键。", "Press the lower-left bezel for right click, or tap anywhere with two fingers.")
         TutorialStep.LANDSCAPE_RIGHT_SCROLL -> words("右侧 · 惯性滚轮", "Right Edge · Scroll") to
-            words("沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。", "Slide along the right bezel for 120 Hz inertia scrolling.")
+            if (isLive && !landscape) words("沿画面右侧边缘上下滑即可 120 Hz 惯性滚动，轻触即停；横屏时扩展至右侧边框。", "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape.")
+            else words("沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。", "Slide along the right bezel for 120 Hz inertia scrolling.")
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> words("缩放与多指手势", "Zoom & Gestures") to
             words("高倍清晰缩放 + 边缘自动平移拖选，细小按钮文字也能精准点选。", "Sharp zoom with edge-pan drag selection for small controls and text.")
         TutorialStep.GESTURE_THREE_FINGER -> words("三指轻点与滑动", "Three-Finger Gestures") to
@@ -1170,7 +1247,7 @@ private fun InteractivePreviewStage(
                 .background(Brush.linearGradient(listOf(Color(0xFF383C45), Color(0xFF2B2F37))))
         )
 
-        if (step.isOpenCanvasStep) {
+        if (step.isOpenCanvas(true)) {
             Column(
                 Modifier
                     .align(Alignment.Center)

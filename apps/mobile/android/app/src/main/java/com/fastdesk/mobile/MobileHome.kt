@@ -101,6 +101,7 @@ private fun HomeSettings(
     val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var gestures by remember { mutableStateOf(false) }
     var showTutorial by remember { mutableStateOf(false) }
+    var showTutorialNext by remember { mutableStateOf(!prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
     var history by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -131,17 +132,34 @@ private fun HomeSettings(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
-                    .clickable(role = Role.Button) { showTutorial = true }
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(words("使用教程", "Tutorial"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Text(words("下次远控时显示教程", "Show tutorial next session"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Switch(
+                    checked = showTutorialNext,
+                    onCheckedChange = { on ->
+                        showTutorialNext = on
+                        prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, !on).apply()
+                    }
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button) { showTutorial = true }
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(Icons.Outlined.SmartDisplay, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(words("预览使用教程", "Preview tutorial"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             }
             if (showTutorial) {
                 RemoteTutorialDialog {
-                    prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
                     showTutorial = false
                 }
             }

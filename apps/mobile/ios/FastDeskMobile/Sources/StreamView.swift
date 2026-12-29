@@ -1224,6 +1224,7 @@ struct StreamView: View {
     @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
+    @State private var didForceLandscape = false
 
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
@@ -1488,6 +1489,7 @@ struct StreamView: View {
                     ),
                     onClosePanel: { closePanel() },
                     onRevealFilter: { tutorialScrollToFilterToken &+= 1 },
+                    onRotate: { rotateStream(landscape: landscape) },
                     onSetTouchMode: { mode in
                         options.touchMode = mode
                         savedTouchMode = mode.rawValue
@@ -2006,6 +2008,9 @@ struct StreamView: View {
             streamRequested = false
             stopLiveStream()
             if !isLeaving {
+                let forced = didForceLandscape
+                didForceLandscape = false
+                AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
                 streamStatus = nil
                 reconnecting = false
                 streamStartError = streamStartError ?? mobileActionLabel("画面已停止", "The picture stopped")
@@ -2124,6 +2129,7 @@ struct StreamView: View {
         }
         guard let scene = inputSession.canvas?.window?.windowScene else { return }
         let mask: UIInterfaceOrientationMask = landscape ? .portrait : .landscape
+        didForceLandscape = !landscape
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
             // A windowed iPad can deny geometry changes. Rotate just this
             // session, including its input surface, within the same window.
@@ -2573,6 +2579,9 @@ struct StreamView: View {
         streamRetryToken &+= 1
         stopLiveStream()
         closePanel()
+        let forced = didForceLandscape
+        didForceLandscape = false
+        AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
         onDisconnect()
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum RemoteTutorial {
-    static let completedKey = "remote.tutorial.v9.completed"
+    static let completedKey = "remote.tutorial.v10.completed"
 }
 
 /// Collects real rendered view frames in the `"streamStage"` coordinate space so
@@ -106,10 +106,12 @@ private enum TutorialStep: Int, CaseIterable {
         }
     }
 
-    var isOpenCanvasStep: Bool {
+    func isOpenCanvas(landscape: Bool) -> Bool {
         switch self {
         case .modeDirect, .gestureZoomAndDrag, .gestureThreeFinger:
             return true
+        case .landscapeLeftKey, .landscapeRightKey:
+            return !landscape
         default:
             return false
         }
@@ -250,6 +252,7 @@ struct RemoteTutorialOverlay: View {
     var initialStep: Int = 0
     var onClosePanel: () -> Void = {}
     var onRevealFilter: () -> Void = {}
+    var onRotate: () -> Void = {}
     var onSetTouchMode: (TouchControlMode) -> Void = { _ in }
     let onFinish: () -> Void
 
@@ -596,7 +599,7 @@ struct RemoteTutorialOverlay: View {
         return AnyView(
             ZStack(alignment: .topLeading) {
                 // Zero-dimming on open-canvas gesture steps so the main desktop picture stays 100% clear!
-                if !step.isOpenCanvasStep {
+                if !step.isOpenCanvas(landscape: landscape) {
                     if !cutoutRects.isEmpty {
                         EvenOddCutoutShape(rects: cutoutRects)
                             .fill(Color.black.opacity(0.40), style: FillStyle(eoFill: true))
@@ -715,7 +718,9 @@ struct RemoteTutorialOverlay: View {
             return ctx?.panel == .display ? .standard : .compact
         case .controlCenter:
             return ctx?.panel == .controls ? .standard : .compact
-        case .modeTrackpadSwitch, .rotateLandscape, .landscapeLeftKey, .landscapeRightKey, .landscapeRightScroll:
+        case .landscapeLeftKey, .landscapeRightKey:
+            return landscape ? .compact : .standard
+        case .modeTrackpadSwitch, .rotateLandscape, .landscapeRightScroll:
             return .compact
         }
     }
@@ -811,14 +816,20 @@ struct RemoteTutorialOverlay: View {
             if landscape { return [] }
             return rectTarget("dock.rotate", fallback: dock.barItemRect(index: 1, landscape: false))
         case .landscapeLeftKey:
+            guard landscape else { return [] }
             let r = m["bezel.leftKey"] ?? dock.leftKey ?? CGRect(x: 0, y: 0, width: max(44, dock.leftBezel), height: h * 0.5)
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: -10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightKey:
+            guard landscape else { return [] }
             let r = m["bezel.rightKey"] ?? dock.rightKey ?? CGRect(x: 0, y: h * 0.5, width: max(44, dock.leftBezel), height: h * 0.5)
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightScroll:
-            let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
-            return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
+            if landscape {
+                let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
+                return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
+            }
+            let r = CGRect(x: dock.canvas.maxX - 48, y: dock.canvas.minY + 6, width: 44, height: max(80, dock.canvas.height - 12))
+            return [TutorialTarget(rect: r, cornerRadius: 12, slotOffset: 0, showScrollDot: true, isCanvas: false)]
         case .displayQuality, .displayFilter:
             if ctx.panel == .display { return panelTarget(isDisplay: true, isInput: false) }
             if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
@@ -964,6 +975,43 @@ struct RemoteTutorialOverlay: View {
     }
 
     @ViewBuilder
+    private func landscapeBezelDiagram(highlightTop: Bool) -> some View {
+        HStack(spacing: 10) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+                VStack(spacing: 2) {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(highlightTop ? Color.accentColor : Color.primary.opacity(0.10))
+                        .frame(width: 12, height: 15)
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(!highlightTop ? Color.accentColor : Color.primary.opacity(0.10))
+                        .frame(width: 12, height: 15)
+                }
+                .padding(.leading, 4)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 46, height: 32)
+                    .padding(.leading, 20)
+            }
+            .frame(width: 74, height: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(highlightTop ? mobileActionLabel("横屏左上 · 左键", "Landscape top-left · Left") : mobileActionLabel("横屏左下 · 右键", "Landscape bottom-left · Right"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(highlightTop ? mobileActionLabel("左侧边框上半区按下即触发", "Upper half of the left bezel") : mobileActionLabel("左侧边框下半区按下即触发", "Lower half of the left bezel"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    @ViewBuilder
     private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
         switch step {
         case .welcome:
@@ -1013,6 +1061,24 @@ struct RemoteTutorialOverlay: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
+            }
+        case .landscapeLeftKey, .landscapeRightKey:
+            if isLive && !landscape {
+                VStack(alignment: .leading, spacing: 8) {
+                    landscapeBezelDiagram(highlightTop: step == .landscapeLeftKey)
+                    Button(action: onRotate) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rotate.right").font(.system(size: 11, weight: .semibold))
+                            Text(mobileActionLabel("旋转横屏试试", "Rotate to try"))
+                        }
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         case .gestureZoomAndDrag:
             VStack(spacing: 6) {
@@ -1090,7 +1156,7 @@ struct RemoteTutorialOverlay: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
-            Text(mobileActionLabel("随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。", "Replay anytime in Input → Tutorial or Home Settings → General → Tutorial."))
+            Text(mobileActionLabel("随时可在「操作 → 使用教程」重看，或在「主页设置 → 通用」打开「下次远控时显示教程」。", "Replay anytime in Input → Tutorial or enable Show tutorial next session in Home Settings."))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
         default:
@@ -1230,6 +1296,15 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeLeftKey:
+            if isLive && !landscape {
+                return (
+                    mobileActionLabel("左键单击（竖屏 / 横屏）", "Left Click"),
+                    mobileActionLabel(
+                        "当前竖屏：直接轻点画面即左键。横屏后，左上角边缘解锁专属左键（微光+触感）。",
+                        "In portrait, tap the picture to left-click. Rotate for the upper-left bezel key."
+                    )
+                )
+            }
             return (
                 mobileActionLabel("左上角 · 左键", "Upper-left · Left Click"),
                 mobileActionLabel(
@@ -1238,6 +1313,15 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeRightKey:
+            if isLive && !landscape {
+                return (
+                    mobileActionLabel("右键单击（竖屏 / 横屏）", "Right Click"),
+                    mobileActionLabel(
+                        "当前竖屏：双指轻点画面即右键。横屏后，左下角边缘解锁专属右键。",
+                        "In portrait, tap with two fingers to right-click. Rotate for the lower-left bezel key."
+                    )
+                )
+            }
             return (
                 mobileActionLabel("左下角 · 右键", "Lower-left · Right Click"),
                 mobileActionLabel(
@@ -1248,10 +1332,15 @@ struct RemoteTutorialOverlay: View {
         case .landscapeRightScroll:
             return (
                 mobileActionLabel("右侧 · 惯性滚轮", "Right Edge · Scroll"),
-                mobileActionLabel(
-                    "沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。",
-                    "Slide along the right bezel for 120 Hz inertia scrolling."
-                )
+                isLive && !landscape
+                    ? mobileActionLabel(
+                        "沿画面右侧边缘上下滑即可 120 Hz 惯性滚动，轻触即停；横屏时扩展至右侧边框。",
+                        "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape."
+                    )
+                    : mobileActionLabel(
+                        "沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。",
+                        "Slide along the right bezel for 120 Hz inertia scrolling."
+                    )
             )
         case .gestureZoomAndDrag:
             return (
@@ -1390,7 +1479,7 @@ struct RemoteTutorialOverlay: View {
                 .offset(x: bezel, y: 9)
 
             // Interactive central action button on canvas steps
-            if step.isOpenCanvasStep {
+            if step.isOpenCanvas(landscape: true) {
                 Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
                     VStack(spacing: 4) {
                         Image(systemName: step == .gestureThreeFinger ? "keyboard" : (step == .gestureZoomAndDrag ? "arrow.up.left.and.arrow.down.right" : "hand.tap"))

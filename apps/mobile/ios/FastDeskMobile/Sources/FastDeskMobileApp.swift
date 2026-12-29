@@ -1,4 +1,41 @@
 import SwiftUI
+import UIKit
+
+final class AppOrientationDelegate: NSObject, UIApplicationDelegate {
+    static var allowedOrientations: UIInterfaceOrientationMask = .allButUpsideDown
+
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        Self.allowedOrientations
+    }
+
+    @MainActor
+    static func restorePortraitIfNeeded(forcedLandscape: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
+              scene.interfaceOrientation.isLandscape else { return }
+        // Keep natural landscape Home when Rotation Lock is OFF and the user is holding the phone sideways.
+        if !forcedLandscape && UIDevice.current.orientation.isLandscape {
+            return
+        }
+        allowedOrientations = .portrait
+        for window in scene.windows {
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            allowedOrientations = .allButUpsideDown
+            for activeScene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+                for window in activeScene.windows {
+                    window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            }
+        }
+    }
+}
 
 private struct ActiveSession: Identifiable {
     let id = UUID()
@@ -10,6 +47,7 @@ private struct ActiveSession: Identifiable {
 
 @main
 struct FastDeskMobileApp: App {
+    @UIApplicationDelegateAdaptor(AppOrientationDelegate.self) private var appDelegate
     @AppStorage("fd_theme_preference") private var themeRaw: String = ThemePreference.system.rawValue
     @AppStorage("fd_workspace_passphrase") private var storedPassphrase: String = ""
     @AppStorage("fd_workspace_rendezvous") private var storedRendezvous: String = ""
@@ -111,6 +149,7 @@ struct FastDeskMobileApp: App {
             }
             .preferredColorScheme(themePreference.wrappedValue.colorScheme)
             .onAppear {
+                UIDevice.current.beginGeneratingDeviceOrientationNotifications()
                 devices.connectGuest = { peer, guest in
                     guard activeSession == nil else { return }
                     let tunnel = TunnelConnectionInfo(session_id: 0, peer_endpoint_id: peer.endpoint_id, link_mode: "guest",
