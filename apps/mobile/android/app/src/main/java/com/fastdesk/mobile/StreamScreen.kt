@@ -3056,7 +3056,9 @@ fun StreamScreen(
         }
     }
     if (showTutorial && overview == null && panel == null) {
-        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = canShowAllDisplays, avoidTopTrailing = micActive)
+        val showAllForTutorial = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+            (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
+        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = micActive)
         Box(Modifier.fillMaxSize().zIndex(250f)) {
             RemoteTutorialOverlay(
                 liveDock = tutorialDock,
