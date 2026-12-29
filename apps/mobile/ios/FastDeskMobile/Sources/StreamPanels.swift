@@ -45,11 +45,15 @@ struct StreamDock: View {
     @ViewBuilder
     private var dockItems: some View {
         cascaded(0) {
-            panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
+            panel(.display, "display", mobileActionLabel("显示", "Display"))
+                .disabled(!ready)
+                .tutorialAnchor("dock.display")
         }
         cascaded(1) {
             item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
-                .disabled(!ready).accessibilityIdentifier("stream.rotate")
+                .disabled(!ready)
+                .tutorialAnchor("dock.rotate")
+                .accessibilityIdentifier("stream.rotate")
         }
         cascaded(2) {
             Button { press { toggle(.controls) } } label: {
@@ -58,6 +62,7 @@ struct StreamDock: View {
                     .font(.system(size: landscape ? 16 : 20, weight: .medium))
                     .frame(width: circleSize, height: circleSize)
                     .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
+                    .tutorialAnchor("dock.controls")
                     .foregroundStyle(open == .controls ? Color.white : Color.primary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
@@ -67,11 +72,15 @@ struct StreamDock: View {
             .accessibilityAddTraits(open == .controls ? .isSelected : [])
         }
         cascaded(3) {
-            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
+            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input"))
+                .disabled(!ready)
+                .tutorialAnchor("dock.input")
         }
         cascaded(4) {
             item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
-                .disabled(!ready).accessibilityIdentifier("stream.keyboard")
+                .disabled(!ready)
+                .tutorialAnchor("dock.keyboard")
+                .accessibilityIdentifier("stream.keyboard")
         }
     }
 

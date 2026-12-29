@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -57,7 +59,9 @@ internal enum class StreamPanel(private val zh: String, private val en: String) 
 @Composable
 internal fun StreamDock(
     landscape: Boolean, ready: Boolean, open: StreamPanel?, toggle: (StreamPanel) -> Unit,
-    rotate: () -> Unit, keyboard: () -> Unit, modifier: Modifier = Modifier
+    rotate: () -> Unit, keyboard: () -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val scheme = MaterialTheme.colorScheme
@@ -79,7 +83,9 @@ internal fun StreamDock(
         val active = open == StreamPanel.CONTROLS
         val circleMax = if (landscape) 36.dp else 48.dp
         Box(slot, contentAlignment = Alignment.Center) {
-            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f).clip(CircleShape)
+            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f)
+                .onGloballyPositioned { onAnchor("dock.controls", it) }
+                .clip(CircleShape)
                 .background(if (active) scheme.primary else scheme.onSurface.copy(alpha = .12f))
                 .clickable(role = Role.Button) { press { toggle(StreamPanel.CONTROLS) } }
                 .semantics { contentDescription = StreamPanel.CONTROLS.title; selected = active },
@@ -89,11 +95,11 @@ internal fun StreamDock(
         }
     }
     val items: @Composable (Modifier) -> Unit = { slot ->
-        item(slot, Icons.Outlined.DesktopWindows, StreamPanel.DISPLAY.title, open == StreamPanel.DISPLAY) { toggle(StreamPanel.DISPLAY) }
-        item(slot, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
+        item(slot.onGloballyPositioned { onAnchor("dock.display", it) }, Icons.Outlined.DesktopWindows, StreamPanel.DISPLAY.title, open == StreamPanel.DISPLAY) { toggle(StreamPanel.DISPLAY) }
+        item(slot.onGloballyPositioned { onAnchor("dock.rotate", it) }, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
         center(slot)
-        item(slot, Icons.Outlined.TouchApp, StreamPanel.INPUT.title, open == StreamPanel.INPUT) { toggle(StreamPanel.INPUT) }
-        item(slot, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
+        item(slot.onGloballyPositioned { onAnchor("dock.input", it) }, Icons.Outlined.TouchApp, StreamPanel.INPUT.title, open == StreamPanel.INPUT) { toggle(StreamPanel.INPUT) }
+        item(slot.onGloballyPositioned { onAnchor("dock.keyboard", it) }, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
     }
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current

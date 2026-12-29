@@ -59,7 +59,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v3.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v4.completed"
 }
 
 /** Live observable state & interaction tokens wired from StreamScreen so the interactive
@@ -80,7 +80,8 @@ internal data class TutorialLiveContext(
     val rightClickToken: Int,
     val scrollToken: Int,
     val filterToken: Int,
-    val keyboardToken: Int
+    val keyboardToken: Int,
+    val measuredFrames: Map<String, Rect> = emptyMap()
 )
 
 private enum class TutorialStep {
@@ -396,20 +397,24 @@ private fun LiveInteractiveOverlay(
                 step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS
             )
         val prefW = when {
-            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(620f, wDp - 40f)
-            step == TutorialStep.GESTURES_AND_DONE -> minOf(440f, wDp - 28f)
-            step == TutorialStep.WELCOME && landscape -> minOf(390f, wDp - 48f)
-            step == TutorialStep.WELCOME -> minOf(360f, wDp - 36f)
-            landscape -> minOf(if (hasOpenPanel) 330f else 372f, maxOf(230f, wDp * 0.42f))
-            else -> minOf(400f, wDp - 28f)
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(470f, wDp * 0.54f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(326f, wDp - 44f)
+            step == TutorialStep.WELCOME -> minOf(280f, wDp - 68f)
+            landscape -> minOf(264f, maxOf(214f, wDp * 0.29f))
+            else -> minOf(286f, wDp - 68f)
         }
         val prefH = when {
-            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(306f, hDp - 72f)
-            step == TutorialStep.GESTURES_AND_DONE -> minOf(510f, hDp - 110f)
-            step == TutorialStep.WELCOME && landscape -> minOf(210f, hDp - 80f)
-            step == TutorialStep.WELCOME -> 224f
-            landscape -> minOf(if (hasOpenPanel) 248f else 226f, maxOf(168f, hDp * 0.68f))
-            else -> minOf(if (hasOpenPanel) 196f else 230f, maxOf(162f, hDp * 0.30f))
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(268f, hDp - 76f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(430f, hDp - 110f)
+            step == TutorialStep.WELCOME -> 138f
+            landscape -> {
+                val baseH = if ((step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS) && hasOpenPanel) 192f else if (hasOpenPanel) 176f else 132f
+                minOf(baseH, maxOf(124f, hDp * 0.60f))
+            }
+            else -> {
+                val baseH = if ((step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS) && hasOpenPanel) 172f else if (hasOpenPanel) 156f else 128f
+                minOf(baseH, maxOf(120f, hDp * 0.24f))
+            }
         }
         val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, arrowTargets.map { it.rect }, prefW, prefH)
         val arrows = arrowTargets.map { TutorialCardLayout.arrowAnchor(cardRect, it.rect, it.slotOffset) }
@@ -449,7 +454,15 @@ private fun LiveInteractiveOverlay(
             arrows.forEach { drawMinimalArrow(this, it, progress, pulse) }
         }
 
-        // Top progress + skip chrome
+        // Top progress + skip chrome (clears bezels & top-right All Displays button)
+        val leftClear = if (landscape) maxOf(safeLeft + 8f, dock.leftBezel + 10f) else maxOf(14f, safeLeft + 8f)
+        val baseTrail = if (landscape) maxOf(safeRight + 8f, dock.rightBezel + 10f) else maxOf(14f, safeRight + 8f)
+        val allBtn = ctx.measuredFrames["dock.allDisplays"] ?: dock.allDisplays
+        val rightClear = if (allBtn != null && allBtn.top < 72f && allBtn.right > wDp - 120f) {
+            maxOf(baseTrail, (wDp - allBtn.left) + 10f)
+        } else {
+            baseTrail
+        }
         TopChrome(
             stepIndex = stepIndex,
             total = total,
@@ -459,8 +472,8 @@ private fun LiveInteractiveOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = maxOf(14f, safeLeft + 8f).dp,
-                    end = maxOf(14f, safeRight + 8f).dp,
+                    start = leftClear.dp,
+                    end = rightClear.dp,
                     top = maxOf(8f, safeTop + 4f).dp
                 )
         )
@@ -497,94 +510,75 @@ private fun liveTargets(
     w: Float,
     h: Float,
     step: TutorialStep
-): List<TutorialTarget> = when (step) {
-    TutorialStep.WELCOME, TutorialStep.GESTURES_AND_DONE -> emptyList()
-    TutorialStep.OPEN_INPUT -> dock.barItemRect(3, landscape)?.let {
-        listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
-    } ?: dock.fold?.let {
-        listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
-    } ?: emptyList()
-
-    TutorialStep.SWITCH_INPUT_MODE -> if (ctx.panel == StreamPanel.INPUT) {
-        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = false, isInput = true), 24f))
-    } else {
-        dock.barItemRect(3, landscape)?.let {
-            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
-        } ?: dock.fold?.let {
-            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
-        } ?: emptyList()
+): List<TutorialTarget> {
+    val m = ctx.measuredFrames
+    fun rectTarget(key: String, fallback: Rect?, inset: Float = -2f, corner: Float = 14f): List<TutorialTarget> {
+        val r = m[key] ?: fallback ?: return emptyList()
+        return listOf(TutorialTarget(Rect(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset), corner))
     }
-
-    TutorialStep.TRY_LEFT_CLICK -> when {
-        landscape && dock.leftKey != null -> listOf(TutorialTarget(dock.leftKey, 10f, slotOffset = -12f))
-        landscape -> listOf(TutorialTarget(Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -12f))
-        ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
-            val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
-            val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
-            val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
-            listOf(TutorialTarget(Rect(12f, y, 12f + halfW, y + stripH), 14f, slotOffset = -14f))
+    fun circleTarget(key: String, fallback: Rect?, inset: Float = -3f): List<TutorialTarget> {
+        val r = m[key] ?: fallback ?: return emptyList()
+        val box = Rect(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset)
+        return listOf(TutorialTarget(box, minOf(box.width, box.height) * 0.5f))
+    }
+    fun panelTarget(isDisplay: Boolean, isInput: Boolean): List<TutorialTarget> {
+        val r = m["panel.open"] ?: TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = isDisplay, isInput = isInput)
+        return listOf(TutorialTarget(r, 24f))
+    }
+    return when (step) {
+        TutorialStep.WELCOME, TutorialStep.GESTURES_AND_DONE -> emptyList()
+        TutorialStep.OPEN_INPUT -> if (landscape && ctx.dockFolded) circleTarget("dock.orb", dock.fold) else rectTarget("dock.input", dock.barItemRect(3, landscape))
+        TutorialStep.SWITCH_INPUT_MODE -> when {
+            ctx.panel == StreamPanel.INPUT -> panelTarget(isDisplay = false, isInput = true)
+            landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
+            else -> rectTarget("dock.input", dock.barItemRect(3, landscape))
         }
-        else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
-    }
-
-    TutorialStep.TRY_RIGHT_CLICK -> when {
-        landscape && dock.rightKey != null -> listOf(TutorialTarget(dock.rightKey, 10f, slotOffset = 12f))
-        landscape -> listOf(TutorialTarget(Rect(0f, h * 0.5f, maxOf(44f, dock.leftBezel), h), 10f, slotOffset = 12f))
-        ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
-            val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
-            val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
-            val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
-            listOf(TutorialTarget(Rect(12f + halfW + 8f, y, 12f + halfW * 2f + 8f, y + stripH), 14f, slotOffset = 14f))
+        TutorialStep.TRY_LEFT_CLICK -> when {
+            landscape -> listOf(TutorialTarget(m["bezel.leftKey"] ?: dock.leftKey ?: Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -10f))
+            ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
+                val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
+                val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
+                val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
+                listOf(TutorialTarget(Rect(12f, y, 12f + halfW, y + stripH), 14f, slotOffset = -12f))
+            }
+            else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
         }
-        else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
-    }
-
-    TutorialStep.TRY_EDGE_SCROLL -> when {
-        landscape && dock.rightScroll != null -> listOf(TutorialTarget(dock.rightScroll, 10f, showScrollDot = true))
-        landscape -> listOf(TutorialTarget(Rect(w - maxOf(44f, dock.rightBezel), 0f, w, h), 10f, showScrollDot = true))
-        else -> {
-            val stripH = minOf(210f, maxOf(110f, dock.canvas.height * 0.34f))
-            val x = maxOf(12f, dock.canvas.right - 42f)
-            val y = maxOf(dock.canvas.top + 20f, dock.canvas.bottom - stripH - 12f)
-            listOf(TutorialTarget(Rect(x, y, x + 34f, y + stripH), 14f, showScrollDot = true))
+        TutorialStep.TRY_RIGHT_CLICK -> when {
+            landscape -> listOf(TutorialTarget(m["bezel.rightKey"] ?: dock.rightKey ?: Rect(0f, h * 0.5f, maxOf(44f, dock.leftBezel), h), 10f, slotOffset = 10f))
+            ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
+                val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
+                val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
+                val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
+                listOf(TutorialTarget(Rect(12f + halfW + 8f, y, 12f + halfW * 2f + 8f, y + stripH), 14f, slotOffset = 12f))
+            }
+            else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
         }
-    }
-
-    TutorialStep.TRY_PINCH_ZOOM -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
-
-    TutorialStep.OPEN_DISPLAY -> dock.barItemRect(0, landscape)?.let {
-        listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
-    } ?: dock.fold?.let {
-        listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
-    } ?: emptyList()
-
-    TutorialStep.TRY_DISPLAY_LOOK -> if (ctx.panel == StreamPanel.DISPLAY) {
-        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = true, isInput = false), 24f))
-    } else {
-        dock.barItemRect(0, landscape)?.let {
-            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
-        } ?: dock.fold?.let {
-            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
-        } ?: emptyList()
-    }
-
-    TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> if (ctx.panel == StreamPanel.CONTROLS) {
-        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = false, isInput = false), 24f))
-    } else {
-        dock.barItemRect(2, landscape)?.let {
-            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 22f))
-        } ?: dock.fold?.let {
-            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
-        } ?: emptyList()
-    }
-
-    TutorialStep.ORB_AND_DISPLAYS -> when {
-        dock.allDisplays != null -> listOf(TutorialTarget(Rect(dock.allDisplays.left - 4f, dock.allDisplays.top - 4f, dock.allDisplays.right + 4f, dock.allDisplays.bottom + 4f), 26f))
-        landscape && dock.fold != null -> listOf(TutorialTarget(Rect(dock.fold.left - 4f, dock.fold.top - 4f, dock.fold.right + 4f, dock.fold.bottom + 4f), 26f))
-        dock.barItemRect(1, landscape) != null -> dock.barItemRect(1, landscape)!!.let {
-            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
+        TutorialStep.TRY_EDGE_SCROLL -> when {
+            landscape -> listOf(TutorialTarget(m["bezel.rightScroll"] ?: dock.rightScroll ?: Rect(w - maxOf(44f, dock.rightBezel), 0f, w, h), 10f, showScrollDot = true))
+            else -> {
+                val stripH = minOf(210f, maxOf(110f, dock.canvas.height * 0.34f))
+                val x = maxOf(12f, dock.canvas.right - 42f)
+                val y = maxOf(dock.canvas.top + 20f, dock.canvas.bottom - stripH - 12f)
+                listOf(TutorialTarget(Rect(x, y, x + 34f, y + stripH), 14f, showScrollDot = true))
+            }
         }
-        else -> emptyList()
+        TutorialStep.TRY_PINCH_ZOOM -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
+        TutorialStep.OPEN_DISPLAY -> if (landscape && ctx.dockFolded) circleTarget("dock.orb", dock.fold) else rectTarget("dock.display", dock.barItemRect(0, landscape))
+        TutorialStep.TRY_DISPLAY_LOOK -> when {
+            ctx.panel == StreamPanel.DISPLAY -> panelTarget(isDisplay = true, isInput = false)
+            landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
+            else -> rectTarget("dock.display", dock.barItemRect(0, landscape))
+        }
+        TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> when {
+            ctx.panel == StreamPanel.CONTROLS -> panelTarget(isDisplay = false, isInput = false)
+            landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
+            else -> circleTarget("dock.controls", dock.barItemRect(2, landscape))
+        }
+        TutorialStep.ORB_AND_DISPLAYS -> when {
+            (m["dock.allDisplays"] ?: dock.allDisplays) != null -> circleTarget("dock.allDisplays", dock.allDisplays)
+            landscape && (m["dock.orb"] ?: dock.fold) != null -> circleTarget("dock.orb", dock.fold)
+            else -> rectTarget("dock.rotate", dock.barItemRect(1, landscape))
+        }
     }
 }
 
@@ -653,13 +647,14 @@ private fun GuideCard(
     val waiting = isWaitingAction(step, ctx, dock, landscape, isLive)
     val scheme = MaterialTheme.colorScheme
 
+    val cardShape = RoundedRectangleShape(18.dp)
     Column(
         modifier
-            .clip(Corner.large)
+            .clip(cardShape)
             .background(scheme.surface.copy(alpha = 0.94f))
-            .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), Corner.large)
-            .padding(if (compact) 12.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+            .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
+            .padding(if (compact) 11.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(

@@ -2,7 +2,30 @@ import SwiftUI
 import UIKit
 
 enum RemoteTutorial {
-    static let completedKey = "remote.tutorial.v3.completed"
+    static let completedKey = "remote.tutorial.v4.completed"
+}
+
+/// Collects real rendered view frames in the `"streamStage"` coordinate space so
+/// tutorial cutouts and hairline arrows lock dead-center to 0.0 pt onto every control.
+struct TutorialAnchorFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+extension View {
+    func tutorialAnchor(_ id: String) -> some View {
+        background(
+            GeometryReader { g in
+                let f = g.frame(in: .named("streamStage"))
+                Color.clear.preference(
+                    key: TutorialAnchorFramesKey.self,
+                    value: (f.width > 0.5 && f.height > 0.5) ? [id: f] : [:]
+                )
+            }
+        )
+    }
 }
 
 /// Live observable state and interaction counters wired from `StreamView` so the
@@ -24,6 +47,7 @@ struct TutorialLiveContext: Equatable {
     var scrollToken: Int
     var filterToken: Int
     var keyboardToken: Int
+    var measuredFrames: [String: CGRect] = [:]
 }
 
 private enum TutorialStep: Int, CaseIterable {
@@ -58,8 +82,13 @@ private struct EvenOddCutoutShape: Shape {
         var path = Path()
         path.addRect(rect)
         for (target, radius) in rects {
-            let clamped = min(radius, min(target.width, target.height) * 0.5)
-            path.addRoundedRect(in: target, cornerSize: CGSize(width: clamped, height: clamped))
+            let maxR = min(target.width, target.height) * 0.5
+            if radius >= maxR - 0.5 {
+                path.addEllipse(in: target)
+            } else {
+                let clamped = min(radius, maxR)
+                path.addRoundedRect(in: target, cornerSize: CGSize(width: clamped, height: clamped), style: .circular)
+            }
         }
         return path
     }
@@ -152,6 +181,7 @@ struct RemoteTutorialOverlay: View {
     let landscape: Bool
     var safeEdges: EdgeInsets = EdgeInsets()
     var liveContext: TutorialLiveContext? = nil
+    var initialStep: Int = 0
     var onClosePanel: () -> Void = {}
     var onSelectFullTrackpad: () -> Void = {}
     let onFinish: () -> Void
@@ -189,23 +219,31 @@ struct RemoteTutorialOverlay: View {
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     var body: some View {
-        GeometryReader { proxy in
-            let useLive = liveDock != nil && liveContext != nil && liveSize.width > 1 && liveSize.height > 1
-            let resolvedEdges = EdgeInsets(
-                top: max(safeEdges.top, proxy.safeAreaInsets.top),
-                leading: max(safeEdges.leading, proxy.safeAreaInsets.leading),
-                bottom: max(safeEdges.bottom, proxy.safeAreaInsets.bottom),
-                trailing: max(safeEdges.trailing, proxy.safeAreaInsets.trailing)
-            )
+        // CRITICAL: Never wrap live mode in GeometryReader — SwiftUI shifts GeometryReader by
+        // safeAreaInsets (~62 pt on Dynamic Island), drifting every cutout off its real button.
+        let useLive = liveDock != nil && liveContext != nil && liveSize.width > 1 && liveSize.height > 1
+        Group {
             if useLive, let dock = liveDock, let ctx = liveContext {
-                liveBody(dock: dock, ctx: ctx, size: liveSize, edges: resolvedEdges)
+                liveBody(dock: dock, ctx: ctx, size: liveSize, edges: safeEdges)
+                    .frame(width: liveSize.width, height: liveSize.height, alignment: .topLeading)
             } else {
-                previewBody(in: proxy.size, edges: resolvedEdges)
+                GeometryReader { proxy in
+                    let resolvedEdges = EdgeInsets(
+                        top: max(safeEdges.top, proxy.safeAreaInsets.top),
+                        leading: max(safeEdges.leading, proxy.safeAreaInsets.leading),
+                        bottom: max(safeEdges.bottom, proxy.safeAreaInsets.bottom),
+                        trailing: max(safeEdges.trailing, proxy.safeAreaInsets.trailing)
+                    )
+                    previewBody(in: proxy.size, edges: resolvedEdges)
+                }
             }
         }
         .statusBarHidden(liveDock != nil)
         .dynamicTypeSize(...DynamicTypeSize.large)
         .onAppear {
+            if initialStep > 0 && stepIndex == 0 && initialStep < TutorialStep.total {
+                stepIndex = initialStep
+            }
             captureBaselines()
             triggerStepAnimation()
             if !reduceMotion {
@@ -435,15 +473,25 @@ struct RemoteTutorialOverlay: View {
                         .allowsHitTesting(false)
                 }
 
-                // Hairline white borders around active cutouts (no neon glow).
+                // Hairline white borders around active cutouts (no neon glow, true circles when round).
                 ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
                     if !target.isCanvas {
-                        RoundedRectangle(cornerRadius: target.cornerRadius, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.88), lineWidth: 1.5)
-                            .shadow(color: .black.opacity(0.35), radius: 3)
-                            .frame(width: max(8, target.rect.width), height: max(8, target.rect.height))
-                            .offset(x: target.rect.minX, y: target.rect.minY)
-                            .allowsHitTesting(false)
+                        let isRound = target.cornerRadius >= min(target.rect.width, target.rect.height) * 0.5 - 0.5
+                        Group {
+                            if isRound {
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5)
+                            } else {
+                                RoundedRectangle(cornerRadius: target.cornerRadius, style: .circular)
+                                    .strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5)
+                            }
+                        }
+                        .shadow(color: .black.opacity(0.35), radius: 3)
+                        .frame(width: max(8, target.rect.width), height: max(8, target.rect.height))
+                        .padding(.leading, target.rect.minX)
+                        .padding(.top, target.rect.minY)
+                        .frame(width: size.width, height: size.height, alignment: .topLeading)
+                        .allowsHitTesting(false)
                     }
                     if target.showScrollDot {
                         let span = min(76, max(18, target.rect.height * 0.28))
@@ -452,6 +500,7 @@ struct RemoteTutorialOverlay: View {
                             .frame(width: 8, height: 8)
                             .shadow(color: .black.opacity(0.35), radius: 2)
                             .position(x: target.rect.midX, y: target.rect.midY + scrollOffset * span)
+                            .frame(width: size.width, height: size.height, alignment: .topLeading)
                             .allowsHitTesting(false)
                     }
                 }
@@ -459,15 +508,18 @@ struct RemoteTutorialOverlay: View {
                 // Minimal curved white hairline arrows connecting card to active controls.
                 ForEach(Array(arrows.enumerated()), id: \.offset) { _, arrow in
                     MinimalCurvedArrowView(arrow: arrow, progress: arrowProgress, pulse: pulse)
+                        .frame(width: size.width, height: size.height, alignment: .topLeading)
                 }
 
-                // Compact top chrome: progress line + skip button.
-                topChrome(edges: edges, width: size.width, compact: landscape)
+                // Compact top chrome: avoids top-right All Displays button & left/right bezels.
+                topChrome(dock: dock, ctx: ctx, edges: edges, width: size.width, compact: landscape)
 
-                // Restrained frosted Apple guide card positioned strictly outside all cutouts.
+                // Sleek Apple popover guide card positioned strictly outside all cutouts.
                 guideCard(ctx: ctx, compact: landscape, isLive: true)
                     .frame(width: cardRect.width, height: cardRect.height)
-                    .offset(x: cardRect.minX, y: cardRect.minY)
+                    .padding(.leading, cardRect.minX)
+                    .padding(.top, cardRect.minY)
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
         )
@@ -476,85 +528,80 @@ struct RemoteTutorialOverlay: View {
     private func preferredLiveCardSize(step: TutorialStep, ctx: TutorialLiveContext?, size: CGSize, landscape: Bool) -> CGSize {
         if step == .gesturesAndDone {
             return landscape
-                ? CGSize(width: min(620, size.width - 40), height: min(306, size.height - 72))
-                : CGSize(width: min(440, size.width - 28), height: min(510, size.height - 110))
+                ? CGSize(width: min(470, size.width * 0.54), height: min(268, size.height - 76))
+                : CGSize(width: min(326, size.width - 44), height: min(430, size.height - 110))
         }
         if step == .welcome {
-            return landscape
-                ? CGSize(width: min(390, size.width - 48), height: min(210, size.height - 80))
-                : CGSize(width: min(360, size.width - 36), height: 224)
+            return CGSize(width: min(280, size.width - 68), height: 138)
         }
         let hasOpenPanel = ctx?.panel != nil && (step == .switchInputMode || step == .tryDisplayLook || step == .openAndExploreControls)
         if landscape {
-            let maxW = min(hasOpenPanel ? 330 : 372, max(230, size.width * 0.42))
-            let maxH = min(hasOpenPanel ? 248 : 226, max(168, size.height * 0.68))
-            return CGSize(width: maxW, height: maxH)
+            let maxW = min(264, max(214, size.width * 0.29))
+            let baseH: CGFloat = (step == .tryDisplayLook || step == .openAndExploreControls) && hasOpenPanel ? 192 : (hasOpenPanel ? 176 : 132)
+            return CGSize(width: maxW, height: min(baseH, max(124, size.height * 0.60)))
         }
-        let maxW = min(400, size.width - 28)
-        let maxH = min(hasOpenPanel ? 196 : 230, max(162, size.height * 0.30))
-        return CGSize(width: maxW, height: maxH)
+        let maxW = min(286, size.width - 68)
+        let baseH: CGFloat = (step == .tryDisplayLook || step == .openAndExploreControls) && hasOpenPanel ? 172 : (hasOpenPanel ? 156 : 128)
+        return CGSize(width: maxW, height: min(baseH, max(120, size.height * 0.24)))
     }
 
     private func liveTargets(dock: DockLayout, ctx: TutorialLiveContext, size: CGSize, edges: EdgeInsets) -> [TutorialTarget] {
         let w = size.width
         let h = size.height
+        let m = ctx.measuredFrames
+        func rectTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -2, radius: CGFloat = 14) -> [TutorialTarget] {
+            guard let r = m[key] ?? fallback else { return [] }
+            let box = r.insetBy(dx: inset, dy: inset)
+            return [TutorialTarget(rect: box, cornerRadius: radius, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+        }
+        func circleTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -3) -> [TutorialTarget] {
+            guard let r = m[key] ?? fallback else { return [] }
+            let box = r.insetBy(dx: inset, dy: inset)
+            return [TutorialTarget(rect: box, cornerRadius: min(box.width, box.height) * 0.5, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+        }
+        func panelTarget(isDisplay: Bool, isInput: Bool) -> [TutorialTarget] {
+            let r = m["panel.open"] ?? TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: isDisplay, isInput: isInput)
+            return [TutorialTarget(rect: r, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+        }
+
         switch step {
         case .welcome, .gesturesAndDone:
             return []
         case .openInput:
-            if let item = dock.barItemRect(index: 3, landscape: landscape) {
-                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            if let fold = dock.fold {
-                return [TutorialTarget(rect: fold.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return []
+            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.input", fallback: dock.barItemRect(index: 3, landscape: landscape))
         case .switchInputMode:
-            if ctx.panel == .input {
-                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: false, isInput: true)
-                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            if let item = dock.barItemRect(index: 3, landscape: landscape) {
-                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+            if ctx.panel == .input { return panelTarget(isDisplay: false, isInput: true) }
+            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.input", fallback: dock.barItemRect(index: 3, landscape: landscape))
         case .tryLeftClick:
-            if landscape, let key = dock.leftKey {
-                return [TutorialTarget(rect: key, cornerRadius: 10, slotOffset: -12, showScrollDot: false, isCanvas: false)]
-            }
             if landscape {
-                let bezelW = max(44, dock.leftBezel)
-                return [TutorialTarget(rect: CGRect(x: 0, y: 0, width: bezelW, height: h * 0.5), cornerRadius: 10, slotOffset: -12, showScrollDot: false, isCanvas: false)]
+                let r = m["bezel.leftKey"] ?? dock.leftKey ?? CGRect(x: 0, y: 0, width: max(44, dock.leftBezel), height: h * 0.5)
+                return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: -10, showScrollDot: false, isCanvas: false)]
             }
             if ctx.touchMode == .trackpadRelative {
                 let stripH = min(56, max(42, dock.canvas.height * 0.12))
                 let y = max(dock.canvas.minY + 12, dock.canvas.maxY - stripH - 4)
                 let halfW = max(48, (dock.canvas.width - 24 - 8) * 0.5)
-                return [TutorialTarget(rect: CGRect(x: 12, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: -14, showScrollDot: false, isCanvas: false)]
+                return [TutorialTarget(rect: CGRect(x: 12, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: -12, showScrollDot: false, isCanvas: false)]
             }
             return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
         case .tryRightClick:
-            if landscape, let rkey = dock.rightKey {
-                return [TutorialTarget(rect: rkey, cornerRadius: 10, slotOffset: 12, showScrollDot: false, isCanvas: false)]
-            }
             if landscape {
-                let bezelW = max(44, dock.leftBezel)
-                return [TutorialTarget(rect: CGRect(x: 0, y: h * 0.5, width: bezelW, height: h * 0.5), cornerRadius: 10, slotOffset: 12, showScrollDot: false, isCanvas: false)]
+                let r = m["bezel.rightKey"] ?? dock.rightKey ?? CGRect(x: 0, y: h * 0.5, width: max(44, dock.leftBezel), height: h * 0.5)
+                return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 10, showScrollDot: false, isCanvas: false)]
             }
             if ctx.touchMode == .trackpadRelative {
                 let stripH = min(56, max(42, dock.canvas.height * 0.12))
                 let y = max(dock.canvas.minY + 12, dock.canvas.maxY - stripH - 4)
                 let halfW = max(48, (dock.canvas.width - 24 - 8) * 0.5)
-                return [TutorialTarget(rect: CGRect(x: 12 + halfW + 8, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: 14, showScrollDot: false, isCanvas: false)]
+                return [TutorialTarget(rect: CGRect(x: 12 + halfW + 8, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: 12, showScrollDot: false, isCanvas: false)]
             }
             return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
         case .tryEdgeScroll:
-            if landscape, let strip = dock.rightScroll {
-                return [TutorialTarget(rect: strip, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
-            }
             if landscape {
-                let bezelW = max(44, dock.rightBezel)
-                return [TutorialTarget(rect: CGRect(x: w - bezelW, y: 0, width: bezelW, height: h), cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
+                let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
+                return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
             }
             let stripH = min(210, max(110, dock.canvas.height * 0.34))
             let rect = CGRect(x: max(12, dock.canvas.maxX - 42), y: max(dock.canvas.minY + 20, dock.canvas.maxY - stripH - 12), width: 34, height: stripH)
@@ -562,47 +609,37 @@ struct RemoteTutorialOverlay: View {
         case .tryPinchZoom:
             return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
         case .openDisplay:
-            if let item = dock.barItemRect(index: 0, landscape: landscape) {
-                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: landscape))
         case .tryDisplayLook:
-            if ctx.panel == .display {
-                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: true, isInput: false)
-                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            if let item = dock.barItemRect(index: 0, landscape: landscape) {
-                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+            if ctx.panel == .display { return panelTarget(isDisplay: true, isInput: false) }
+            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: landscape))
         case .openAndExploreControls:
-            if ctx.panel == .controls {
-                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: false, isInput: false)
-                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            if let item = dock.barItemRect(index: 2, landscape: landscape) {
-                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 22, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+            if ctx.panel == .controls { return panelTarget(isDisplay: false, isInput: false) }
+            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return circleTarget("dock.controls", fallback: dock.barItemRect(index: 2, landscape: landscape))
         case .orbAndDisplays:
-            if let all = dock.allDisplays {
-                return [TutorialTarget(rect: all.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            if let all = m["dock.allDisplays"] ?? dock.allDisplays {
+                return circleTarget("dock.allDisplays", fallback: all)
             }
-            if landscape, let fold = dock.fold {
-                return [TutorialTarget(rect: fold.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            if landscape, let fold = m["dock.orb"] ?? dock.fold {
+                return circleTarget("dock.orb", fallback: fold)
             }
-            if let rot = dock.barItemRect(index: 1, landscape: landscape) {
-                return [TutorialTarget(rect: rot.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
-            }
-            return []
+            return rectTarget("dock.rotate", fallback: dock.barItemRect(index: 1, landscape: landscape))
         }
     }
 
     // MARK: - Top Minimal Chrome
 
-    private func topChrome(edges: EdgeInsets, width: CGFloat, compact: Bool) -> some View {
-        let lead = max(14, edges.leading + 8)
-        let trail = max(14, edges.trailing + 8)
+    private func topChrome(dock: DockLayout, ctx: TutorialLiveContext, edges: EdgeInsets, width: CGFloat, compact: Bool) -> some View {
+        let leftClear = compact ? max(edges.leading + 8, dock.leftBezel + 10) : max(14, edges.leading + 8)
+        let baseTrail = compact ? max(edges.trailing + 8, dock.rightBezel + 10) : max(14, edges.trailing + 8)
+        let allBtn = ctx.measuredFrames["dock.allDisplays"] ?? dock.allDisplays
+        let rightClear: CGFloat = {
+            guard let b = allBtn, b.minY < 72 && b.maxX > width - 120 else { return baseTrail }
+            return max(baseTrail, (width - b.minX) + 10)
+        }()
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
                 ProgressView(value: Double(stepIndex + 1), total: Double(TutorialStep.total))
@@ -633,8 +670,10 @@ struct RemoteTutorialOverlay: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("tutorial.skip")
         }
-        .frame(width: max(120, width - lead - trail))
-        .offset(x: lead, y: max(8, edges.top + 4))
+        .frame(width: max(120, width - leftClear - rightClear))
+        .padding(.leading, leftClear)
+        .padding(.top, max(8, edges.top + 4))
+        .frame(width: width, height: 48 + max(8, edges.top + 4), alignment: .topLeading)
     }
 
     // MARK: - Restrained Apple Frosted Guide Card
@@ -642,13 +681,13 @@ struct RemoteTutorialOverlay: View {
     private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
         let copy = stepCopy(ctx: ctx, isLive: isLive)
         let isWaitingAction = isInteractiveWaiting(ctx: ctx, isLive: isLive)
-        let pad: CGFloat = compact ? 12 : 14
-        let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
+        let pad: CGFloat = compact ? 11 : 12
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
 
-        return VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-            HStack(spacing: 8) {
+        return VStack(alignment: .leading, spacing: compact ? 5 : 6) {
+            HStack(spacing: 6) {
                 Text(copy.title)
-                    .font((compact ? Font.subheadline : Font.headline).weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -656,15 +695,15 @@ struct RemoteTutorialOverlay: View {
                     Label(mobileActionLabel("已完成", "Done"), systemImage: "checkmark")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 } else if isWaitingAction {
                     HStack(spacing: 4) {
                         Circle()
                             .fill(Color.accentColor)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 5.5, height: 5.5)
                             .opacity(pulse ? 1.0 : 0.35)
                         Text(mobileActionLabel("请操作", "Try it"))
                             .font(.caption2.weight(.medium))
@@ -674,9 +713,9 @@ struct RemoteTutorialOverlay: View {
             }
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                VStack(alignment: .leading, spacing: 5) {
                     Text(copy.detail)
-                        .font(compact ? .caption : .subheadline)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -691,7 +730,7 @@ struct RemoteTutorialOverlay: View {
         .padding(pad)
         .remoteSurface(shape)
         .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.20), radius: 14, y: 6)
     }
 
     private func isInteractiveWaiting(ctx: TutorialLiveContext?, isLive: Bool) -> Bool {

@@ -73,6 +73,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -440,6 +442,17 @@ fun StreamScreen(
     var tutorialScrollToken by remember { mutableIntStateOf(0) }
     var tutorialFilterToken by remember { mutableIntStateOf(0) }
     var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val tutorialFrames = remember { mutableStateMapOf<String, Rect>() }
+    fun recordAnchor(key: String, coords: LayoutCoordinates) {
+        val root = rootCoords ?: return
+        if (!root.isAttached || !coords.isAttached) return
+        val box = root.localBoundingBoxOf(coords, clipBounds = false)
+        val d = density.density.coerceAtLeast(0.1f)
+        if (box.width > 1f && box.height > 1f) {
+            tutorialFrames[key] = Rect(box.left / d, box.top / d, box.right / d, box.bottom / d)
+        }
+    }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -2012,6 +2025,7 @@ fun StreamScreen(
             .fillMaxSize()
             .background(if (backdrop == StreamBackdrop.BLACK) Color.Black else MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
+            .onGloballyPositioned { rootCoords = it }
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
             .onFocusChanged { if (!it.hasFocus) releaseKeyboard() }
@@ -2893,6 +2907,7 @@ fun StreamScreen(
                         .offset(x = all.left.dp, y = all.top.dp)
                         .size(all.width.dp, all.height.dp)
                         .zIndex(20f)
+                        .onGloballyPositioned { recordAnchor("dock.allDisplays", it) }
                         .remoteSurface(CircleShape)
                         .clickable(role = Role.Button) {
                             rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -2984,7 +2999,8 @@ fun StreamScreen(
                     releaseTouches()
                     dockFolded = !dockFolded
                     prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
-                }
+                },
+                onAnchor = { key, coords -> recordAnchor(key, coords) }
             ) { kind ->
                 when (kind) {
                     StreamPanel.DISPLAY -> DisplayPanel(
@@ -3105,7 +3121,8 @@ fun StreamScreen(
                     rightClickToken = tutorialRightClickToken,
                     scrollToken = tutorialScrollToken,
                     filterToken = tutorialFilterToken,
-                    keyboardToken = tutorialKeyboardToken
+                    keyboardToken = tutorialKeyboardToken,
+                    measuredFrames = tutorialFrames.toMap()
                 ),
                 onClosePanel = { panel = null },
                 onSelectFullTrackpad = {
@@ -3366,6 +3383,7 @@ private fun BoxScope.StreamControls(
     rotate: () -> Unit,
     keyboard: () -> Unit,
     fold: () -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     content: @Composable (StreamPanel) -> Unit
 ) {
     val density = LocalDensity.current
@@ -3384,7 +3402,7 @@ private fun BoxScope.StreamControls(
     })
     if (!landscape) {
         dock.bar?.let { bar ->
-            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
+            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, onAnchor = onAnchor, modifier = placed(bar))
         }
     } else {
         val foldArea = expandedDock.fold
@@ -3420,6 +3438,7 @@ private fun BoxScope.StreamControls(
                         toggle = { choose(if (panel == it) null else it) },
                         rotate = rotate,
                         keyboard = keyboard,
+                        onAnchor = onAnchor,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -3472,6 +3491,7 @@ private fun BoxScope.StreamControls(
                         shape = CircleShape
                     }
                     .size(DockLayout.ORB_SIZE.dp)
+                    .onGloballyPositioned { onAnchor("dock.orb", it) }
                     .clip(CircleShape)
                     .remoteSurface(CircleShape)
                     .pointerInput(rootSizePx, bottomDp, folded) {
@@ -3562,7 +3582,8 @@ private fun BoxScope.StreamControls(
             key(kind) {
                 PanelSurface(
                     kind.title,
-                    modifier = if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier
+                    modifier = (if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier)
+                        .onGloballyPositioned { onAnchor("panel.open", it) }
                 ) {
                     content(kind)
                 }

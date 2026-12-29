@@ -1211,6 +1211,7 @@ struct StreamView: View {
     @State private var tutorialScrollToken = 0
     @State private var tutorialFilterToken = 0
     @State private var tutorialKeyboardToken = 0
+    @State private var tutorialFrames: [String: CGRect] = [:]
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
     @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
@@ -1474,7 +1475,8 @@ struct StreamView: View {
                         rightClickToken: tutorialRightClickToken,
                         scrollToken: tutorialScrollToken,
                         filterToken: tutorialFilterToken,
-                        keyboardToken: tutorialKeyboardToken
+                        keyboardToken: tutorialKeyboardToken,
+                        measuredFrames: tutorialFrames
                     ),
                     onClosePanel: { closePanel() },
                     onSelectFullTrackpad: {
@@ -1491,6 +1493,10 @@ struct StreamView: View {
             }
         }
         .frame(width: size.width, height: size.height)
+        .coordinateSpace(name: "streamStage")
+        .onPreferenceChange(TutorialAnchorFramesKey.self) { next in
+            if !next.isEmpty { tutorialFrames = next }
+        }
         .overlay(alignment: .center) {
             if reconnecting {
                 reconnectingBar
@@ -1611,11 +1617,13 @@ struct StreamView: View {
             }
             if streamHasVideo, let key = dock.leftKey {
                 SideMouseKey(button: 1, down: padLight.contains(.leftKey), padPlace: .sideLeftKey, isUpperHalf: true, backdrop: backdrop) { inputSession.canvas }
+                    .tutorialAnchor("bezel.leftKey")
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
             if streamHasVideo, let rkey = dock.rightKey {
                 SideMouseKey(button: 3, down: padLight.contains(.rightKey), padPlace: .sideRightKey, isUpperHalf: false, backdrop: backdrop) { inputSession.canvas }
+                    .tutorialAnchor("bezel.rightKey")
                     .modifier(Placed(rkey))
                     .allowsHitTesting(panel == nil)
             }
@@ -1629,6 +1637,7 @@ struct StreamView: View {
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
                     }
                 )
+                .tutorialAnchor("bezel.rightScroll")
                 .modifier(Placed(scrollBezel))
                 .allowsHitTesting(panel == nil)
             }
@@ -1652,6 +1661,7 @@ struct StreamView: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .tutorialAnchor("dock.allDisplays")
                 .modifier(Placed(allRect))
                 .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
                 .accessibilityIdentifier("stream.allDisplays")
@@ -1683,6 +1693,7 @@ struct StreamView: View {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 let displayMaxHeight = min(dock.panel.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
                 PanelSurface(maxHeight: panel == .display ? displayMaxHeight : nil) { content(of: panel, dock: dock, landscape: landscape) }
+                    .tutorialAnchor("panel.open")
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
                            alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
@@ -1773,6 +1784,7 @@ struct StreamView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .tutorialAnchor("dock.orb")
         .frame(width: orbSize, height: orbSize)
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
