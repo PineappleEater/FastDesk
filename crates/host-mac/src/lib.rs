@@ -140,6 +140,8 @@ extern "C" {
         sample_count: usize,
     );
     fn fd_host_mac_mic_stop();
+    fn fd_host_mac_mic_recover_stale();
+    fn fd_host_mac_input_prewarm();
 
     fn fd_host_mac_vdisplay_supported() -> bool;
     fn fd_host_mac_vdisplay_id() -> u32;
@@ -814,7 +816,11 @@ pub struct MacCoreBackend {
 impl MacCoreBackend {
     pub fn new(hostname: String) -> Self {
         #[cfg(target_os = "macos")]
-        let supports_444 = unsafe { fd_host_mac_probe_hevc444() };
+        let supports_444 = unsafe {
+            fd_host_mac_mic_recover_stale();
+            fd_host_mac_input_prewarm();
+            fd_host_mac_probe_hevc444()
+        };
         #[cfg(not(target_os = "macos"))]
         let supports_444 = false;
         Self {

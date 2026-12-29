@@ -103,6 +103,11 @@ static void ensure_cursor_visible_for_remote_motion(void) {
     sl->force_show(sl->cid);
 }
 
+void fd_host_mac_input_prewarm(void) {
+    (void)get_private_event_source();
+    (void)get_skylight_cursor();
+}
+
 static void get_main_display_bounds(double *out_x, double *out_y, double *out_w, double *out_h) {
     CGRect r = CGDisplayBounds(CGMainDisplayID());
     *out_x = r.origin.x;
