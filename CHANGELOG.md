@@ -4,6 +4,16 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-29
+
+### Fixed
+
+- Restored smooth, laptop-like two-finger scroll inertia on the landscape right scroll bezel and right-edge scroll strip across iOS and Android:
+  - Added a raw 120 Hz coalesced-touch `ScrollVelocityTracker` on iOS so sibling scroll bezels report accurate release velocity (with 65 ms pause damping, mid-stroke direction reversal handling, and consecutive flick velocity carry-over).
+  - Wired Android's `onScrollStrip` into `ScrollMomentum`, adopted native Android scroll friction, and added same-direction consecutive flick velocity carry-over.
+  - Tuned iOS deceleration to native `0.998` and aligned default `fullTrackpad` scroll speed to `1.0×` on both iOS and Android (preserving saved slider values).
+  - Added a sub-pixel scroll remainder accumulator on the macOS host (`mac_input.c`) to eliminate 1-pixel staircase stepping at the tail of inertia scrolls.
+
 ## [0.3.30] - 2026-12-29
 
 ### Added
