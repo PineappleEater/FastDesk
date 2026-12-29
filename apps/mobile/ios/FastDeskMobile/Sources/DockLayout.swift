@@ -442,12 +442,15 @@ enum TutorialCardLayout {
             (0.74, 0.82),
             (0.66, 0.72),
             (0.58, 0.64),
+            (0.48, 0.54),
         ]
         var globalBest: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)?
 
-        for (sw, sh) in scales {
-            let minCardW = min(180, safe.width)
-            let minCardH = min(110, safe.height)
+        for (passIdx, scale) in scales.enumerated() {
+            let (sw, sh) = scale
+            let isUltraCompact = passIdx == scales.count - 1
+            let minCardW = min(isUltraCompact ? 136 : 180, safe.width)
+            let minCardH = min(isUltraCompact ? 84 : 110, safe.height)
             let cw = min(safe.width, max(minCardW, baseW * sw))
             let ch = min(safe.height, max(minCardH, baseH * sh))
 
@@ -642,6 +645,30 @@ enum TutorialCardLayout {
         if abs(a.marginArea - b.marginArea) > 0.1 { return a.marginArea < b.marginArea }
         if abs(a.gapBonus - b.gapBonus) > 0.5 { return a.gapBonus < b.gapBonus }
         return a.dist < b.dist
+    }
+
+    /// Estimates the visible bounds of an open `PanelSurface` inside `dock.panel` so the interactive
+    /// tutorial card can sit cleanly opposite it with zero occlusion across phones and tablets.
+    static func estimatedOpenPanelRect(
+        dock: DockLayout,
+        landscape: Bool,
+        screenHeight: CGFloat,
+        isDisplay: Bool,
+        isInput: Bool
+    ) -> CGRect {
+        let p = dock.panel
+        let desiredH: CGFloat
+        if isDisplay {
+            desiredH = min(p.height, landscape ? 440 : min(460, max(320, screenHeight * 0.54)))
+        } else if isInput {
+            desiredH = min(p.height, landscape ? 310 : 340)
+        } else {
+            desiredH = min(p.height, landscape ? 340 : 390)
+        }
+        if landscape {
+            return CGRect(x: p.minX, y: p.minY, width: p.width, height: min(p.height, desiredH))
+        }
+        return CGRect(x: p.minX, y: max(p.minY, p.maxY - desiredH), width: p.width, height: min(p.height, desiredH))
     }
 }
 

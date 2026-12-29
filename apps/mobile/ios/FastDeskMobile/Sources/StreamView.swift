@@ -1206,6 +1206,11 @@ struct StreamView: View {
     @AppStorage("remote.dock.folded") private var dockFolded = false
     @AppStorage(RemoteTutorial.completedKey) private var tutorialCompleted = false
     @State private var showingTutorial = false
+    @State private var tutorialLeftClickToken = 0
+    @State private var tutorialRightClickToken = 0
+    @State private var tutorialScrollToken = 0
+    @State private var tutorialFilterToken = 0
+    @State private var tutorialKeyboardToken = 0
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
     @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
@@ -1256,7 +1261,7 @@ struct StreamView: View {
     @State private var streamStartError: String?
 
     private var anyModalSheetPresented: Bool {
-        tool != nil || askingPassword || pendingPower != nil || showingOverview || panel != nil || showingTutorial
+        tool != nil || askingPassword || pendingPower != nil || showingOverview || panel != nil
     }
 
     private var videoSize: CGSize {
@@ -1360,7 +1365,18 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
-                onPadLight: { padLight = $0 },
+                onPadLight: { next in
+                    if next.contains(.leftKey) && !padLight.contains(.leftKey) {
+                        tutorialLeftClickToken &+= 1
+                    }
+                    if next.contains(.rightKey) && !padLight.contains(.rightKey) {
+                        tutorialRightClickToken &+= 1
+                    }
+                    if next.contains(.strip) && !padLight.contains(.strip) {
+                        tutorialScrollToken &+= 1
+                    }
+                    padLight = next
+                },
                 onStripY: { stripY = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
@@ -1435,12 +1451,36 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
-            if showingTutorial && !showingOverview && panel == nil {
+            if showingTutorial {
+                let orbKey = "\(Int((dockOrbXFraction * 100).rounded()))_\(Int((dockOrbYFraction * 100).rounded()))"
                 RemoteTutorialOverlay(
                     liveDock: dock,
                     liveSize: size,
                     landscape: landscape,
                     safeEdges: edges,
+                    liveContext: TutorialLiveContext(
+                        panel: panel,
+                        touchMode: options.touchMode,
+                        backdrop: backdrop,
+                        fps: options.fps,
+                        preset: options.preset,
+                        bitrateKbps: options.bitrateKbps,
+                        fitWindow: fitWindow,
+                        dockFolded: dockFolded,
+                        orbFractionKey: orbKey,
+                        showingOverview: showingOverview,
+                        zoom: currentZoom,
+                        leftClickToken: tutorialLeftClickToken,
+                        rightClickToken: tutorialRightClickToken,
+                        scrollToken: tutorialScrollToken,
+                        filterToken: tutorialFilterToken,
+                        keyboardToken: tutorialKeyboardToken
+                    ),
+                    onClosePanel: { closePanel() },
+                    onSelectFullTrackpad: {
+                        options.touchMode = .fullTrackpad
+                        savedTouchMode = TouchControlMode.fullTrackpad.rawValue
+                    },
                     onFinish: {
                         tutorialCompleted = true
                         withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
@@ -1920,6 +1960,7 @@ struct StreamView: View {
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in findHousing() }
+        .onReceive(NotificationCenter.default.publisher(for: PictureFilter.changed)) { _ in tutorialFilterToken &+= 1 }
         .onAppear {
             options.touchMode = TouchControlMode(rawValue: savedTouchMode) ?? .directTouch
         }
@@ -2267,6 +2308,7 @@ struct StreamView: View {
 
     private func toggleNativeKeyboard() {
         guard streamHasVideo else { return }
+        tutorialKeyboardToken &+= 1
         closePanel()
         offerCopy(at: nil)
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -2412,6 +2454,19 @@ struct StreamView: View {
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
         guard inputSession.acceptsInput else { return }
+        if showingTutorial {
+            for ev in events {
+                switch ev {
+                case .mouseButton(let pressed, let button) where pressed:
+                    if button == 1 { tutorialLeftClickToken &+= 1 }
+                    else if button == 3 { tutorialRightClickToken &+= 1 }
+                case .highResScroll(let dv, let dh) where dv != 0 || dh != 0:
+                    tutorialScrollToken &+= 1
+                default:
+                    break
+                }
+            }
+        }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
             inputSession.send(events)

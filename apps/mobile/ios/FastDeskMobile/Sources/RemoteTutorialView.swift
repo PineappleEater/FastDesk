@@ -2,21 +2,70 @@ import SwiftUI
 import UIKit
 
 enum RemoteTutorial {
-    static let completedKey = "remote.tutorial.v2.completed"
+    static let completedKey = "remote.tutorial.v3.completed"
 }
 
-private struct TutorialPalette {
-    static let cyan = Color(red: 0.44, green: 0.78, blue: 1.0)
-    static let amber = Color(red: 1.0, green: 0.76, blue: 0.34)
-    static let mint = Color(red: 0.44, green: 0.90, blue: 0.68)
-    static let violet = Color(red: 0.72, green: 0.62, blue: 1.0)
-    static let coral = Color(red: 1.0, green: 0.54, blue: 0.48)
-    static let cardFill = Color(red: 0.10, green: 0.13, blue: 0.19).opacity(0.94)
-    static let buttonInk = Color(red: 0.05, green: 0.12, blue: 0.24)
-    static let buttonFill = Color(red: 0.52, green: 0.82, blue: 1.0)
+/// Live observable state and interaction counters wired from `StreamView` so the
+/// interactive walkthrough advances automatically when the user performs each real action.
+struct TutorialLiveContext: Equatable {
+    var panel: StreamPanel?
+    var touchMode: TouchControlMode
+    var backdrop: StreamBackdrop
+    var fps: Int
+    var preset: StreamPreset
+    var bitrateKbps: UInt32
+    var fitWindow: Bool
+    var dockFolded: Bool
+    var orbFractionKey: String
+    var showingOverview: Bool
+    var zoom: CGFloat
+    var leftClickToken: Int
+    var rightClickToken: Int
+    var scrollToken: Int
+    var filterToken: Int
+    var keyboardToken: Int
 }
 
-private struct CurvedArrowShape: Shape {
+private enum TutorialStep: Int, CaseIterable {
+    case welcome = 0
+    case openInput = 1
+    case switchInputMode = 2
+    case tryLeftClick = 3
+    case tryRightClick = 4
+    case tryEdgeScroll = 5
+    case tryPinchZoom = 6
+    case openDisplay = 7
+    case tryDisplayLook = 8
+    case openAndExploreControls = 9
+    case orbAndDisplays = 10
+    case gesturesAndDone = 11
+
+    static var total: Int { allCases.count }
+}
+
+private struct TutorialTarget: Equatable {
+    let rect: CGRect
+    let cornerRadius: CGFloat
+    let slotOffset: CGFloat
+    let showScrollDot: Bool
+    let isCanvas: Bool
+}
+
+private struct EvenOddCutoutShape: Shape {
+    let rects: [(CGRect, CGFloat)]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        for (target, radius) in rects {
+            let clamped = min(radius, min(target.width, target.height) * 0.5)
+            path.addRoundedRect(in: target, cornerSize: CGSize(width: clamped, height: clamped))
+        }
+        return path
+    }
+}
+
+private struct MinimalCurvedArrowShape: Shape {
     let from: CGPoint
     let to: CGPoint
     let bend: CGFloat
@@ -30,7 +79,7 @@ private struct CurvedArrowShape: Shape {
     }
 }
 
-private struct ArrowheadShape: Shape {
+private struct MinimalArrowheadShape: Shape {
     let control: CGPoint
     let tip: CGPoint
     let armLength: CGFloat
@@ -39,7 +88,7 @@ private struct ArrowheadShape: Shape {
         let dx = tip.x - control.x
         let dy = tip.y - control.y
         let angle = atan2(dy, dx)
-        let spread: CGFloat = 0.52
+        let spread: CGFloat = 0.50
         let p1 = CGPoint(
             x: tip.x - armLength * cos(angle - spread),
             y: tip.y - armLength * sin(angle - spread)
@@ -56,107 +105,100 @@ private struct ArrowheadShape: Shape {
     }
 }
 
-private struct CurvedArrowView: View {
+private struct MinimalCurvedArrowView: View {
     let arrow: TutorialArrow
-    var color: Color = TutorialPalette.cyan
     var progress: CGFloat = 1
     var pulse: Bool = false
 
     var body: some View {
         let control = arrow.controlPoint
+        let ink = Color.white.opacity(0.92)
         ZStack {
-            CurvedArrowShape(from: arrow.from, to: arrow.to, bend: arrow.bend)
+            MinimalCurvedArrowShape(from: arrow.from, to: arrow.to, bend: arrow.bend)
                 .trim(from: 0, to: progress)
-                .stroke(
-                    color.opacity(0.32),
-                    style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round)
-                )
-            CurvedArrowShape(from: arrow.from, to: arrow.to, bend: arrow.bend)
-                .trim(from: 0, to: progress)
-                .stroke(
-                    color,
-                    style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
-                )
+                .stroke(ink, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .shadow(color: .black.opacity(0.42), radius: 2, y: 1)
+
             if progress > 0.78 {
-                ArrowheadShape(control: control, tip: arrow.to, armLength: 10.5)
-                    .stroke(
-                        color,
-                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round)
-                    )
+                MinimalArrowheadShape(control: control, tip: arrow.to, armLength: 9)
+                    .stroke(ink, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     .opacity(min(1, Double((progress - 0.78) / 0.22)))
+                    .shadow(color: .black.opacity(0.42), radius: 2, y: 1)
             }
+
             Circle()
-                .strokeBorder(color.opacity(pulse ? 0.85 : 0.35), lineWidth: 1.8)
-                .frame(width: pulse ? 22 : 13, height: pulse ? 22 : 13)
+                .strokeBorder(ink.opacity(pulse ? 0.85 : 0.25), lineWidth: 1.5)
+                .frame(width: pulse ? 20 : 10, height: pulse ? 20 : 10)
                 .position(arrow.to)
                 .opacity(progress > 0.65 ? 1 : 0)
+
             Circle()
-                .fill(color)
-                .frame(width: 5.5, height: 5.5)
+                .fill(ink)
+                .frame(width: 5, height: 5)
                 .position(arrow.to)
                 .opacity(progress > 0.65 ? 1 : 0)
+                .shadow(color: .black.opacity(0.35), radius: 2)
         }
         .allowsHitTesting(false)
     }
 }
 
-private struct SpotlightBox: View {
-    let rect: CGRect
-    var color: Color = TutorialPalette.cyan
-    var cornerRadius: CGFloat = 12
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(color.opacity(0.16))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(color.opacity(0.92), lineWidth: 2)
-            )
-            .shadow(color: color.opacity(0.42), radius: 10)
-            .frame(width: max(8, rect.width), height: max(8, rect.height))
-            .offset(x: rect.minX, y: rect.minY)
-            .allowsHitTesting(false)
-    }
-}
-
-private struct LiveTarget {
-    let rect: CGRect
-    let label: String
-    let color: Color
-    let cornerRadius: CGFloat
-    let slotOffset: CGFloat
-    let showScrollDot: Bool
-}
-
-/// Comprehensive 7-step visual tutorial with curved arrows, visual feature chips, and strictly
-/// non-overlapping card placement across phones and tablets in portrait and landscape.
+/// Complete 12-step interactive, click-to-advance walkthrough styled in restrained
+/// Apple design language (Liquid Glass / regularMaterial, monochrome + single system accent,
+/// even-odd touch-passthrough cutouts, hairline curved arrows).
 struct RemoteTutorialOverlay: View {
     let liveDock: DockLayout?
     let liveSize: CGSize
     let landscape: Bool
     var safeEdges: EdgeInsets = EdgeInsets()
+    var liveContext: TutorialLiveContext? = nil
+    var onClosePanel: () -> Void = {}
+    var onSelectFullTrackpad: () -> Void = {}
     let onFinish: () -> Void
 
-    @State private var step = 0
+    @State private var stepIndex = 0
+    @State private var stepCompleted = false
+    @State private var advanceTask: Task<Void, Never>?
     @State private var arrowProgress: CGFloat = 0
     @State private var pulse = false
     @State private var scrollOffset: CGFloat = -1
+
+    // Baselines captured at step entry to detect real user interactions.
+    @State private var baseTouchMode: TouchControlMode = .directTouch
+    @State private var baseLeftClick = 0
+    @State private var baseRightClick = 0
+    @State private var baseScroll = 0
+    @State private var baseZoom: CGFloat = 1
+    @State private var baseFilterToken = 0
+    @State private var baseBackdrop: StreamBackdrop = .gray
+    @State private var baseFps = 60
+    @State private var basePreset: StreamPreset = .balanced
+    @State private var baseBitrate: UInt32 = 0
+    @State private var baseFitWindow = true
+    @State private var baseFolded = false
+    @State private var baseOrbKey = ""
+    @State private var baseKeyboard = 0
+    @State private var sawLandscapeInStep10 = false
+    @State private var overviewWasOpened = false
+    @State private var previewModeSelected = 0
+    @State private var previewFilterIndex = 0
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let totalSteps = 7
+    private var step: TutorialStep { TutorialStep(rawValue: stepIndex) ?? .welcome }
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     var body: some View {
         GeometryReader { proxy in
-            let useLive = liveDock != nil && liveSize.width > 1 && liveSize.height > 1
+            let useLive = liveDock != nil && liveContext != nil && liveSize.width > 1 && liveSize.height > 1
             let resolvedEdges = EdgeInsets(
                 top: max(safeEdges.top, proxy.safeAreaInsets.top),
                 leading: max(safeEdges.leading, proxy.safeAreaInsets.leading),
                 bottom: max(safeEdges.bottom, proxy.safeAreaInsets.bottom),
                 trailing: max(safeEdges.trailing, proxy.safeAreaInsets.trailing)
             )
-            if useLive, let dock = liveDock {
-                liveBody(dock: dock, size: liveSize, edges: resolvedEdges)
+            if useLive, let dock = liveDock, let ctx = liveContext {
+                liveBody(dock: dock, ctx: ctx, size: liveSize, edges: resolvedEdges)
             } else {
                 previewBody(in: proxy.size, edges: resolvedEdges)
             }
@@ -164,22 +206,58 @@ struct RemoteTutorialOverlay: View {
         .statusBarHidden(liveDock != nil)
         .dynamicTypeSize(...DynamicTypeSize.large)
         .onAppear {
+            captureBaselines()
             triggerStepAnimation()
             if !reduceMotion {
-                withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
-                withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) {
-                    scrollOffset = 1
-                }
+                withAnimation(.easeInOut(duration: 1.05).repeatForever(autoreverses: true)) { pulse = true }
+                withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: true)) { scrollOffset = 1 }
             } else {
                 scrollOffset = 0
             }
         }
-        .onChange(of: step) { _ in
+        .onDisappear {
+            advanceTask?.cancel()
+        }
+        .onChange(of: stepIndex) { _ in
+            stepCompleted = false
+            captureBaselines()
             triggerStepAnimation()
         }
+        .onChange(of: liveContext) { ctx in
+            guard let ctx else { return }
+            evaluateLiveCompletion(ctx)
+        }
+        .onChange(of: landscape) { isWide in
+            if step == .orbAndDisplays && isWide && !sawLandscapeInStep10 {
+                sawLandscapeInStep10 = true
+                if liveDock?.allDisplays == nil && liveDock?.fold != nil {
+                    completeCurrentStep(closePanelOnAdvance: false)
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
+    }
+
+    // MARK: - Step Completion & Baselines
+
+    private func captureBaselines() {
+        guard let ctx = liveContext else { return }
+        baseTouchMode = ctx.touchMode
+        baseLeftClick = ctx.leftClickToken
+        baseRightClick = ctx.rightClickToken
+        baseScroll = ctx.scrollToken
+        baseZoom = ctx.zoom
+        baseFilterToken = ctx.filterToken
+        baseBackdrop = ctx.backdrop
+        baseFps = ctx.fps
+        basePreset = ctx.preset
+        baseBitrate = ctx.bitrateKbps
+        baseFitWindow = ctx.fitWindow
+        baseFolded = ctx.dockFolded
+        baseOrbKey = ctx.orbFractionKey
+        baseKeyboard = ctx.keyboardToken
+        sawLandscapeInStep10 = landscape
+        overviewWasOpened = ctx.showingOverview
     }
 
     private func triggerStepAnimation() {
@@ -188,16 +266,145 @@ struct RemoteTutorialOverlay: View {
             return
         }
         arrowProgress = 0
-        withAnimation(.easeOut(duration: 0.45).delay(0.05)) {
+        withAnimation(.easeOut(duration: 0.42).delay(0.04)) {
             arrowProgress = 1
         }
     }
 
-    // MARK: - Live Overlay (Strictly Non-Overlapping Coordinates)
+    private func evaluateLiveCompletion(_ ctx: TutorialLiveContext) {
+        guard !stepCompleted else { return }
+        switch step {
+        case .openInput:
+            if ctx.panel == .input {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .switchInputMode:
+            if ctx.touchMode != baseTouchMode {
+                completeCurrentStep(closePanelOnAdvance: true)
+            }
+        case .tryLeftClick:
+            if ctx.leftClickToken > baseLeftClick {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .tryRightClick:
+            if ctx.rightClickToken > baseRightClick {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .tryEdgeScroll:
+            if ctx.scrollToken > baseScroll {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .tryPinchZoom:
+            if abs(ctx.zoom - baseZoom) > 0.06 {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .openDisplay:
+            if ctx.panel == .display {
+                completeCurrentStep(closePanelOnAdvance: false)
+            }
+        case .tryDisplayLook:
+            let changed = ctx.filterToken > baseFilterToken
+                || ctx.backdrop != baseBackdrop
+                || ctx.fps != baseFps
+                || ctx.preset != basePreset
+                || ctx.bitrateKbps != baseBitrate
+                || ctx.fitWindow != baseFitWindow
+            if changed {
+                completeCurrentStep(closePanelOnAdvance: true)
+            }
+        case .orbAndDisplays:
+            if ctx.showingOverview {
+                overviewWasOpened = true
+            } else if overviewWasOpened {
+                completeCurrentStep(closePanelOnAdvance: false)
+            } else if liveDock?.allDisplays == nil && landscape && liveDock?.fold != nil {
+                if ctx.dockFolded != baseFolded || ctx.orbFractionKey != baseOrbKey {
+                    completeCurrentStep(closePanelOnAdvance: false)
+                }
+            }
+        case .gesturesAndDone:
+            if ctx.keyboardToken > baseKeyboard {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                stepCompleted = true
+            }
+        default:
+            break
+        }
+    }
 
-    private func liveBody(dock: DockLayout, size: CGSize, edges: EdgeInsets) -> some View {
-        let targets = liveTargets(dock: dock, size: size, edges: edges)
-        let preferred = preferredLiveCardSize(for: step, size: size, landscape: landscape)
+    private func completeCurrentStep(closePanelOnAdvance: Bool) {
+        guard !stepCompleted else { return }
+        stepCompleted = true
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        advanceTask?.cancel()
+        advanceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 580_000_000)
+            guard !Task.isCancelled else { return }
+            if closePanelOnAdvance { onClosePanel() }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                if stepIndex + 1 < TutorialStep.total {
+                    stepIndex += 1
+                } else {
+                    onFinish()
+                }
+            }
+        }
+    }
+
+    private func goToNext(closePanel: Bool = false) {
+        advanceTask?.cancel()
+        if closePanel { onClosePanel() }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            if stepIndex + 1 < TutorialStep.total {
+                stepIndex += 1
+            } else {
+                onFinish()
+            }
+        }
+    }
+
+    private func goToBack() {
+        advanceTask?.cancel()
+        if stepIndex > 0 {
+            if step == .switchInputMode || step == .tryDisplayLook || step == .openAndExploreControls {
+                onClosePanel()
+            }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                stepIndex -= 1
+            }
+        }
+    }
+
+    // MARK: - Live Touch-Passthrough Overlay
+
+    private func liveBody(dock: DockLayout, ctx: TutorialLiveContext, size: CGSize, edges: EdgeInsets) -> some View {
+        // Hide dimming while the user views the live All Displays overview on step 10.
+        if step == .orbAndDisplays && ctx.showingOverview {
+            return AnyView(
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            completeCurrentStep(closePanelOnAdvance: false)
+                        } label: {
+                            Label(mobileActionLabel("已完成，继续", "Done, continue"), systemImage: "checkmark")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 34)
+                                .remoteSurface(Capsule(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, max(edges.top, 8) + 6)
+                        .padding(.trailing, max(edges.trailing, 14))
+                    }
+                    Spacer()
+                }
+            )
+        }
+
+        let targets = liveTargets(dock: dock, ctx: ctx, size: size, edges: edges)
+        let preferred = preferredLiveCardSize(step: step, ctx: ctx, size: size, landscape: landscape)
         let cardRect = TutorialCardLayout.place(
             in: size,
             safeTop: edges.top,
@@ -205,745 +412,854 @@ struct RemoteTutorialOverlay: View {
             safeLeading: edges.leading,
             safeTrailing: edges.trailing,
             landscape: landscape,
-            avoid: targets.map(\.rect),
+            avoid: targets.filter { !$0.isCanvas }.map(\.rect),
             preferredSize: preferred
         )
-        let arrows = targets.map {
+        let arrowTargets = targets.filter { !$0.isCanvas }
+        let arrows = arrowTargets.map {
             TutorialCardLayout.arrowAnchor(from: cardRect, toward: $0.rect, slotOffset: $0.slotOffset)
         }
+        let cutoutRects = targets.map { ($0.rect, $0.cornerRadius) }
 
-        return ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.54)
-                .frame(width: size.width, height: size.height)
-                .allowsHitTesting(true)
-
-            ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
-                SpotlightBox(rect: target.rect, color: target.color, cornerRadius: target.cornerRadius)
-                if target.showScrollDot {
-                    let span = min(84, max(20, target.rect.height * 0.30))
-                    Circle()
-                        .fill(target.color)
-                        .frame(width: 10, height: 10)
-                        .shadow(color: target.color.opacity(0.85), radius: 6)
-                        .position(x: target.rect.midX, y: target.rect.midY + scrollOffset * span)
+        return AnyView(
+            ZStack(alignment: .topLeading) {
+                // Touch-passthrough even-odd scrim: real controls shine through unblocked.
+                if !cutoutRects.isEmpty {
+                    EvenOddCutoutShape(rects: cutoutRects)
+                        .fill(Color.black.opacity(0.40), style: FillStyle(eoFill: true))
+                        .frame(width: size.width, height: size.height)
+                        .allowsHitTesting(false)
+                } else {
+                    Color.black.opacity(0.32)
+                        .frame(width: size.width, height: size.height)
                         .allowsHitTesting(false)
                 }
-            }
 
-            ForEach(Array(zip(targets.indices, zip(targets, arrows))), id: \.0) { _, pair in
-                let target = pair.0
-                let arrow = pair.1
-                CurvedArrowView(arrow: arrow, color: target.color, progress: arrowProgress, pulse: pulse)
-                let dist = hypot(arrow.to.x - arrow.from.x, arrow.to.y - arrow.from.y)
-                let pillW: CGFloat = min(108, max(54, CGFloat(target.label.count) * 11 + 20))
-                let pillRect = CGRect(x: arrow.midpoint.x - pillW * 0.5, y: arrow.midpoint.y - 12, width: pillW, height: 24)
-                if dist >= 64 && !cardRect.intersects(pillRect) && !target.rect.intersects(pillRect) {
-                    tagPill(target.label, color: target.color)
-                        .position(x: arrow.midpoint.x, y: arrow.midpoint.y)
-                        .allowsHitTesting(false)
+                // Hairline white borders around active cutouts (no neon glow).
+                ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
+                    if !target.isCanvas {
+                        RoundedRectangle(cornerRadius: target.cornerRadius, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.88), lineWidth: 1.5)
+                            .shadow(color: .black.opacity(0.35), radius: 3)
+                            .frame(width: max(8, target.rect.width), height: max(8, target.rect.height))
+                            .offset(x: target.rect.minX, y: target.rect.minY)
+                            .allowsHitTesting(false)
+                    }
+                    if target.showScrollDot {
+                        let span = min(76, max(18, target.rect.height * 0.28))
+                        Circle()
+                            .fill(Color.white.opacity(0.92))
+                            .frame(width: 8, height: 8)
+                            .shadow(color: .black.opacity(0.35), radius: 2)
+                            .position(x: target.rect.midX, y: target.rect.midY + scrollOffset * span)
+                            .allowsHitTesting(false)
+                    }
                 }
+
+                // Minimal curved white hairline arrows connecting card to active controls.
+                ForEach(Array(arrows.enumerated()), id: \.offset) { _, arrow in
+                    MinimalCurvedArrowView(arrow: arrow, progress: arrowProgress, pulse: pulse)
+                }
+
+                // Compact top chrome: progress line + skip button.
+                topChrome(edges: edges, width: size.width, compact: landscape)
+
+                // Restrained frosted Apple guide card positioned strictly outside all cutouts.
+                guideCard(ctx: ctx, compact: landscape, isLive: true)
+                    .frame(width: cardRect.width, height: cardRect.height)
+                    .offset(x: cardRect.minX, y: cardRect.minY)
             }
-
-            topBar(compact: landscape)
-                .frame(width: max(120, size.width - max(16, edges.leading + 10) - max(16, edges.trailing + 10)))
-                .offset(x: max(16, edges.leading + 10), y: max(8, edges.top + 4))
-
-            tutorialCard(compact: landscape, maxBodyScroll: true)
-                .frame(width: cardRect.width, height: cardRect.height)
-                .offset(x: cardRect.minX, y: cardRect.minY)
-        }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+        )
     }
 
-    private func preferredLiveCardSize(for index: Int, size: CGSize, landscape: Bool) -> CGSize {
-        if index == 6 {
-            if landscape {
-                return CGSize(width: min(640, size.width - 40), height: min(322, size.height - 68))
-            }
-            return CGSize(width: min(460, size.width - 28), height: min(560, size.height - 104))
+    private func preferredLiveCardSize(step: TutorialStep, ctx: TutorialLiveContext?, size: CGSize, landscape: Bool) -> CGSize {
+        if step == .gesturesAndDone {
+            return landscape
+                ? CGSize(width: min(620, size.width - 40), height: min(306, size.height - 72))
+                : CGSize(width: min(440, size.width - 28), height: min(510, size.height - 110))
         }
+        if step == .welcome {
+            return landscape
+                ? CGSize(width: min(390, size.width - 48), height: min(210, size.height - 80))
+                : CGSize(width: min(360, size.width - 36), height: 224)
+        }
+        let hasOpenPanel = ctx?.panel != nil && (step == .switchInputMode || step == .tryDisplayLook || step == .openAndExploreControls)
         if landscape {
-            let h: CGFloat = (index == 0 || index == 4 || index == 5) ? 278 : 238
-            return CGSize(width: min(392, max(252, size.width * 0.45)), height: min(h, max(195, size.height * 0.72)))
+            let maxW = min(hasOpenPanel ? 330 : 372, max(230, size.width * 0.42))
+            let maxH = min(hasOpenPanel ? 248 : 226, max(168, size.height * 0.68))
+            return CGSize(width: maxW, height: maxH)
         }
-        let h: CGFloat = (index == 0 || index == 4 || index == 5) ? 316 : 264
-        return CGSize(width: min(410, size.width - 30), height: min(h, max(206, size.height * 0.39)))
+        let maxW = min(400, size.width - 28)
+        let maxH = min(hasOpenPanel ? 196 : 230, max(162, size.height * 0.30))
+        return CGSize(width: maxW, height: maxH)
     }
 
-    private func liveTargets(dock: DockLayout, size: CGSize, edges: EdgeInsets) -> [LiveTarget] {
+    private func liveTargets(dock: DockLayout, ctx: TutorialLiveContext, size: CGSize, edges: EdgeInsets) -> [TutorialTarget] {
         let w = size.width
         let h = size.height
         switch step {
-        case 0:
+        case .welcome, .gesturesAndDone:
+            return []
+        case .openInput:
             if let item = dock.barItemRect(index: 3, landscape: landscape) {
-                return [LiveTarget(rect: item.insetBy(dx: -3, dy: -3), label: mobileActionLabel("操作模式", "Input"), color: TutorialPalette.cyan, cornerRadius: 14, slotOffset: 0, showScrollDot: false)]
+                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
             if let fold = dock.fold {
-                return [LiveTarget(rect: fold.insetBy(dx: -5, dy: -5), label: mobileActionLabel("展开后选操作", "Open for Input"), color: TutorialPalette.cyan, cornerRadius: 27, slotOffset: 0, showScrollDot: false)]
+                return [TutorialTarget(rect: fold.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
             return []
-        case 1:
+        case .switchInputMode:
+            if ctx.panel == .input {
+                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: false, isInput: true)
+                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
+            if let item = dock.barItemRect(index: 3, landscape: landscape) {
+                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
+            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+        case .tryLeftClick:
+            if landscape, let key = dock.leftKey {
+                return [TutorialTarget(rect: key, cornerRadius: 10, slotOffset: -12, showScrollDot: false, isCanvas: false)]
+            }
             if landscape {
                 let bezelW = max(44, dock.leftBezel)
-                let leftTop = dock.leftKey ?? CGRect(x: 0, y: 0, width: bezelW, height: h * 0.5)
-                let leftBot = dock.rightKey ?? CGRect(x: 0, y: h * 0.5, width: bezelW, height: h * 0.5)
-                return [
-                    LiveTarget(rect: leftTop, label: mobileActionLabel("左键", "Left"), color: TutorialPalette.cyan, cornerRadius: 10, slotOffset: -18, showScrollDot: false),
-                    LiveTarget(rect: leftBot, label: mobileActionLabel("右键", "Right"), color: TutorialPalette.amber, cornerRadius: 10, slotOffset: 18, showScrollDot: false)
-                ]
-            } else {
-                let stripH = min(58, max(42, dock.canvas.height * 0.13))
-                let y = max(dock.canvas.minY + 12, dock.canvas.maxY - stripH - 4)
-                let gap: CGFloat = 8
-                let halfW = max(48, (dock.canvas.width - 24 - gap) * 0.5)
-                return [
-                    LiveTarget(rect: CGRect(x: 12, y: y, width: halfW, height: stripH), label: mobileActionLabel("左键", "Left"), color: TutorialPalette.cyan, cornerRadius: 14, slotOffset: -20, showScrollDot: false),
-                    LiveTarget(rect: CGRect(x: 12 + halfW + gap, y: y, width: halfW, height: stripH), label: mobileActionLabel("右键", "Right"), color: TutorialPalette.amber, cornerRadius: 14, slotOffset: 20, showScrollDot: false)
-                ]
+                return [TutorialTarget(rect: CGRect(x: 0, y: 0, width: bezelW, height: h * 0.5), cornerRadius: 10, slotOffset: -12, showScrollDot: false, isCanvas: false)]
             }
-        case 2:
+            if ctx.touchMode == .trackpadRelative {
+                let stripH = min(56, max(42, dock.canvas.height * 0.12))
+                let y = max(dock.canvas.minY + 12, dock.canvas.maxY - stripH - 4)
+                let halfW = max(48, (dock.canvas.width - 24 - 8) * 0.5)
+                return [TutorialTarget(rect: CGRect(x: 12, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: -14, showScrollDot: false, isCanvas: false)]
+            }
+            return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
+        case .tryRightClick:
+            if landscape, let rkey = dock.rightKey {
+                return [TutorialTarget(rect: rkey, cornerRadius: 10, slotOffset: 12, showScrollDot: false, isCanvas: false)]
+            }
+            if landscape {
+                let bezelW = max(44, dock.leftBezel)
+                return [TutorialTarget(rect: CGRect(x: 0, y: h * 0.5, width: bezelW, height: h * 0.5), cornerRadius: 10, slotOffset: 12, showScrollDot: false, isCanvas: false)]
+            }
+            if ctx.touchMode == .trackpadRelative {
+                let stripH = min(56, max(42, dock.canvas.height * 0.12))
+                let y = max(dock.canvas.minY + 12, dock.canvas.maxY - stripH - 4)
+                let halfW = max(48, (dock.canvas.width - 24 - 8) * 0.5)
+                return [TutorialTarget(rect: CGRect(x: 12 + halfW + 8, y: y, width: halfW, height: stripH), cornerRadius: 14, slotOffset: 14, showScrollDot: false, isCanvas: false)]
+            }
+            return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
+        case .tryEdgeScroll:
+            if landscape, let strip = dock.rightScroll {
+                return [TutorialTarget(rect: strip, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
+            }
             if landscape {
                 let bezelW = max(44, dock.rightBezel)
-                let strip = dock.rightScroll ?? CGRect(x: w - bezelW, y: 0, width: bezelW, height: h)
-                return [LiveTarget(rect: strip, label: mobileActionLabel("惯性滚动", "Inertia scroll"), color: TutorialPalette.mint, cornerRadius: 10, slotOffset: 0, showScrollDot: true)]
-            } else {
-                let stripH = min(220, max(120, dock.canvas.height * 0.36))
-                let strip = CGRect(x: max(12, dock.canvas.maxX - 42), y: max(dock.canvas.minY + 20, dock.canvas.maxY - stripH - 12), width: 34, height: stripH)
-                return [LiveTarget(rect: strip, label: mobileActionLabel("惯性滚动", "Scroll"), color: TutorialPalette.mint, cornerRadius: 14, slotOffset: 0, showScrollDot: true)]
+                return [TutorialTarget(rect: CGRect(x: w - bezelW, y: 0, width: bezelW, height: h), cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
             }
-        case 3:
-            var out: [LiveTarget] = []
-            if let fold = dock.fold {
-                out.append(LiveTarget(rect: fold.insetBy(dx: -5, dy: -5), label: mobileActionLabel("悬浮球", "Orb"), color: TutorialPalette.cyan, cornerRadius: 27, slotOffset: -12, showScrollDot: false))
-            } else if let bar = dock.bar {
-                out.append(LiveTarget(rect: bar.insetBy(dx: -4, dy: -4), label: mobileActionLabel("快捷栏", "Dock"), color: TutorialPalette.cyan, cornerRadius: 28, slotOffset: 0, showScrollDot: false))
-            }
-            let allRect = dock.allDisplays ?? CGRect(x: max(10, w - max(edges.trailing, 8) - 46), y: max(edges.top, 8) + 6, width: 44, height: 44)
-            out.append(LiveTarget(rect: allRect.insetBy(dx: -5, dy: -5), label: mobileActionLabel("全部显示器", "Displays"), color: TutorialPalette.amber, cornerRadius: 27, slotOffset: 12, showScrollDot: false))
-            return out
-        case 4:
+            let stripH = min(210, max(110, dock.canvas.height * 0.34))
+            let rect = CGRect(x: max(12, dock.canvas.maxX - 42), y: max(dock.canvas.minY + 20, dock.canvas.maxY - stripH - 12), width: 34, height: stripH)
+            return [TutorialTarget(rect: rect, cornerRadius: 14, slotOffset: 0, showScrollDot: true, isCanvas: false)]
+        case .tryPinchZoom:
+            return [TutorialTarget(rect: dock.canvas, cornerRadius: 0, slotOffset: 0, showScrollDot: false, isCanvas: true)]
+        case .openDisplay:
             if let item = dock.barItemRect(index: 0, landscape: landscape) {
-                return [LiveTarget(rect: item.insetBy(dx: -3, dy: -3), label: mobileActionLabel("显示与滤镜", "Display & filters"), color: TutorialPalette.violet, cornerRadius: 14, slotOffset: 0, showScrollDot: false)]
+                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
-            if let fold = dock.fold {
-                return [LiveTarget(rect: fold.insetBy(dx: -5, dy: -5), label: mobileActionLabel("显示设置", "Display"), color: TutorialPalette.violet, cornerRadius: 27, slotOffset: 0, showScrollDot: false)]
+            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+        case .tryDisplayLook:
+            if ctx.panel == .display {
+                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: true, isInput: false)
+                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
-            return []
-        case 5:
+            if let item = dock.barItemRect(index: 0, landscape: landscape) {
+                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
+            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+        case .openAndExploreControls:
+            if ctx.panel == .controls {
+                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: dock, landscape: landscape, screenHeight: h, isDisplay: false, isInput: false)
+                return [TutorialTarget(rect: pRect, cornerRadius: Corner.large, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
             if let item = dock.barItemRect(index: 2, landscape: landscape) {
-                return [LiveTarget(rect: item.insetBy(dx: -3, dy: -3), label: mobileActionLabel("控制中心", "Control Center"), color: TutorialPalette.coral, cornerRadius: 24, slotOffset: 0, showScrollDot: false)]
+                return [TutorialTarget(rect: item.insetBy(dx: -3, dy: -3), cornerRadius: 22, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
-            if let fold = dock.fold {
-                return [LiveTarget(rect: fold.insetBy(dx: -5, dy: -5), label: mobileActionLabel("控制中心", "Controls"), color: TutorialPalette.coral, cornerRadius: 27, slotOffset: 0, showScrollDot: false)]
+            return dock.fold.map { [TutorialTarget(rect: $0.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)] } ?? []
+        case .orbAndDisplays:
+            if let all = dock.allDisplays {
+                return [TutorialTarget(rect: all.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
             }
-            return []
-        default:
+            if landscape, let fold = dock.fold {
+                return [TutorialTarget(rect: fold.insetBy(dx: -4, dy: -4), cornerRadius: 26, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
+            if let rot = dock.barItemRect(index: 1, landscape: landscape) {
+                return [TutorialTarget(rect: rot.insetBy(dx: -3, dy: -3), cornerRadius: 14, slotOffset: 0, showScrollDot: false, isCanvas: false)]
+            }
             return []
         }
     }
 
-    // MARK: - Standalone Preview Mode (Strict Split Layout, Zero Overlap)
+    // MARK: - Top Minimal Chrome
 
-    private func previewBody(in bounds: CGSize, edges: EdgeInsets) -> some View {
-        let wide = bounds.width > bounds.height
-        return ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.06, green: 0.09, blue: 0.14),
-                    Color(red: 0.08, green: 0.12, blue: 0.20)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 12) {
-                topBar(compact: wide)
-                    .padding(.horizontal, max(16, edges.leading + 10))
-                    .padding(.top, max(10, edges.top + 6))
-
-                if step == 6 {
-                    Spacer(minLength: 4)
-                    tutorialCard(compact: wide, maxBodyScroll: true)
-                        .frame(maxWidth: wide ? 680 : 480, maxHeight: wide ? max(220, bounds.height - 96) : max(320, bounds.height - 130))
-                        .padding(.horizontal, max(16, edges.leading + 8))
-                        .padding(.bottom, max(14, edges.bottom + 8))
-                    Spacer(minLength: 4)
-                } else if wide {
-                    HStack(alignment: .center, spacing: 18) {
-                        previewStage(maxW: max(220, bounds.width * 0.50), maxH: max(180, bounds.height - 96))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        tutorialCard(compact: true, maxBodyScroll: true)
-                            .frame(maxWidth: min(400, bounds.width * 0.44), maxHeight: max(210, bounds.height - 96))
-                    }
-                    .padding(.horizontal, max(16, edges.leading + 10))
-                    .padding(.bottom, max(12, edges.bottom + 8))
-                } else {
-                    previewStage(maxW: max(240, bounds.width - 36), maxH: max(165, bounds.height * 0.34))
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 18)
-                    tutorialCard(compact: false, maxBodyScroll: true)
-                        .frame(maxWidth: 460, maxHeight: max(240, bounds.height * 0.50))
-                        .padding(.horizontal, 16)
-                    Spacer(minLength: max(8, edges.bottom + 4))
-                }
+    private func topChrome(edges: EdgeInsets, width: CGFloat, compact: Bool) -> some View {
+        let lead = max(14, edges.leading + 8)
+        let trail = max(14, edges.trailing + 8)
+        return HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                ProgressView(value: Double(stepIndex + 1), total: Double(TutorialStep.total))
+                    .progressViewStyle(.linear)
+                    .tint(Color.accentColor)
+                    .frame(width: compact ? 86 : 104)
+                Text("\(stepIndex + 1) / \(TutorialStep.total)")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(Color.white.opacity(0.90))
+                    .shadow(color: .black.opacity(0.35), radius: 2)
             }
-        }
-    }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Color.black.opacity(0.36), in: Capsule())
+            .allowsHitTesting(false)
 
-    // MARK: - Top Bar & Card
-
-    private func topBar(compact: Bool) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                ForEach(0..<totalSteps, id: \.self) { idx in
-                    Button {
-                        withAnimation(.easeOut(duration: 0.2)) { step = idx }
-                    } label: {
-                        Capsule()
-                            .fill(idx == step ? TutorialPalette.cyan : Color.white.opacity(0.28))
-                            .frame(width: idx == step ? 20 : 7, height: 7)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(mobileActionLabel("跳到第 \(idx + 1) 步", "Jump to step \(idx + 1)"))
-                }
-                Text("\(step + 1) / \(totalSteps)")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.white.opacity(0.78))
-                    .padding(.leading, 4)
-            }
             Spacer()
+
             Button(action: onFinish) {
-                Text(mobileActionLabel("跳过", "Skip"))
-                    .font(.subheadline.weight(.semibold))
+                Text(mobileActionLabel("跳过教程", "Skip"))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, compact ? 14 : 16)
-                    .frame(minHeight: compact ? 34 : 38)
-                    .background(Color.white.opacity(0.16), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 1))
+                    .padding(.horizontal, 13)
+                    .frame(height: 32)
+                    .background(Color.black.opacity(0.36), in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("tutorial.skip")
         }
+        .frame(width: max(120, width - lead - trail))
+        .offset(x: lead, y: max(8, edges.top + 4))
     }
 
-    private func tutorialCard(compact: Bool, maxBodyScroll: Bool) -> some View {
-        let info = stepContent(step)
-        let pad: CGFloat = compact ? 12 : 15
-        return VStack(alignment: .leading, spacing: compact ? 7 : 9) {
-            Text(info.title)
-                .font((compact ? Font.subheadline : Font.headline).weight(.semibold))
-                .foregroundStyle(Color.white)
-                .lineLimit(2)
-            Group {
-                if maxBodyScroll {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        cardBodyContent(detail: info.detail, compact: compact)
+    // MARK: - Restrained Apple Frosted Guide Card
+
+    private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+        let copy = stepCopy(ctx: ctx, isLive: isLive)
+        let isWaitingAction = isInteractiveWaiting(ctx: ctx, isLive: isLive)
+        let pad: CGFloat = compact ? 12 : 14
+        let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            HStack(spacing: 8) {
+                Text(copy.title)
+                    .font((compact ? Font.subheadline : Font.headline).weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if stepCompleted {
+                    Label(mobileActionLabel("已完成", "Done"), systemImage: "checkmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                } else if isWaitingAction {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .opacity(pulse ? 1.0 : 0.35)
+                        Text(mobileActionLabel("请操作", "Try it"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
                     }
-                } else {
-                    cardBodyContent(detail: info.detail, compact: compact)
                 }
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                    Text(copy.detail)
+                        .font(compact ? .caption : .subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    stepAuxiliaryContent(ctx: ctx, compact: compact, isLive: isLive)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            HStack(spacing: 8) {
-                if step > 0 {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.22)) { step -= 1 }
-                    } label: {
-                        Text(mobileActionLabel("上一步", "Back"))
-                            .font((compact ? Font.caption : Font.subheadline).weight(.medium))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, compact ? 14 : 16)
-                            .frame(minHeight: compact ? 36 : 40)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if step + 1 < totalSteps {
-                        withAnimation(.easeOut(duration: 0.22)) { step += 1 }
-                    } else {
-                        onFinish()
-                    }
-                } label: {
-                    Text(step + 1 < totalSteps
-                         ? mobileActionLabel("下一步", "Next")
-                         : mobileActionLabel("开始使用", "Get started"))
-                        .font((compact ? Font.caption : Font.subheadline).weight(.semibold))
-                        .foregroundStyle(TutorialPalette.buttonInk)
-                        .padding(.horizontal, compact ? 16 : 20)
-                        .frame(minHeight: compact ? 36 : 40)
-                        .background(TutorialPalette.buttonFill, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(step + 1 < totalSteps ? "tutorial.next" : "tutorial.done")
-            }
+            footerRow(ctx: ctx, compact: compact, isLive: isLive, isWaitingAction: isWaitingAction)
         }
         .padding(pad)
-        .background(
-            RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-                .fill(TutorialPalette.cardFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.36), radius: 18, y: 8)
+        .remoteSurface(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+    }
+
+    private func isInteractiveWaiting(ctx: TutorialLiveContext?, isLive: Bool) -> Bool {
+        guard isLive else {
+            return step != .welcome && step != .gesturesAndDone && step != .openAndExploreControls
+        }
+        switch step {
+        case .welcome, .gesturesAndDone:
+            return false
+        case .openAndExploreControls:
+            return ctx?.panel != .controls
+        case .orbAndDisplays:
+            if liveDock?.allDisplays != nil { return true }
+            if landscape && liveDock?.fold != nil { return true }
+            return false
+        default:
+            return true
+        }
     }
 
     @ViewBuilder
-    private func cardBodyContent(detail: String, compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: compact ? 7 : 9) {
-            Text(detail)
-                .font(compact ? .caption : .subheadline)
-                .foregroundStyle(Color.white.opacity(0.86))
-                .fixedSize(horizontal: false, vertical: true)
-            switch step {
-            case 0:
-                inputModesStrip(compact: compact)
-            case 1:
-                mouseKeySummaryStrip(compact: compact)
-            case 2:
-                scrollSummaryStrip(compact: compact)
-            case 4:
-                displayAndFiltersStrip(compact: compact)
-            case 5:
-                controlCenterStrip(compact: compact)
-            case 6:
-                gestureCardsGrid(compact: compact)
-            default:
-                EmptyView()
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func stepContent(_ index: Int) -> (title: String, detail: String) {
-        switch index {
-        case 0:
-            return (
-                mobileActionLabel("三种操作模式", "Three input modes"),
-                mobileActionLabel(
-                    "在底部/侧边栏点击「操作」随时切换。也可调整指针速度、滚动速度、跟随鼠标和小按钮吸附。",
-                    "Open Input in the dock to switch anytime. You can also tune pointer/scroll speed, mouse follow, and small-button magnet."
-                )
-            )
-        case 1:
-            return (
-                mobileActionLabel("左键与右键位置", "Left & right mouse keys"),
-                mobileActionLabel(
-                    "横屏触控板/全屏触控板下，左侧上半区是左键、下半区是右键，按下即触发并有柔光震动；竖屏触控板底部左右键轻点单击、停住 0.19s 震动按住拖动。",
-                    "In landscape trackpad modes, upper-left bezel is left click and lower-left bezel is right click, firing on press with gentle glow & haptics. In portrait trackpad, tap bottom keys to click or rest 0.19s to hold & drag."
-                )
-            )
-        case 2:
-            return (
-                mobileActionLabel("右侧边缘惯性滚轮", "Right-edge inertia scroll"),
-                mobileActionLabel(
-                    "在全屏触控板或横屏右侧黑边上下滑动，模拟电脑双指滚轮 120 Hz 顺滑惯性滚动；连续快滑自动加速，轻触即停。",
-                    "Slide vertically on the right edge for 120 Hz laptop-style inertia scrolling. Consecutive flicks accelerate naturally; tap gently to stop."
-                )
-            )
-        case 3:
-            return (
-                mobileActionLabel("悬浮球、快捷栏与多屏", "Floating orb, dock & All Displays"),
-                mobileActionLabel(
-                    "横屏轻点悬浮球原地展开/收起五项功能栏，按住拖动自动磁吸边缘并避开灵动岛；点击边角「全部显示器」查看真实比例排列并秒切，横屏同位置再点即可关闭。",
-                    "Tap the landscape orb to expand or collapse the 5-button bar in place, or drag it to snap magnetically while dodging the cutout. Tap All Displays for real monitor proportions and instant switching; tap the same spot in landscape to close."
-                )
-            )
-        case 4:
-            return (
-                mobileActionLabel("显示设置、画面滤镜与背景", "Display, filters & edge backdrop"),
-                mobileActionLabel(
-                    "在「显示」面板可切换「适应手机 / 原始比例」、独立帧率与码率、4:4:4 清晰彩字、本机 6 种画面滤镜（不影响电脑原屏）及边缘纯黑/灰色背景。",
-                    "In Display, choose Fit phone or Original, independent FPS & Bitrate, sharper 4:4:4 text, 6 local device-side filters (computer screen unaffected), and Gray or Black edge backdrop."
-                )
-            )
-        case 5:
-            return (
-                mobileActionLabel("控制中心与远控工具", "Control Center & tools"),
-                mobileActionLabel(
-                    "点击中央「控制中心」可即时切换线路、接管电脑麦克风（切出后台自动暂停并归还）、开启防窥屏、锁屏解锁及使用文件（含相册）、终端和剪贴板。",
-                    "Open Control Center to switch routes, take over the computer mic (auto-pauses & restores in background), toggle privacy screen, lock/unlock, and use Files (incl. Photos), Terminal, and Clipboard."
-                )
-            )
-        default:
-            let extra = isPad
-                ? mobileActionLabel(
-                    "iPad 支持妙控键盘触控板与蓝牙鼠标悬停、滚轮和右键；可从「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。",
-                    "iPad supports Magic Keyboard trackpad & Bluetooth mouse hover, scroll, and right click. Replay anytime in Input → Tutorial or Home Settings → General → Tutorial."
-                )
-                : mobileActionLabel(
-                    "随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重新打开本引导。",
-                    "Replay this guide anytime in Input → Tutorial or Home Settings → General → Tutorial."
-                )
-            return (
-                mobileActionLabel("完整手势速查", "Complete gestures"),
-                extra
-            )
-        }
-    }
-
-    // MARK: - Rich Visual Feature Chips Inside Card
-
-    private func inputModesStrip(compact: Bool) -> some View {
-        let modes: [(String, String, String)] = [
-            ("hand.tap", mobileActionLabel("直接触控", "Direct"), mobileActionLabel("点哪点哪 · 单指滚页", "Tap to click")),
-            ("rectangle.bottomhalf.inset.filled", mobileActionLabel("触控板", "Trackpad"), mobileActionLabel("下/侧控鼠 · 画面滚页", "Laptop pad")),
-            ("rectangle.dashed", mobileActionLabel("全屏触控板", "Full pad"), mobileActionLabel("全屏控鼠 · 侧边滚轮", "Edge scroll"))
-        ]
-        return HStack(spacing: 6) {
-            ForEach(modes, id: \.1) { icon, title, sub in
-                VStack(alignment: .leading, spacing: 3) {
-                    Image(systemName: icon)
-                        .font(.system(size: compact ? 13 : 15, weight: .semibold))
-                        .foregroundStyle(TutorialPalette.cyan)
-                    Text(title)
-                        .font((compact ? Font.caption2 : Font.caption).weight(.semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text(sub)
-                        .font(.system(size: compact ? 9.5 : 10.5))
-                        .foregroundStyle(Color.white.opacity(0.72))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
+    private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+        switch step {
+        case .switchInputMode:
+            let items: [(String, String)] = [
+                (mobileActionLabel("直接触控", "Direct"), mobileActionLabel("点哪点哪", "Tap to click")),
+                (mobileActionLabel("触控板", "Trackpad"), mobileActionLabel("下/侧控鼠", "Laptop pad")),
+                (mobileActionLabel("全屏触控板", "Full pad"), mobileActionLabel("边缘滚轮", "Edge scroll"))
+            ]
+            HStack(spacing: 6) {
+                ForEach(items, id: \.0) { name, sub in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.caption2.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        Text(sub).font(.system(size: 9.5)).foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(compact ? 7 : 8)
-                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(TutorialPalette.cyan.opacity(0.28), lineWidth: 1))
             }
-        }
-    }
-
-    private func mouseKeySummaryStrip(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            miniBadge(icon: "arrow.up.left", text: mobileActionLabel("左上角 = 左键", "Upper-left = Left"), tint: TutorialPalette.cyan, compact: compact)
-            miniBadge(icon: "arrow.down.left", text: mobileActionLabel("左下角 = 右键", "Lower-left = Right"), tint: TutorialPalette.amber, compact: compact)
-        }
-    }
-
-    private func scrollSummaryStrip(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            miniBadge(icon: "arrow.up.and.down", text: mobileActionLabel("120 Hz 惯性", "120 Hz inertia"), tint: TutorialPalette.mint, compact: compact)
-            miniBadge(icon: "hare", text: mobileActionLabel("连滑加速 · 轻触停", "Flick boost"), tint: TutorialPalette.mint, compact: compact)
-        }
-    }
-
-    private func displayAndFiltersStrip(compact: Bool) -> some View {
-        let filters: [(String, Color)] = [
-            (mobileActionLabel("原画", "Orig"), Color(white: 0.85)),
-            (mobileActionLabel("锐化", "Sharp"), TutorialPalette.cyan),
-            (mobileActionLabel("暖色", "Warm"), TutorialPalette.amber),
-            (mobileActionLabel("深色", "Dark"), Color(red: 0.36, green: 0.42, blue: 0.56)),
-            (mobileActionLabel("鲜艳", "Vivid"), TutorialPalette.coral),
-            (mobileActionLabel("单色", "Mono"), Color(white: 0.52))
-        ]
-        return VStack(alignment: .leading, spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(filters, id: \.0) { name, tint in
-                        HStack(spacing: 4) {
-                            Circle().fill(tint).frame(width: 7, height: 7)
-                            Text(name)
-                                .font(.system(size: compact ? 10 : 11, weight: .semibold))
-                                .foregroundStyle(Color.white)
+        case .tryLeftClick:
+            if isLive, let ctx, !landscape && ctx.touchMode == .directTouch {
+                Button {
+                    onSelectFullTrackpad()
+                } label: {
+                    Text(mobileActionLabel("切到全屏触控板体验侧边键", "Switch to Full Trackpad"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        case .tryDisplayLook:
+            let looks: [(String, Double)] = [
+                (mobileActionLabel("原画", "Orig"), 0.82),
+                (mobileActionLabel("锐化", "Sharp"), 0.65),
+                (mobileActionLabel("暖色", "Warm"), 0.56),
+                (mobileActionLabel("深色", "Dark"), 0.25),
+                (mobileActionLabel("鲜艳", "Vivid"), 0.45),
+                (mobileActionLabel("单色", "Mono"), 0.36)
+            ]
+            VStack(alignment: .leading, spacing: 4) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(looks.enumerated()), id: \.offset) { idx, item in
+                            Button {
+                                if !isLive {
+                                    previewFilterIndex = idx
+                                    completeCurrentStep(closePanelOnAdvance: false)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle().fill(Color.primary.opacity(item.1)).frame(width: 6, height: 6)
+                                    Text(item.0).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.primary)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3.5)
+                                .background(Color.primary.opacity(!isLive && previewFilterIndex == idx ? 0.16 : 0.06), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.10), in: Capsule())
-                        .overlay(Capsule().strokeBorder(tint.opacity(0.55), lineWidth: 1))
+                    }
+                }
+                Text(mobileActionLabel("含 25%–100% 强度、30/60/120/144 fps、码率、4:4:4 及灰/黑边缘背景。", "25%–100% strength, 30/60/120/144 fps, bitrate, 4:4:4 & Gray/Black backdrop."))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+            }
+        case .openAndExploreControls:
+            if ctx?.panel == .controls || !isLive {
+                let rows = [
+                    (mobileActionLabel("线路切换", "Route"), mobileActionLabel("自动 / 直连 / Tailscale / 中继", "Auto / Direct / Relay")),
+                    (mobileActionLabel("远程麦克风", "Remote mic"), mobileActionLabel("后台自动暂停并归还原麦", "Auto-pauses in background")),
+                    (mobileActionLabel("安全与电源", "Control"), mobileActionLabel("防窥 / 静音 / 锁屏解锁 / 休眠重启", "Privacy / Mute / Lock")),
+                    (mobileActionLabel("远程工具", "Tools"), mobileActionLabel("文件（含相册）· 终端 · 剪贴板", "Files · Term · Clipboard"))
+                ]
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(rows, id: \.0) { k, v in
+                        HStack(spacing: 6) {
+                            Text(k).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary).frame(width: 66, alignment: .leading)
+                            Text(v).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
             }
-            HStack(spacing: 5) {
-                miniBadge(icon: "circle.lefthalf.filled", text: mobileActionLabel("背景：灰色 / 纯黑", "Backdrop: Gray/Black"), tint: TutorialPalette.violet, compact: compact)
-                miniBadge(icon: "speedometer", text: "30/60/120/144 fps", tint: TutorialPalette.cyan, compact: compact)
-            }
-            Text(mobileActionLabel("滤镜强度 25%–100% · 支持自定义码率与 4:4:4 彩字", "Filter strength 25%–100% · Custom bitrate & 4:4:4 text"))
-                .font(.system(size: compact ? 9.5 : 10.5))
-                .foregroundStyle(Color.white.opacity(0.70))
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-    }
-
-    private func controlCenterStrip(compact: Bool) -> some View {
-        let cols = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-        let badges: [(String, String, Color)] = [
-            ("point.3.connected.trianglepath.dotted", mobileActionLabel("自动 / 直连 / 中继", "Auto / Direct / Relay"), TutorialPalette.cyan),
-            ("mic", mobileActionLabel("远程麦克风", "Remote mic"), TutorialPalette.coral),
-            ("eye.slash", mobileActionLabel("防窥 / 锁屏解锁", "Privacy / Lock"), TutorialPalette.amber),
-            ("folder", mobileActionLabel("文件 · 终端 · 剪贴板", "Files · Term · Clip"), TutorialPalette.mint)
-        ]
-        return LazyVGrid(columns: cols, spacing: 6) {
-            ForEach(badges, id: \.1) { icon, label, tint in
-                miniBadge(icon: icon, text: label, tint: tint, compact: compact)
-            }
-        }
-    }
-
-    private func gestureCardsGrid(compact: Bool) -> some View {
-        let items: [(String, String, String, Color)] = [
-            ("hand.tap", mobileActionLabel("单击 / 双击 / 长按", "Tap / Double / Hold"), mobileActionLabel("点击与双击；直接触控长按右键", "Click, double-click; hold right-click"), TutorialPalette.cyan),
-            ("hand.point.up.left.and.text", mobileActionLabel("双击按住拖动", "Double-tap hold drag"), mobileActionLabel("点一下再按住震动，拖窗口或选字", "Tap then hold w/ haptic to drag"), TutorialPalette.amber),
-            ("hand.draw", mobileActionLabel("双指轻点 & 滑动", "2-finger tap & scroll"), mobileActionLabel("双指轻点右键，双指滑动滚页", "Right click & smooth scroll"), TutorialPalette.mint),
-            ("arrow.up.left.and.arrow.down.right", mobileActionLabel("双指捏合缩放", "2-finger pinch zoom"), mobileActionLabel("捏合放大画面，放大后双指平移", "Pinch to zoom, drag to pan"), TutorialPalette.violet),
-            ("keyboard", mobileActionLabel("三指轻点", "3-finger tap"), mobileActionLabel("随时呼出或收起系统键盘", "Toggle keyboard anytime"), TutorialPalette.coral),
-            ("rectangle.3.group", mobileActionLabel("三指滑动（任意处）", "3-finger swipe"), mobileActionLabel(isPad ? "上滑多任务；Mac 切桌面 / Win 切窗口" : "上滑多任务；Mac 桌面 / Win 窗口 / 四指切桌面", "Up overview; spaces & windows"), TutorialPalette.cyan)
-        ]
-        let columns = compact
-            ? [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)]
-            : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
-        return LazyVGrid(columns: columns, spacing: compact ? 7 : 8) {
-            ForEach(items, id: \.1) { symbol, title, subtitle, tint in
-                VStack(alignment: .leading, spacing: 4) {
-                    Image(systemName: symbol)
-                        .font(.system(size: compact ? 15 : 17, weight: .semibold))
-                        .foregroundStyle(tint)
-                    Text(title)
-                        .font((compact ? Font.caption2 : Font.caption).weight(.semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text(subtitle)
-                        .font(.system(size: compact ? 9.5 : 10.5))
-                        .foregroundStyle(Color.white.opacity(0.74))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.72)
+        case .gesturesAndDone:
+            let items: [(String, String, String)] = [
+                ("hand.tap", mobileActionLabel("单击 / 双击 / 长按", "Tap / Double / Hold"), mobileActionLabel("点击双击；直接触控长按右键", "Click, double; hold right")),
+                ("hand.point.up.left.and.text", mobileActionLabel("双击按住拖动", "Double-tap hold"), mobileActionLabel("轻震后拖动窗口或选字", "Haptic hold to drag")),
+                ("hand.draw", mobileActionLabel("双指轻点 & 滑动", "2-finger tap/scroll"), mobileActionLabel("右键与顺滑滚页", "Right click & scroll")),
+                ("arrow.up.left.and.arrow.down.right", mobileActionLabel("双指捏合缩放", "2-finger pinch"), mobileActionLabel("放大画面并双指平移", "Zoom & two-finger pan")),
+                ("keyboard", mobileActionLabel("三指轻点", "3-finger tap"), mobileActionLabel("呼出或收起系统键盘", "Toggle keyboard")),
+                ("rectangle.3.group", mobileActionLabel("三指滑动", "3-finger swipe"), mobileActionLabel(isPad ? "上滑多任务；Mac 桌面 / Win 窗口" : "上滑多任务；Mac 桌面 / Win 窗口", "Spaces & windows"))
+            ]
+            let cols = compact
+                ? [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+                : [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)]
+            LazyVGrid(columns: cols, spacing: compact ? 6 : 7) {
+                ForEach(items, id: \.1) { icon, title, sub in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Image(systemName: icon)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text(title)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(sub)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(compact ? 7 : 8)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(compact ? 8 : 10)
-                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 1))
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func footerRow(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, isWaitingAction: Bool) -> some View {
+        HStack(spacing: 8) {
+            if stepIndex > 0 {
+                Button(action: goToBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Color.primary.opacity(0.07), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mobileActionLabel("上一步", "Back"))
+            }
+
+            Spacer()
+
+            if step == .welcome {
+                Button {
+                    goToNext()
+                } label: {
+                    Text(mobileActionLabel("开始体验", "Start"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 32)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.next")
+            } else if step == .gesturesAndDone {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onFinish()
+                } label: {
+                    Text(mobileActionLabel("完成并开始使用", "Done"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 32)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.done")
+            } else if step == .openAndExploreControls && ctx?.panel == .controls {
+                Button {
+                    goToNext(closePanel: true)
+                } label: {
+                    Text(mobileActionLabel("下一步", "Next"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 32)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.next")
+            } else if step == .orbAndDisplays && isLive && liveDock?.allDisplays == nil && !(landscape && liveDock?.fold != nil) {
+                Button {
+                    goToNext()
+                } label: {
+                    Text(mobileActionLabel("下一步", "Next"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 32)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.next")
+            } else if isWaitingAction {
+                Button {
+                    goToNext(closePanel: step == .switchInputMode || step == .tryDisplayLook || step == .openAndExploreControls)
+                } label: {
+                    Text(mobileActionLabel("跳过此步", "Skip step"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tutorial.next")
             }
         }
     }
 
-    private func miniBadge(icon: String, text: String, tint: Color, compact: Bool) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                .foregroundStyle(tint)
-            Text(text)
-                .font(.system(size: compact ? 10 : 11, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.92))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
+    private func stepCopy(ctx: TutorialLiveContext?, isLive: Bool) -> (title: String, detail: String) {
+        let folded = isLive && landscape && (ctx?.dockFolded == true)
+        switch step {
+        case .welcome:
+            return (
+                mobileActionLabel("欢迎体验 FastDesk", "Welcome to FastDesk"),
+                mobileActionLabel(
+                    "接下来用 12 个简短步骤带你实际操作一遍：点击高亮处即可自动进入下一步，随时可跳过。",
+                    "Walk through 12 short hands-on steps. Tap each highlighted control to advance automatically, or skip anytime."
+                )
+            )
+        case .openInput:
+            return (
+                mobileActionLabel("打开「操作」面板", "Open Input"),
+                folded
+                    ? mobileActionLabel("先轻点左侧悬浮球展开快捷栏，再点击「操作」。", "Tap the floating orb first to expand the dock, then tap Input.")
+                    : mobileActionLabel("点击高亮的「操作」图标，查看三种远控操作模式。", "Tap the highlighted Input button to open the control modes.")
+            )
+        case .switchInputMode:
+            return (
+                mobileActionLabel("切换三种操作模式", "Switch input modes"),
+                mobileActionLabel(
+                    "在已打开的面板中任选一种模式试试（可随时调整指针/滚轮速度与小按钮吸附）。",
+                    "Tap any mode inside the open panel. You can also tune pointer speed, scroll speed, and button magnet."
+                )
+            )
+        case .tryLeftClick:
+            return (
+                mobileActionLabel("体验左键点击位置", "Try left click"),
+                landscape
+                    ? mobileActionLabel("轻按高亮的左上角边缘区域触发左键（按下即响应并有轻微震动）。", "Press the highlighted upper-left bezel for an instant haptic left click.")
+                    : mobileActionLabel("竖屏触控板底部左侧为左键（轻点单击，停住 0.19s 按住拖动）；轻点一次试试。", "In portrait trackpad, bottom-left is left click (rest 0.19s to drag). Tap once to try.")
+            )
+        case .tryRightClick:
+            return (
+                mobileActionLabel("体验右键点击位置", "Try right click"),
+                landscape
+                    ? mobileActionLabel("轻按高亮的左下角边缘区域触发右键；平时也可双指轻点画面。", "Press the highlighted lower-left bezel for right click, or tap anywhere with two fingers.")
+                    : mobileActionLabel("竖屏触控板底部右侧为右键；也可双指轻点画面（直接触控支持长按）。", "Bottom-right is right click in portrait trackpad, or tap anywhere with two fingers.")
+            )
+        case .tryEdgeScroll:
+            return (
+                mobileActionLabel("体验右侧边缘惯性滚轮", "Try right-edge scrolling"),
+                mobileActionLabel(
+                    "在高亮的右侧边缘上下滑动，感受 120 Hz 双指滚轮般的惯性顺滑，轻触即停。",
+                    "Slide up and down along the highlighted right edge for 120 Hz inertia scrolling."
+                )
+            )
+        case .tryPinchZoom:
+            return (
+                mobileActionLabel("体验双指捏合缩放", "Try pinch to zoom"),
+                mobileActionLabel(
+                    "双指在画面上捏合放大或缩小，放大后可双指平移；双击再按住可拖动窗口或选字。",
+                    "Pinch with two fingers to zoom in or out, then pan. Double-tap and hold to drag or select text."
+                )
+            )
+        case .openDisplay:
+            return (
+                mobileActionLabel("打开「显示」面板", "Open Display"),
+                folded
+                    ? mobileActionLabel("先轻点悬浮球展开快捷栏，再点击「显示」。", "Tap the orb first to expand the dock, then tap Display.")
+                    : mobileActionLabel("点击高亮的「显示」图标，调整清晰度、帧率、画面滤镜与背景。", "Tap Display to explore resolution, frame rate, filters, and backdrop.")
+            )
+        case .tryDisplayLook:
+            return (
+                mobileActionLabel("体验滤镜、帧率与背景", "Try filters & backdrop"),
+                mobileActionLabel(
+                    "在已打开的「显示」面板中切换任意画面滤镜（仅影响本机，不改电脑屏）、边缘背景或帧率即可继续。",
+                    "Change any filter (device-side only), edge backdrop, preset, or FPS inside the open Display panel."
+                )
+            )
+        case .openAndExploreControls:
+            if ctx?.panel == .controls || !isLive {
+                return (
+                    mobileActionLabel("探索「控制中心」", "Control Center"),
+                    mobileActionLabel(
+                        "这里汇总了连接线路、远程麦克风与常用工具，浏览后点「下一步」继续。",
+                        "Routes, remote microphone, and remote tools live here. Tap Next when ready."
+                    )
+                )
+            }
+            return (
+                mobileActionLabel("打开「控制中心」", "Open Control Center"),
+                folded
+                    ? mobileActionLabel("先轻点悬浮球展开快捷栏，再点击中央「控制中心」。", "Tap the orb first, then tap Control Center in the middle.")
+                    : mobileActionLabel("点击中央圆钮「控制中心」，查看线路切换、麦克风与远控工具。", "Tap the center Control Center button for routes, mic, and tools.")
+            )
+        case .orbAndDisplays:
+            if liveDock?.allDisplays != nil || !isLive {
+                return (
+                    mobileActionLabel("悬浮球与「全部显示器」", "Orb & All Displays"),
+                    mobileActionLabel(
+                        "点击边角「全部显示器」查看真实多屏排列比例并秒切，横屏同位置再点关闭；悬浮球拖动可磁吸边缘并避开灵动岛。",
+                        "Tap All Displays for true monitor proportions and instant switching (same spot closes in landscape). Drag the orb to snap cleanly around the cutout."
+                    )
+                )
+            }
+            return (
+                mobileActionLabel("悬浮球磁吸与旋转", "Floating orb & rotate"),
+                landscape
+                    ? mobileActionLabel("轻点悬浮球收起/展开，按住拖动会自动磁吸边缘避开灵动岛；多屏电脑边角会显示「全部显示器」。", "Tap the orb to fold/expand or drag to snap around the cutout. Multi-display hosts add a corner All Displays button.")
+                    : mobileActionLabel("切到横屏后可使用可拖动磁吸悬浮球与侧边键；点击「旋转」体验或直接下一步。", "Rotate to landscape for the draggable snapping orb and bezel mouse keys.")
+            )
+        case .gesturesAndDone:
+            return (
+                mobileActionLabel("完整手势与键盘", "Gestures & keyboard"),
+                mobileActionLabel(
+                    isPad
+                        ? "iPad 支持妙控键盘触控板与蓝牙鼠标悬停、滚轮和右键。随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。"
+                        : "三指轻点可随时呼出/收起键盘。随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。",
+                    isPad
+                        ? "iPad supports Magic Keyboard trackpad & mouse hover, scroll, and right click. Replay anytime in Input or Home Settings."
+                        : "Three-finger tap toggles the keyboard anytime. Replay in Input → Tutorial or Home Settings → General → Tutorial."
+                )
+            )
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, compact ? 5 : 6)
-        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(tint.opacity(0.32), lineWidth: 1))
     }
 
-    // MARK: - Standalone Device Preview Stage (Strictly Outside Card)
+    // MARK: - Interactive Standalone Preview Mode (from Home Settings)
 
-    private func previewStage(maxW: CGFloat, maxH: CGFloat) -> some View {
-        let stageW = min(maxW, isPad ? 480 : 396)
+    private func previewBody(in bounds: CGSize, edges: EdgeInsets) -> some View {
+        let wide = bounds.width > bounds.height
+        return ZStack {
+            Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    ProgressView(value: Double(stepIndex + 1), total: Double(TutorialStep.total))
+                        .progressViewStyle(.linear)
+                        .tint(Color.accentColor)
+                        .frame(width: wide ? 100 : 112)
+                    Text("\(stepIndex + 1) / \(TutorialStep.total)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.84))
+                    Spacer()
+                    Button(action: onFinish) {
+                        Text(mobileActionLabel("跳过教程", "Skip"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 13)
+                            .frame(height: 32)
+                            .background(Color.white.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("tutorial.skip")
+                }
+                .padding(.horizontal, max(16, edges.leading + 10))
+                .padding(.top, max(10, edges.top + 6))
+
+                if step == .welcome || step == .gesturesAndDone {
+                    Spacer(minLength: 4)
+                    guideCard(ctx: nil, compact: wide, isLive: false)
+                        .frame(maxWidth: step == .gesturesAndDone ? (wide ? 640 : 460) : 380,
+                               maxHeight: step == .gesturesAndDone ? (wide ? 310 : 510) : 220)
+                        .padding(.horizontal, 18)
+                    Spacer(minLength: 8)
+                } else if wide {
+                    HStack(alignment: .center, spacing: 18) {
+                        interactivePreviewStage(maxW: max(230, bounds.width * 0.50), maxH: max(180, bounds.height - 96))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        guideCard(ctx: nil, compact: true, isLive: false)
+                            .frame(maxWidth: min(390, bounds.width * 0.44), maxHeight: min(260, bounds.height - 96))
+                    }
+                    .padding(.horizontal, max(16, edges.leading + 10))
+                    .padding(.bottom, max(12, edges.bottom + 8))
+                } else {
+                    interactivePreviewStage(maxW: max(240, bounds.width - 36), maxH: max(165, bounds.height * 0.34))
+                        .padding(.horizontal, 18)
+                    guideCard(ctx: nil, compact: false, isLive: false)
+                        .frame(maxWidth: 440, maxHeight: max(210, bounds.height * 0.42))
+                        .padding(.horizontal, 16)
+                    Spacer(minLength: max(10, edges.bottom + 6))
+                }
+            }
+        }
+    }
+
+    private func interactivePreviewStage(maxW: CGFloat, maxH: CGFloat) -> some View {
+        let stageW = min(maxW, isPad ? 460 : 390)
         let stageH = min(maxH, stageW * 0.56)
         let bezel: CGFloat = max(32, min(42, stageW * 0.11))
-        let orbCenter = CGPoint(x: bezel * 0.5, y: 30)
-        let allCenter = CGPoint(x: stageW - bezel * 0.5, y: 30)
-        let dockRect = CGRect(x: stageW * 0.24, y: stageH - 34, width: stageW * 0.52, height: 24)
-        let displaySlot = CGRect(x: dockRect.minX + 4, y: dockRect.minY, width: (dockRect.width - 8) / 5, height: 24)
-        let controlsSlot = CGRect(x: dockRect.minX + 4 + (dockRect.width - 8) * 2 / 5, y: dockRect.minY, width: (dockRect.width - 8) / 5, height: 24)
-        let inputSlot = CGRect(x: dockRect.minX + 4 + (dockRect.width - 8) * 3 / 5, y: dockRect.minY, width: (dockRect.width - 8) / 5, height: 24)
+        let orbCenter = CGPoint(x: bezel * 0.5, y: 28)
+        let allCenter = CGPoint(x: stageW - bezel * 0.5, y: 28)
+        let dockRect = CGRect(x: stageW * 0.22, y: stageH - 34, width: stageW * 0.56, height: 24)
+        let slotW = (dockRect.width - 8) / 5
+        let displaySlot = CGRect(x: dockRect.minX + 4, y: dockRect.minY, width: slotW, height: 24)
+        let controlsSlot = CGRect(x: dockRect.minX + 4 + slotW * 2, y: dockRect.minY, width: slotW, height: 24)
+        let inputSlot = CGRect(x: dockRect.minX + 4 + slotW * 3, y: dockRect.minY, width: slotW, height: 24)
+        let leftTop = CGRect(x: 4, y: 6, width: bezel - 6, height: stageH * 0.5 - 8)
+        let leftBot = CGRect(x: 4, y: stageH * 0.5 + 2, width: bezel - 6, height: stageH * 0.5 - 8)
+        let rightStrip = CGRect(x: stageW - bezel + 2, y: 6, width: bezel - 6, height: stageH - 12)
 
         return ZStack(alignment: .topLeading) {
-            // Device frame
             RoundedRectangle(cornerRadius: isPad ? 20 : 26, style: .continuous)
-                .fill(Color(red: 0.14, green: 0.16, blue: 0.21))
-                .overlay(
-                    RoundedRectangle(cornerRadius: isPad ? 20 : 26, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.24), lineWidth: 2)
-                )
-                .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
+                .fill(Color(white: 0.13))
+                .overlay(RoundedRectangle(cornerRadius: isPad ? 20 : 26, style: .continuous).strokeBorder(Color.white.opacity(0.18), lineWidth: 1.5))
                 .frame(width: stageW, height: stageH)
 
-            // Inner desktop screen (with filter color split preview on step 4)
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(
-                    step == 4
-                        ? LinearGradient(
-                            colors: [
-                                Color(red: 0.16, green: 0.28, blue: 0.46),
-                                Color(red: 0.42, green: 0.30, blue: 0.22),
-                                Color(red: 0.20, green: 0.20, blue: 0.22)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        : LinearGradient(
-                            colors: [Color(red: 0.16, green: 0.28, blue: 0.46), Color(red: 0.12, green: 0.20, blue: 0.34)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                )
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.17)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .frame(width: stageW - bezel * 2, height: stageH - 18)
                 .offset(x: bezel, y: 9)
 
-            // Mini desktop decoration
-            Group {
-                if step == 3 {
-                    HStack(alignment: .center, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.24)).frame(width: 48, height: 32)
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(TutorialPalette.cyan, lineWidth: 1.5))
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.16)).frame(width: 72, height: 44)
-                            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(TutorialPalette.amber, lineWidth: 1.5))
-                    }
-                } else {
-                    VStack(spacing: 5) {
-                        HStack(spacing: 4) {
-                            Circle().fill(Color.red.opacity(0.75)).frame(width: 5, height: 5)
-                            Circle().fill(Color.yellow.opacity(0.75)).frame(width: 5, height: 5)
-                            Circle().fill(Color.green.opacity(0.75)).frame(width: 5, height: 5)
-                            Spacer()
+            // Interactive mini desktop window
+            if step == .switchInputMode {
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        Button {
+                            previewModeSelected = idx
+                            completeCurrentStep(closePanelOnAdvance: false)
+                        } label: {
+                            Text([mobileActionLabel("直接", "Direct"), mobileActionLabel("触控板", "Pad"), mobileActionLabel("全屏", "Full")][idx])
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(previewModeSelected == idx ? Color.accentColor : Color.white.opacity(0.14), in: Capsule())
                         }
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.14)).frame(height: 9)
-                        RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.09)).frame(height: 28)
+                        .buttonStyle(.plain)
                     }
-                    .padding(8)
-                    .frame(width: min(176, stageW - bezel * 2 - 44))
-                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
+                .position(x: stageW * 0.5, y: stageH * 0.45)
+            } else if step == .tryPinchZoom {
+                Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 18)).foregroundStyle(Color.white.opacity(0.88))
+                        Text(mobileActionLabel("轻点模拟双指捏合", "Tap to simulate pinch")).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.76))
+                    }
+                    .padding(12)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .position(x: stageW * 0.5, y: stageH * 0.48)
+            } else {
+                VStack(spacing: 5) {
+                    HStack(spacing: 4) {
+                        Circle().fill(Color.white.opacity(0.28)).frame(width: 5, height: 5)
+                        Circle().fill(Color.white.opacity(0.22)).frame(width: 5, height: 5)
+                        Circle().fill(Color.white.opacity(0.18)).frame(width: 5, height: 5)
+                        Spacer()
+                    }
+                    RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.12)).frame(height: 8)
+                    RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.08)).frame(height: 24)
+                }
+                .padding(8)
+                .frame(width: min(172, stageW - bezel * 2 - 36))
+                .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .position(x: stageW * 0.5, y: stageH * 0.42)
             }
-            .position(x: stageW * 0.5, y: stageH * 0.44)
 
-            // Mock orb & All Displays corner buttons
-            Circle()
-                .fill(Color.white.opacity(0.20))
-                .frame(width: 24, height: 24)
-                .overlay(Image(systemName: "switch.2").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white))
-                .position(orbCenter)
-            Circle()
-                .fill(Color.white.opacity(0.20))
-                .frame(width: 24, height: 24)
-                .overlay(Image(systemName: "rectangle.split.2x1").font(.system(size: 10, weight: .semibold)).foregroundStyle(.white))
-                .position(allCenter)
+            // Interactive orb & All Displays buttons
+            Button { if step == .orbAndDisplays { completeCurrentStep(closePanelOnAdvance: false) } } label: {
+                Circle().fill(Color.white.opacity(0.18)).frame(width: 22, height: 22)
+                    .overlay(Image(systemName: "switch.2").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white))
+            }
+            .buttonStyle(.plain)
+            .position(orbCenter)
 
-            // Mini 5-button dock for steps 0, 4, 5
-            if step == 0 || step == 4 || step == 5 {
-                HStack(spacing: 0) {
-                    ForEach(Array(["display", "rotate.right", "switch.2", "hand.point.up.left", "keyboard"].enumerated()), id: \.offset) { idx, name in
-                        let active = (step == 4 && idx == 0) || (step == 5 && idx == 2) || (step == 0 && idx == 3)
+            Button { if step == .orbAndDisplays { completeCurrentStep(closePanelOnAdvance: false) } } label: {
+                Circle().fill(Color.white.opacity(0.18)).frame(width: 22, height: 22)
+                    .overlay(Image(systemName: "rectangle.split.2x1").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.white))
+            }
+            .buttonStyle(.plain)
+            .position(allCenter)
+
+            // Interactive 5-button dock
+            HStack(spacing: 0) {
+                ForEach(Array(["display", "rotate.right", "switch.2", "hand.point.up.left", "keyboard"].enumerated()), id: \.offset) { idx, name in
+                    Button {
+                        if (step == .openInput && idx == 3)
+                            || (step == .openDisplay && idx == 0)
+                            || (step == .openAndExploreControls && idx == 2) {
+                            completeCurrentStep(closePanelOnAdvance: false)
+                        }
+                    } label: {
                         Image(systemName: name)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(active ? TutorialPalette.cyan : Color.white.opacity(0.75))
+                            .foregroundStyle(Color.white.opacity(0.86))
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 4)
-                .frame(width: dockRect.width, height: dockRect.height)
-                .background(Color.black.opacity(0.55), in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
-                .offset(x: dockRect.minX, y: dockRect.minY)
             }
+            .padding(.horizontal, 4)
+            .frame(width: dockRect.width, height: dockRect.height)
+            .background(Color.black.opacity(0.50), in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+            .offset(x: dockRect.minX, y: dockRect.minY)
 
-            // Step-specific spotlight & curved arrows inside the stage
-            switch step {
-            case 0:
-                SpotlightBox(rect: inputSlot, color: TutorialPalette.cyan, cornerRadius: 10)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.5, y: stageH * 0.58), to: CGPoint(x: inputSlot.midX, y: inputSlot.minY - 3), bend: 18),
-                    color: TutorialPalette.cyan,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-            case 1:
-                let leftTop = CGRect(x: 4, y: 6, width: bezel - 6, height: stageH * 0.5 - 8)
-                let leftBot = CGRect(x: 4, y: stageH * 0.5 + 2, width: bezel - 6, height: stageH * 0.5 - 8)
-                SpotlightBox(rect: leftTop, color: TutorialPalette.cyan, cornerRadius: 12)
-                SpotlightBox(rect: leftBot, color: TutorialPalette.amber, cornerRadius: 12)
-                tagPill(mobileActionLabel("左键", "Left"), color: TutorialPalette.cyan)
-                    .position(x: stageW * 0.44, y: leftTop.midY)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.34, y: leftTop.midY), to: CGPoint(x: leftTop.maxX + 2, y: leftTop.midY), bend: -16),
-                    color: TutorialPalette.cyan,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-                tagPill(mobileActionLabel("右键", "Right"), color: TutorialPalette.amber)
-                    .position(x: stageW * 0.44, y: leftBot.midY)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.34, y: leftBot.midY), to: CGPoint(x: leftBot.maxX + 2, y: leftBot.midY), bend: 16),
-                    color: TutorialPalette.amber,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-            case 2:
-                let rightStrip = CGRect(x: stageW - bezel + 2, y: 6, width: bezel - 6, height: stageH - 12)
-                SpotlightBox(rect: rightStrip, color: TutorialPalette.mint, cornerRadius: 12)
-                tagPill(mobileActionLabel("惯性滚动", "Scroll"), color: TutorialPalette.mint)
-                    .position(x: stageW * 0.58, y: stageH * 0.50)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.70, y: stageH * 0.50), to: CGPoint(x: rightStrip.minX - 2, y: stageH * 0.50), bend: -18),
-                    color: TutorialPalette.mint,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-                Circle()
-                    .fill(TutorialPalette.mint)
-                    .frame(width: 9, height: 9)
-                    .shadow(color: TutorialPalette.mint.opacity(0.85), radius: 5)
+            // Interactive bezel targets for steps 3, 4, 5
+            if step == .tryLeftClick {
+                previewBezelTap(rect: leftTop, radius: 12) { completeCurrentStep(closePanelOnAdvance: false) }
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.34, y: leftTop.midY), to: CGPoint(x: leftTop.maxX + 2, y: leftTop.midY), bend: -14), progress: arrowProgress, pulse: pulse)
+            } else if step == .tryRightClick {
+                previewBezelTap(rect: leftBot, radius: 12) { completeCurrentStep(closePanelOnAdvance: false) }
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.34, y: leftBot.midY), to: CGPoint(x: leftBot.maxX + 2, y: leftBot.midY), bend: 14), progress: arrowProgress, pulse: pulse)
+            } else if step == .tryEdgeScroll {
+                previewBezelTap(rect: rightStrip, radius: 12) { completeCurrentStep(closePanelOnAdvance: false) }
+                Circle().fill(Color.white.opacity(0.92)).frame(width: 8, height: 8)
                     .position(x: rightStrip.midX, y: stageH * 0.50 + scrollOffset * stageH * 0.24)
-            case 3:
-                SpotlightBox(rect: CGRect(x: orbCenter.x - 16, y: orbCenter.y - 16, width: 32, height: 32), color: TutorialPalette.cyan, cornerRadius: 16)
-                SpotlightBox(rect: CGRect(x: allCenter.x - 16, y: allCenter.y - 16, width: 32, height: 32), color: TutorialPalette.amber, cornerRadius: 16)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.36, y: stageH * 0.72), to: CGPoint(x: orbCenter.x + 12, y: orbCenter.y + 12), bend: -26),
-                    color: TutorialPalette.cyan,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.64, y: stageH * 0.72), to: CGPoint(x: allCenter.x - 12, y: allCenter.y + 12), bend: 26),
-                    color: TutorialPalette.amber,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-                tagPill(mobileActionLabel("悬浮球 / 多屏切换", "Orb / All Displays"), color: TutorialPalette.cyan)
-                    .position(x: stageW * 0.5, y: stageH * 0.80)
-            case 4:
-                SpotlightBox(rect: displaySlot, color: TutorialPalette.violet, cornerRadius: 10)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.44, y: stageH * 0.58), to: CGPoint(x: displaySlot.midX, y: displaySlot.minY - 3), bend: -18),
-                    color: TutorialPalette.violet,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-            case 5:
-                SpotlightBox(rect: controlsSlot, color: TutorialPalette.coral, cornerRadius: 10)
-                CurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.50, y: stageH * 0.56), to: CGPoint(x: controlsSlot.midX, y: controlsSlot.minY - 3), bend: 16),
-                    color: TutorialPalette.coral,
-                    progress: arrowProgress,
-                    pulse: pulse
-                )
-            default:
-                EmptyView()
+                    .allowsHitTesting(false)
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.68, y: stageH * 0.50), to: CGPoint(x: rightStrip.minX - 2, y: stageH * 0.50), bend: -14), progress: arrowProgress, pulse: pulse)
+            } else if step == .openInput {
+                previewBorder(rect: inputSlot, radius: 10)
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.52, y: stageH * 0.56), to: CGPoint(x: inputSlot.midX, y: inputSlot.minY - 3), bend: 16), progress: arrowProgress, pulse: pulse)
+            } else if step == .openDisplay {
+                previewBorder(rect: displaySlot, radius: 10)
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.44, y: stageH * 0.56), to: CGPoint(x: displaySlot.midX, y: displaySlot.minY - 3), bend: -16), progress: arrowProgress, pulse: pulse)
+            } else if step == .openAndExploreControls {
+                previewBorder(rect: controlsSlot, radius: 10)
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.50, y: stageH * 0.56), to: CGPoint(x: controlsSlot.midX, y: controlsSlot.minY - 3), bend: 14), progress: arrowProgress, pulse: pulse)
+            } else if step == .orbAndDisplays {
+                previewBorder(rect: CGRect(x: allCenter.x - 16, y: allCenter.y - 16, width: 32, height: 32), radius: 16)
+                MinimalCurvedArrowView(arrow: TutorialArrow(from: CGPoint(x: stageW * 0.58, y: stageH * 0.64), to: CGPoint(x: allCenter.x - 12, y: allCenter.y + 12), bend: 22), progress: arrowProgress, pulse: pulse)
             }
         }
         .frame(width: stageW, height: stageH, alignment: .topLeading)
-        .allowsHitTesting(false)
     }
 
-    private func tagPill(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(Color.white)
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Color(red: 0.08, green: 0.12, blue: 0.18).opacity(0.94), in: Capsule())
-            .overlay(Capsule().strokeBorder(color.opacity(0.84), lineWidth: 1.2))
+    private func previewBorder(rect: CGRect, radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .strokeBorder(Color.white.opacity(0.88), lineWidth: 1.5)
+            .frame(width: rect.width, height: rect.height)
+            .offset(x: rect.minX, y: rect.minY)
+            .allowsHitTesting(false)
+    }
+
+    private func previewBezelTap(rect: CGRect, radius: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(Color.white.opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.white.opacity(0.88), lineWidth: 1.5))
+                .frame(width: rect.width, height: rect.height)
+        }
+        .buttonStyle(.plain)
+        .offset(x: rect.minX, y: rect.minY)
     }
 }

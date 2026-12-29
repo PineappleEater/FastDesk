@@ -403,5 +403,46 @@ class MobileLayoutTest {
                 }
             }
         }
+        for ((dims, top, bottom) in portraitSizes) {
+            val (w, h) = dims
+            val screen = Rect(0f, 0f, w, h)
+            val d = DockLayout(w, h, false, 0f, bottom, mouseKey = true, folded = false, top = top, showAllDisplays = true)
+            for ((isDisplay, isInput) in listOf(false to true, true to false, false to false)) {
+                val pRect = TutorialCardLayout.estimatedOpenPanelRect(d, false, h, isDisplay, isInput)
+                val prefH = minOf(196f, maxOf(162f, h * 0.30f))
+                val card = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, listOf(pRect), minOf(400f, w - 28f), prefH)
+                assertTrue("portrait $dims openPanel out of bounds: $card", screen.holds(card))
+                assertFalse("portrait $dims openPanel overlap: $card vs $pRect", card.overlaps(pRect))
+                val arrow = TutorialCardLayout.arrowAnchor(card, pRect)
+                assertFalse("portrait $dims openPanel arrow.from inside card", card.contains(arrow.from))
+                assertFalse("portrait $dims openPanel arrow.midpoint inside card", card.contains(arrow.midpoint))
+            }
+        }
+        for ((w, h, depth) in landscapeSizes) {
+            val screen = Rect(0f, 0f, w, h)
+            val sides = if (depth > 0f) listOf(depth to 0f, 0f to depth) else listOf(0f to 0f)
+            for ((hl, hr) in sides) {
+                val d = DockLayout(w, h, true, hl, 21f, mouseKey = true, folded = false, housingRight = hr, rightScrollBezel = true, showAllDisplays = true)
+                for ((isDisplay, isInput) in listOf(false to true, true to false, false to false)) {
+                    val pRect = TutorialCardLayout.estimatedOpenPanelRect(d, true, h, isDisplay, isInput)
+                    val prefW = minOf(330f, maxOf(230f, w * 0.42f))
+                    val prefH = minOf(248f, maxOf(168f, h * 0.68f))
+                    val card = TutorialCardLayout.place(w, h, 0f, 21f, hl, hr, true, listOf(pRect), prefW, prefH)
+                    assertTrue("landscape $w x $h openPanel out of bounds: $card", screen.holds(card))
+                    val safeMinX = maxOf(12f, hl + 8f)
+                    val safeMaxX = maxOf(safeMinX + 120f, w - maxOf(12f, hr + 8f))
+                    val safeMinY = 56f
+                    val safeMaxY = maxOf(safeMinY + 100f, h - 29f)
+                    val hasCorridor = maxOf(pRect.left - safeMinX, safeMaxX - pRect.right) >= 136f ||
+                        maxOf(pRect.top - safeMinY, safeMaxY - pRect.bottom) >= 84f
+                    if (hasCorridor) {
+                        assertFalse("landscape $w x $h openPanel overlap: $card vs $pRect", card.overlaps(pRect))
+                        val arrow = TutorialCardLayout.arrowAnchor(card, pRect)
+                        assertFalse("landscape $w x $h openPanel arrow.from inside card", card.contains(arrow.from))
+                        assertFalse("landscape $w x $h openPanel arrow.midpoint inside card", card.contains(arrow.midpoint))
+                    }
+                }
+            }
+        }
     }
 }

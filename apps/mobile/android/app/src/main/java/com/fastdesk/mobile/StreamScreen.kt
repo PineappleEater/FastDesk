@@ -435,6 +435,11 @@ fun StreamScreen(
     var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
     var tutorialCompleted by remember { mutableStateOf(prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
     var showTutorial by remember { mutableStateOf(false) }
+    var tutorialLeftClickToken by remember { mutableIntStateOf(0) }
+    var tutorialRightClickToken by remember { mutableIntStateOf(0) }
+    var tutorialScrollToken by remember { mutableIntStateOf(0) }
+    var tutorialFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -727,6 +732,17 @@ fun StreamScreen(
             panY = it.pan_y
         }
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
+        if (showTutorial) {
+            for (ev in events) {
+                when (ev.kind) {
+                    "mouse_button" -> if (ev.action == BUTTON_ACTION_PRESS) {
+                        if (ev.button == BUTTON_LEFT) tutorialLeftClickToken += 1
+                        else if (ev.button == BUTTON_RIGHT) tutorialRightClickToken += 1
+                    }
+                    "scroll", "high_res_scroll", "hscroll" -> tutorialScrollToken += 1
+                }
+            }
+        }
         offerCopyAfter(events)
     }
 
@@ -2656,6 +2672,7 @@ fun StreamScreen(
                                 MotionEvent.ACTION_DOWN -> {
                                     copyAt = null
                                     leftKeyTouch = Offset(event.x, event.y)
+                                    tutorialLeftClickToken += 1
                                 }
                                 MotionEvent.ACTION_MOVE -> leftKeyTouch = Offset(event.x, event.y)
                             }
@@ -2668,6 +2685,7 @@ fun StreamScreen(
                                 MotionEvent.ACTION_DOWN -> {
                                     copyAt = null
                                     rightKeyTouch = Offset(event.x, event.y)
+                                    tutorialRightClickToken += 1
                                 }
                                 MotionEvent.ACTION_MOVE -> rightKeyTouch = Offset(event.x, event.y)
                             }
@@ -2684,6 +2702,7 @@ fun StreamScreen(
                             if (!lifted) {
                                 stripY = event.y
                                 rightScrollTouch = Offset(event.x, event.y)
+                                if (event.actionMasked == MotionEvent.ACTION_MOVE) tutorialScrollToken += 1
                             }
                             val decoded = readFingers(event, dx, dy, brake = momentum.brakeOnly(event)) { _, _ -> PadPlace.STRIP }
                             val light = NativeCore.touchState(touchHandle)
@@ -3055,14 +3074,44 @@ fun StreamScreen(
             showTutorial = true
         }
     }
-    if (showTutorial && overview == null && panel == null) {
+    LaunchedEffect(PictureFilter.look, PictureFilter.strength) {
+        if (showTutorial) tutorialFilterToken += 1
+    }
+    LaunchedEffect(systemKeyboardActive) {
+        if (showTutorial && systemKeyboardActive) tutorialKeyboardToken += 1
+    }
+    if (showTutorial) {
         val showAllForTutorial = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
             (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
         val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = micActive)
+        val orbKey = "${(dockOrbXFraction * 100f).roundToInt()}_${(dockOrbYFraction * 100f).roundToInt()}"
         Box(Modifier.fillMaxSize().zIndex(250f)) {
             RemoteTutorialOverlay(
                 liveDock = tutorialDock,
                 landscape = landscape,
+                liveContext = TutorialLiveContext(
+                    panel = panel,
+                    touchMode = options.touchMode,
+                    backdrop = backdrop,
+                    fps = options.fps,
+                    preset = options.preset,
+                    bitrateKbps = options.bitrateKbps,
+                    fitWindow = fitWindow,
+                    dockFolded = dockFolded,
+                    orbFractionKey = orbKey,
+                    showingOverview = overview != null,
+                    zoom = zoom,
+                    leftClickToken = tutorialLeftClickToken,
+                    rightClickToken = tutorialRightClickToken,
+                    scrollToken = tutorialScrollToken,
+                    filterToken = tutorialFilterToken,
+                    keyboardToken = tutorialKeyboardToken
+                ),
+                onClosePanel = { panel = null },
+                onSelectFullTrackpad = {
+                    options = options.copy(touchMode = TouchControlMode.FULL_TRACKPAD)
+                    prefs.edit().putInt("remote.touch.layout", TouchControlMode.FULL_TRACKPAD.code).apply()
+                },
                 onFinish = {
                     tutorialCompleted = true
                     showTutorial = false

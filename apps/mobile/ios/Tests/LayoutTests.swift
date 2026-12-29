@@ -604,5 +604,47 @@ enum LayoutTests {
             }
         }
         print("Verified \(checks) TutorialCardLayout non-overlap checks")
+
+        var panelChecks = 0
+        for (size, top, bottom) in portraitSizes {
+            let screen = CGRect(origin: .zero, size: size)
+            let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0, bottom: bottom, mouseKey: true, folded: false, top: top, showAllDisplays: true)
+            for (isDisplay, isInput) in [(false, true), (true, false), (false, false)] {
+                let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: d, landscape: false, screenHeight: size.height, isDisplay: isDisplay, isInput: isInput)
+                let pref = CGSize(width: min(400, size.width - 28), height: min(196, max(162, size.height * 0.30)))
+                let card = TutorialCardLayout.place(in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0, landscape: false, avoid: [pRect], preferredSize: pref)
+                precondition(screen.contains(card), "portrait \(size) openPanel card out of bounds: \(card)")
+                precondition(!card.intersects(pRect), "portrait \(size) openPanel overlap: \(card) vs \(pRect)")
+                let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pRect)
+                precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "portrait \(size) openPanel arrow inside card")
+                panelChecks += 1
+            }
+        }
+        for (size, depth) in landscapeSizes {
+            let screen = CGRect(origin: .zero, size: size)
+            let sides: [(CGFloat, CGFloat)] = depth > 0 ? [(depth, 0), (0, depth)] : [(0, 0)]
+            for (hl, hr) in sides {
+                let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr, bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false, top: 0, showAllDisplays: true)
+                for (isDisplay, isInput) in [(false, true), (true, false), (false, false)] {
+                    let pRect = TutorialCardLayout.estimatedOpenPanelRect(dock: d, landscape: true, screenHeight: size.height, isDisplay: isDisplay, isInput: isInput)
+                    let pref = CGSize(width: min(330, max(230, size.width * 0.42)), height: min(248, max(168, size.height * 0.68)))
+                    let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: hl, safeTrailing: hr, landscape: true, avoid: [pRect], preferredSize: pref)
+                    precondition(screen.contains(card), "landscape \(size) hl=\(hl) hr=\(hr) openPanel card out of bounds: \(card)")
+                    let safeMinX = max(12, hl + 8)
+                    let safeMaxX = max(safeMinX + 120, size.width - max(12, hr + 8))
+                    let safeMinY: CGFloat = 56
+                    let safeMaxY = max(safeMinY + 100, size.height - 29)
+                    let hasCorridor = max(pRect.minX - safeMinX, safeMaxX - pRect.maxX) >= 136
+                        || max(pRect.minY - safeMinY, safeMaxY - pRect.maxY) >= 84
+                    if hasCorridor {
+                        precondition(!card.intersects(pRect), "landscape \(size) hl=\(hl) hr=\(hr) openPanel overlap: \(card) vs \(pRect)")
+                        let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: pRect)
+                        precondition(!card.contains(arrow.from) && !card.contains(arrow.midpoint), "landscape \(size) openPanel arrow inside card")
+                    }
+                    panelChecks += 1
+                }
+            }
+        }
+        print("Verified \(panelChecks) Tutorial open-panel non-overlap checks")
     }
 }

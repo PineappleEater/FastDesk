@@ -29,55 +29,86 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.hypot
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v2.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v3.completed"
 }
 
-private val TutorialCyan = Color(0xFF70C7FF)
-private val TutorialAmber = Color(0xFFFFC257)
-private val TutorialMint = Color(0xFF70E6AD)
-private val TutorialViolet = Color(0xFFB89EFF)
-private val TutorialCoral = Color(0xFFFF8A7A)
-private val TutorialCardBg = Color(0xF01A2130)
-private val TutorialBtnFill = Color(0xFF85D1FF)
-private val TutorialBtnInk = Color(0xFF0D1F3D)
-
-private data class LiveTarget(
-    val rect: Rect,
-    val label: String,
-    val color: Color,
-    val cornerDp: Float,
-    val slotOffset: Float = 0f,
-    val showScrollDot: Boolean = false
+/** Live observable state & interaction tokens wired from StreamScreen so the interactive
+ * walkthrough advances automatically when the user performs each real action. */
+internal data class TutorialLiveContext(
+    val panel: StreamPanel?,
+    val touchMode: TouchControlMode,
+    val backdrop: StreamBackdrop,
+    val fps: Int,
+    val preset: StreamPreset,
+    val bitrateKbps: Int,
+    val fitWindow: Boolean,
+    val dockFolded: Boolean,
+    val orbFractionKey: String,
+    val showingOverview: Boolean,
+    val zoom: Float,
+    val leftClickToken: Int,
+    val rightClickToken: Int,
+    val scrollToken: Int,
+    val filterToken: Int,
+    val keyboardToken: Int
 )
 
-private fun drawCurvedArrow(
+private enum class TutorialStep {
+    WELCOME,
+    OPEN_INPUT,
+    SWITCH_INPUT_MODE,
+    TRY_LEFT_CLICK,
+    TRY_RIGHT_CLICK,
+    TRY_EDGE_SCROLL,
+    TRY_PINCH_ZOOM,
+    OPEN_DISPLAY,
+    TRY_DISPLAY_LOOK,
+    OPEN_AND_EXPLORE_CONTROLS,
+    ORB_AND_DISPLAYS,
+    GESTURES_AND_DONE
+}
+
+private data class TutorialTarget(
+    val rect: Rect,
+    val cornerDp: Float,
+    val slotOffset: Float = 0f,
+    val showScrollDot: Boolean = false,
+    val isCanvas: Boolean = false
+)
+
+private fun drawMinimalArrow(
     scope: androidx.compose.ui.graphics.drawscope.DrawScope,
     arrow: TutorialArrow,
-    color: Color,
     progress: Float,
     pulse: Float
 ) {
@@ -86,52 +117,36 @@ private fun drawCurvedArrow(
     val to = Offset(arrow.to.x * d, arrow.to.y * d)
     val ctrlDp = arrow.controlPoint
     val ctrl = Offset(ctrlDp.x * d, ctrlDp.y * d)
+    val ink = Color.White.copy(alpha = 0.92f)
 
     val full = Path().apply {
         moveTo(from.x, from.y)
         quadraticTo(ctrl.x, ctrl.y, to.x, to.y)
     }
-    val measure = PathMeasure()
-    measure.setPath(full, false)
+    val measure = PathMeasure().apply { setPath(full, false) }
     val segment = Path()
     measure.getSegment(0f, measure.length * progress.coerceIn(0f, 1f), segment, true)
 
-    scope.drawPath(segment, color.copy(alpha = 0.30f), style = Stroke(width = 7f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    scope.drawPath(segment, color, style = Stroke(width = 2.6f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    scope.drawPath(segment, Color.Black.copy(alpha = 0.30f), style = Stroke(width = 3.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    scope.drawPath(segment, ink, style = Stroke(width = 2f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
 
     if (progress > 0.78f) {
         val alpha = ((progress - 0.78f) / 0.22f).coerceIn(0f, 1f)
         val angle = atan2(to.y - ctrl.y, to.x - ctrl.x)
-        val spread = 0.52f
-        val arm = 10.5f * d
+        val spread = 0.50f
+        val arm = 9f * d
         val head = Path().apply {
             moveTo(to.x - arm * cos(angle - spread), to.y - arm * sin(angle - spread))
             lineTo(to.x, to.y)
             lineTo(to.x - arm * cos(angle + spread), to.y - arm * sin(angle + spread))
         }
-        scope.drawPath(head, color.copy(alpha = alpha), style = Stroke(width = 2.6f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        scope.drawPath(head, ink.copy(alpha = alpha), style = Stroke(width = 2f * d, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
     if (progress > 0.65f) {
-        val r = (6.5f + pulse * 4.5f) * d
-        scope.drawCircle(color.copy(alpha = 0.85f - pulse * 0.5f), radius = r, center = to, style = Stroke(width = 1.8f * d))
-        scope.drawCircle(color, radius = 2.75f * d, center = to)
+        val r = (5f + pulse * 5f) * d
+        scope.drawCircle(ink.copy(alpha = 0.85f - pulse * 0.6f), radius = r, center = to, style = Stroke(width = 1.5f * d))
+        scope.drawCircle(ink, radius = 2.5f * d, center = to)
     }
-}
-
-private fun drawSpotlight(
-    scope: androidx.compose.ui.graphics.drawscope.DrawScope,
-    rect: Rect,
-    color: Color,
-    cornerDp: Float = 12f
-) {
-    val d = scope.density
-    val left = rect.left * d
-    val top = rect.top * d
-    val w = (rect.width * d).coerceAtLeast(8f)
-    val h = (rect.height * d).coerceAtLeast(8f)
-    val cr = CornerRadius(cornerDp * d, cornerDp * d)
-    scope.drawRoundRect(color.copy(alpha = 0.16f), topLeft = Offset(left, top), size = Size(w, h), cornerRadius = cr)
-    scope.drawRoundRect(color.copy(alpha = 0.92f), topLeft = Offset(left, top), size = Size(w, h), cornerRadius = cr, style = Stroke(width = 2f * d))
 }
 
 @Composable
@@ -148,152 +163,325 @@ internal fun RemoteTutorialDialog(onFinish: () -> Unit) {
 internal fun RemoteTutorialOverlay(
     liveDock: DockLayout?,
     landscape: Boolean,
+    liveContext: TutorialLiveContext? = null,
+    onClosePanel: () -> Unit = {},
+    onSelectFullTrackpad: () -> Unit = {},
     onFinish: () -> Unit
 ) {
     BackHandler { onFinish() }
     val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
-    var step by remember { mutableIntStateOf(0) }
-    val totalSteps = 7
-    var drawn by remember(step) { mutableStateOf(false) }
-    LaunchedEffect(step) { drawn = true }
-    val progress by animateFloatAsState(if (drawn) 1f else 0f, tween(450), label = "tutorial arrow")
-    val infinite = rememberInfiniteTransition(label = "tutorial pulse")
-    val pulse by infinite.animateFloat(0f, 1f, infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Reverse), label = "ring pulse")
-    val scrollDemo by infinite.animateFloat(-1f, 1f, infiniteRepeatable(tween(1250), RepeatMode.Reverse), label = "scroll demo")
+    val haptic = LocalHapticFeedback.current
+    val steps = TutorialStep.entries
+    var stepIndex by remember { mutableIntStateOf(0) }
+    val step = steps[stepIndex]
+    var stepCompleted by remember(stepIndex) { mutableStateOf(false) }
+    var pendingAdvanceClose by remember { mutableStateOf<Boolean?>(null) }
 
-    if (liveDock != null) {
-        LiveTutorialOverlay(
+    // Baselines captured at step entry
+    var baseTouchMode by remember { mutableStateOf(liveContext?.touchMode ?: TouchControlMode.DIRECT_TOUCH) }
+    var baseLeft by remember { mutableIntStateOf(liveContext?.leftClickToken ?: 0) }
+    var baseRight by remember { mutableIntStateOf(liveContext?.rightClickToken ?: 0) }
+    var baseScroll by remember { mutableIntStateOf(liveContext?.scrollToken ?: 0) }
+    var baseZoom by remember { mutableFloatStateOf(liveContext?.zoom ?: 1f) }
+    var baseFilter by remember { mutableIntStateOf(liveContext?.filterToken ?: 0) }
+    var baseBackdrop by remember { mutableStateOf(liveContext?.backdrop ?: StreamBackdrop.GRAY) }
+    var baseFps by remember { mutableIntStateOf(liveContext?.fps ?: 60) }
+    var basePreset by remember { mutableStateOf(liveContext?.preset ?: StreamPreset.BALANCED) }
+    var baseBitrate by remember { mutableIntStateOf(liveContext?.bitrateKbps ?: 0) }
+    var baseFit by remember { mutableStateOf(liveContext?.fitWindow ?: true) }
+    var baseFolded by remember { mutableStateOf(liveContext?.dockFolded ?: false) }
+    var baseOrbKey by remember { mutableStateOf(liveContext?.orbFractionKey ?: "") }
+    var baseKeyboard by remember { mutableIntStateOf(liveContext?.keyboardToken ?: 0) }
+    var overviewWasOpened by remember { mutableStateOf(false) }
+    var sawLandscape by remember { mutableStateOf(landscape) }
+    var previewMode by remember { mutableIntStateOf(0) }
+    var previewFilter by remember { mutableIntStateOf(0) }
+
+    fun complete(closePanel: Boolean = false) {
+        if (stepCompleted) return
+        stepCompleted = true
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        pendingAdvanceClose = closePanel
+    }
+
+    LaunchedEffect(stepIndex) {
+        pendingAdvanceClose = null
+        liveContext?.let { ctx ->
+            baseTouchMode = ctx.touchMode
+            baseLeft = ctx.leftClickToken
+            baseRight = ctx.rightClickToken
+            baseScroll = ctx.scrollToken
+            baseZoom = ctx.zoom
+            baseFilter = ctx.filterToken
+            baseBackdrop = ctx.backdrop
+            baseFps = ctx.fps
+            basePreset = ctx.preset
+            baseBitrate = ctx.bitrateKbps
+            baseFit = ctx.fitWindow
+            baseFolded = ctx.dockFolded
+            baseOrbKey = ctx.orbFractionKey
+            baseKeyboard = ctx.keyboardToken
+            overviewWasOpened = ctx.showingOverview
+            sawLandscape = landscape
+        }
+    }
+
+    LaunchedEffect(pendingAdvanceClose) {
+        val shouldClose = pendingAdvanceClose ?: return@LaunchedEffect
+        delay(580)
+        if (shouldClose) onClosePanel()
+        pendingAdvanceClose = null
+        if (stepIndex + 1 < steps.size) stepIndex += 1 else onFinish()
+    }
+
+    LaunchedEffect(liveContext, stepIndex, landscape) {
+        val ctx = liveContext ?: return@LaunchedEffect
+        if (stepCompleted) return@LaunchedEffect
+        when (step) {
+            TutorialStep.OPEN_INPUT -> if (ctx.panel == StreamPanel.INPUT) complete(false)
+            TutorialStep.SWITCH_INPUT_MODE -> if (ctx.touchMode != baseTouchMode) complete(true)
+            TutorialStep.TRY_LEFT_CLICK -> if (ctx.leftClickToken > baseLeft) complete(false)
+            TutorialStep.TRY_RIGHT_CLICK -> if (ctx.rightClickToken > baseRight) complete(false)
+            TutorialStep.TRY_EDGE_SCROLL -> if (ctx.scrollToken > baseScroll) complete(false)
+            TutorialStep.TRY_PINCH_ZOOM -> if (abs(ctx.zoom - baseZoom) > 0.06f) complete(false)
+            TutorialStep.OPEN_DISPLAY -> if (ctx.panel == StreamPanel.DISPLAY) complete(false)
+            TutorialStep.TRY_DISPLAY_LOOK -> {
+                val changed = ctx.filterToken > baseFilter || ctx.backdrop != baseBackdrop ||
+                    ctx.fps != baseFps || ctx.preset != basePreset ||
+                    ctx.bitrateKbps != baseBitrate || ctx.fitWindow != baseFit
+                if (changed) complete(true)
+            }
+            TutorialStep.ORB_AND_DISPLAYS -> {
+                if (ctx.showingOverview) {
+                    overviewWasOpened = true
+                } else if (overviewWasOpened) {
+                    complete(false)
+                } else if (liveDock?.allDisplays == null && landscape && liveDock?.fold != null) {
+                    if (ctx.dockFolded != baseFolded || ctx.orbFractionKey != baseOrbKey) complete(false)
+                } else if (landscape && !sawLandscape && liveDock?.allDisplays == null && liveDock?.fold != null) {
+                    sawLandscape = true
+                    complete(false)
+                }
+            }
+            TutorialStep.GESTURES_AND_DONE -> if (ctx.keyboardToken > baseKeyboard) {
+                stepCompleted = true
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            else -> Unit
+        }
+    }
+
+    var drawn by remember(stepIndex) { mutableStateOf(false) }
+    LaunchedEffect(stepIndex) { drawn = true }
+    val progress by animateFloatAsState(if (drawn) 1f else 0f, tween(420), label = "tutorial arrow")
+    val infinite = rememberInfiniteTransition(label = "tutorial pulse")
+    val pulse by infinite.animateFloat(0f, 1f, infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
+    val scrollDemo by infinite.animateFloat(-1f, 1f, infiniteRepeatable(tween(1250), RepeatMode.Reverse), label = "scroll")
+
+    val onNext: (Boolean) -> Unit = { closePanel ->
+        pendingAdvanceClose = null
+        if (closePanel) onClosePanel()
+        if (stepIndex + 1 < steps.size) stepIndex += 1 else onFinish()
+    }
+    val onBack: () -> Unit = {
+        pendingAdvanceClose = null
+        if (stepIndex > 0) {
+            if (step == TutorialStep.SWITCH_INPUT_MODE || step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS) {
+                onClosePanel()
+            }
+            stepIndex -= 1
+        }
+    }
+
+    if (liveDock != null && liveContext != null) {
+        LiveInteractiveOverlay(
             dock = liveDock,
+            ctx = liveContext,
             landscape = landscape,
             isTablet = isTablet,
             step = step,
-            totalSteps = totalSteps,
+            stepIndex = stepIndex,
+            total = steps.size,
+            stepCompleted = stepCompleted,
             progress = progress,
             pulse = pulse,
             scrollDemo = scrollDemo,
-            onStep = { step = it },
+            previewFilter = previewFilter,
+            onPreviewFilter = { previewFilter = it },
+            onSelectFullTrackpad = onSelectFullTrackpad,
+            onCompleteOverview = { complete(false) },
+            onBack = onBack,
+            onNext = onNext,
             onFinish = onFinish
         )
     } else {
-        PreviewTutorialOverlay(
+        PreviewInteractiveOverlay(
             isTablet = isTablet,
             step = step,
-            totalSteps = totalSteps,
+            stepIndex = stepIndex,
+            total = steps.size,
+            stepCompleted = stepCompleted,
             progress = progress,
             pulse = pulse,
             scrollDemo = scrollDemo,
-            onStep = { step = it },
+            previewMode = previewMode,
+            previewFilter = previewFilter,
+            onPreviewMode = { previewMode = it; complete(false) },
+            onPreviewFilter = { previewFilter = it; complete(false) },
+            onTriggerMock = { complete(false) },
+            onBack = onBack,
+            onNext = onNext,
             onFinish = onFinish
         )
     }
 }
 
 @Composable
-private fun LiveTutorialOverlay(
+private fun LiveInteractiveOverlay(
     dock: DockLayout,
+    ctx: TutorialLiveContext,
     landscape: Boolean,
     isTablet: Boolean,
-    step: Int,
-    totalSteps: Int,
+    step: TutorialStep,
+    stepIndex: Int,
+    total: Int,
+    stepCompleted: Boolean,
     progress: Float,
     pulse: Float,
     scrollDemo: Float,
-    onStep: (Int) -> Unit,
+    previewFilter: Int,
+    onPreviewFilter: (Int) -> Unit,
+    onSelectFullTrackpad: () -> Unit,
+    onCompleteOverview: () -> Unit,
+    onBack: () -> Unit,
+    onNext: (Boolean) -> Unit,
     onFinish: () -> Unit
 ) {
+    if (step == TutorialStep.ORB_AND_DISPLAYS && ctx.showingOverview) {
+        Box(Modifier.fillMaxSize().displayCutoutPadding().padding(top = 8.dp, end = 14.dp), contentAlignment = Alignment.TopEnd) {
+            Row(
+                Modifier
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                    .clickable(role = Role.Button, onClick = onCompleteOverview)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                Text(words("已完成，继续", "Done, continue"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        return
+    }
+
     val density = LocalDensity.current
     val insets = WindowInsets.safeDrawing
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.54f))
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val wDp = maxWidth.value
         val hDp = maxHeight.value
         val safeTop = insets.getTop(density) / density.density
         val safeBottom = insets.getBottom(density) / density.density
-        val safeLeft = insets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr) / density.density
-        val safeRight = insets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr) / density.density
+        val safeLeft = insets.getLeft(density, LayoutDirection.Ltr) / density.density
+        val safeRight = insets.getRight(density, LayoutDirection.Ltr) / density.density
 
-        val targets = remember(dock, landscape, wDp, hDp, safeTop, safeRight, step) {
-            liveTargets(dock, landscape, wDp, hDp, safeTop, safeRight, step)
+        val targets = remember(dock, ctx, landscape, wDp, hDp, step) {
+            liveTargets(dock, ctx, landscape, wDp, hDp, step)
         }
+        val arrowTargets = targets.filter { !it.isCanvas }
+        val hasOpenPanel = ctx.panel != null && (
+            step == TutorialStep.SWITCH_INPUT_MODE ||
+                step == TutorialStep.TRY_DISPLAY_LOOK ||
+                step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS
+            )
         val prefW = when {
-            step == 6 && landscape -> minOf(640f, wDp - 40f)
-            step == 6 -> minOf(460f, wDp - 28f)
-            landscape -> minOf(392f, maxOf(252f, wDp * 0.45f))
-            else -> minOf(410f, wDp - 30f)
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(620f, wDp - 40f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(440f, wDp - 28f)
+            step == TutorialStep.WELCOME && landscape -> minOf(390f, wDp - 48f)
+            step == TutorialStep.WELCOME -> minOf(360f, wDp - 36f)
+            landscape -> minOf(if (hasOpenPanel) 330f else 372f, maxOf(230f, wDp * 0.42f))
+            else -> minOf(400f, wDp - 28f)
         }
         val prefH = when {
-            step == 6 && landscape -> minOf(322f, hDp - 68f)
-            step == 6 -> minOf(560f, hDp - 104f)
-            landscape -> minOf(if (step == 0 || step == 4 || step == 5) 278f else 238f, maxOf(195f, hDp * 0.72f))
-            else -> minOf(if (step == 0 || step == 4 || step == 5) 316f else 264f, maxOf(206f, hDp * 0.39f))
+            step == TutorialStep.GESTURES_AND_DONE && landscape -> minOf(306f, hDp - 72f)
+            step == TutorialStep.GESTURES_AND_DONE -> minOf(510f, hDp - 110f)
+            step == TutorialStep.WELCOME && landscape -> minOf(210f, hDp - 80f)
+            step == TutorialStep.WELCOME -> 224f
+            landscape -> minOf(if (hasOpenPanel) 248f else 226f, maxOf(168f, hDp * 0.68f))
+            else -> minOf(if (hasOpenPanel) 196f else 230f, maxOf(162f, hDp * 0.30f))
         }
-        val cardRect = TutorialCardLayout.place(
-            width = wDp,
-            height = hDp,
-            safeTop = safeTop,
-            safeBottom = safeBottom,
-            safeLeading = safeLeft,
-            safeTrailing = safeRight,
-            landscape = landscape,
-            avoid = targets.map { it.rect },
-            preferredWidth = prefW,
-            preferredHeight = prefH
-        )
-        val arrows = targets.map { TutorialCardLayout.arrowAnchor(cardRect, it.rect, it.slotOffset) }
+        val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, arrowTargets.map { it.rect }, prefW, prefH)
+        val arrows = arrowTargets.map { TutorialCardLayout.arrowAnchor(cardRect, it.rect, it.slotOffset) }
 
+        // Touch-passthrough even-odd scrim (NO clickable modifier so taps reach real UI!)
         Canvas(Modifier.fillMaxSize()) {
             val d = density.density
+            if (targets.isNotEmpty()) {
+                val scrimPath = Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRect(Rect(0f, 0f, size.width, size.height))
+                    targets.forEach { t ->
+                        val r = t.cornerDp * d
+                        addRoundRect(RoundRect(t.rect.left * d, t.rect.top * d, t.rect.right * d, t.rect.bottom * d, CornerRadius(r, r)))
+                    }
+                }
+                drawPath(scrimPath, Color.Black.copy(alpha = 0.40f))
+            } else {
+                drawRect(Color.Black.copy(alpha = 0.32f))
+            }
             targets.forEach { t ->
-                drawSpotlight(this, t.rect, t.color, t.cornerDp)
+                if (!t.isCanvas) {
+                    val cr = CornerRadius(t.cornerDp * d, t.cornerDp * d)
+                    drawRoundRect(
+                        Color.White.copy(alpha = 0.88f),
+                        topLeft = Offset(t.rect.left * d, t.rect.top * d),
+                        size = Size(t.rect.width * d, t.rect.height * d),
+                        cornerRadius = cr,
+                        style = Stroke(width = 1.5f * d)
+                    )
+                }
                 if (t.showScrollDot) {
-                    val span = minOf(84f, maxOf(20f, t.rect.height * 0.30f))
-                    drawCircle(t.color, radius = 5f * d, center = Offset(t.rect.center.x * d, (t.rect.center.y + scrollDemo * span) * d))
+                    val span = minOf(76f, maxOf(18f, t.rect.height * 0.28f))
+                    drawCircle(Color.White.copy(alpha = 0.92f), radius = 4f * d, center = Offset(t.rect.center.x * d, (t.rect.center.y + scrollDemo * span) * d))
                 }
             }
-            targets.zip(arrows).forEach { (t, a) ->
-                drawCurvedArrow(this, a, t.color, progress, pulse)
-            }
+            arrows.forEach { drawMinimalArrow(this, it, progress, pulse) }
         }
 
-        targets.zip(arrows).forEach { (t, a) ->
-            val dist = hypot(a.to.x - a.from.x, a.to.y - a.from.y)
-            val pillW = (t.label.length * 11f + 20f).coerceIn(54f, 108f)
-            val pillRect = Rect(a.midpoint.x - pillW * 0.5f, a.midpoint.y - 12f, a.midpoint.x + pillW * 0.5f, a.midpoint.y + 12f)
-            if (dist >= 64f && !cardRect.overlaps(pillRect) && !t.rect.overlaps(pillRect)) {
-                Box(
-                    Modifier
-                        .offset(x = pillRect.left.dp, y = pillRect.top.dp)
-                        .widthIn(min = 48.dp)
-                ) {
-                    TutorialTag(t.label, t.color)
-                }
-            }
-        }
-
-        TopBar(
-            step = step,
-            totalSteps = totalSteps,
+        // Top progress + skip chrome
+        TopChrome(
+            stepIndex = stepIndex,
+            total = total,
             compact = landscape,
-            onStep = onStep,
+            darkBg = true,
             onFinish = onFinish,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    start = maxOf(16f, safeLeft + 10f).dp,
-                    end = maxOf(16f, safeRight + 10f).dp,
+                    start = maxOf(14f, safeLeft + 8f).dp,
+                    end = maxOf(14f, safeRight + 8f).dp,
                     top = maxOf(8f, safeTop + 4f).dp
                 )
         )
 
-        TutorialCard(
+        GuideCard(
             step = step,
-            totalSteps = totalSteps,
+            stepIndex = stepIndex,
+            total = total,
+            ctx = ctx,
+            dock = dock,
+            landscape = landscape,
             isTablet = isTablet,
+            isLive = true,
             compact = landscape,
-            onStep = onStep,
+            stepCompleted = stepCompleted,
+            pulse = pulse,
+            previewFilter = previewFilter,
+            onPreviewFilter = onPreviewFilter,
+            onSelectFullTrackpad = onSelectFullTrackpad,
+            onBack = onBack,
+            onNext = onNext,
             onFinish = onFinish,
             modifier = Modifier
                 .offset(x = cardRect.left.dp, y = cardRect.top.dp)
@@ -304,89 +492,489 @@ private fun LiveTutorialOverlay(
 
 private fun liveTargets(
     dock: DockLayout,
+    ctx: TutorialLiveContext,
     landscape: Boolean,
     w: Float,
     h: Float,
-    safeTop: Float,
-    safeRight: Float,
-    step: Int
-): List<LiveTarget> = when (step) {
-    0 -> dock.barItemRect(3, landscape)?.let {
-        listOf(LiveTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), words("操作模式", "Input"), TutorialCyan, 14f))
+    step: TutorialStep
+): List<TutorialTarget> = when (step) {
+    TutorialStep.WELCOME, TutorialStep.GESTURES_AND_DONE -> emptyList()
+    TutorialStep.OPEN_INPUT -> dock.barItemRect(3, landscape)?.let {
+        listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
     } ?: dock.fold?.let {
-        listOf(LiveTarget(Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f), words("展开后选操作", "Open for Input"), TutorialCyan, 27f))
+        listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
     } ?: emptyList()
 
-    1 -> if (landscape) {
-        val bezelW = maxOf(44f, dock.leftBezel)
-        val lTop = dock.leftKey ?: Rect(0f, 0f, bezelW, h * 0.5f)
-        val lBot = dock.rightKey ?: Rect(0f, h * 0.5f, bezelW, h)
-        listOf(
-            LiveTarget(lTop, words("左键", "Left"), TutorialCyan, 10f, slotOffset = -18f),
-            LiveTarget(lBot, words("右键", "Right"), TutorialAmber, 10f, slotOffset = 18f)
-        )
+    TutorialStep.SWITCH_INPUT_MODE -> if (ctx.panel == StreamPanel.INPUT) {
+        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = false, isInput = true), 24f))
     } else {
-        val stripH = minOf(58f, maxOf(42f, dock.canvas.height * 0.13f))
-        val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
-        val gap = 8f
-        val halfW = maxOf(48f, (dock.canvas.width - 24f - gap) * 0.5f)
-        listOf(
-            LiveTarget(Rect(12f, y, 12f + halfW, y + stripH), words("左键", "Left"), TutorialCyan, 14f, slotOffset = -20f),
-            LiveTarget(Rect(12f + halfW + gap, y, 12f + halfW * 2f + gap, y + stripH), words("右键", "Right"), TutorialAmber, 14f, slotOffset = 20f)
-        )
+        dock.barItemRect(3, landscape)?.let {
+            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
+        } ?: dock.fold?.let {
+            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
+        } ?: emptyList()
     }
 
-    2 -> if (landscape) {
-        val bezelW = maxOf(44f, dock.rightBezel)
-        val strip = dock.rightScroll ?: Rect(w - bezelW, 0f, w, h)
-        listOf(LiveTarget(strip, words("惯性滚动", "Inertia scroll"), TutorialMint, 10f, showScrollDot = true))
-    } else {
-        val stripH = minOf(220f, maxOf(120f, dock.canvas.height * 0.36f))
-        val x = maxOf(12f, dock.canvas.right - 42f)
-        val y = maxOf(dock.canvas.top + 20f, dock.canvas.bottom - stripH - 12f)
-        listOf(LiveTarget(Rect(x, y, x + 34f, y + stripH), words("惯性滚动", "Scroll"), TutorialMint, 14f, showScrollDot = true))
-    }
-
-    3 -> buildList {
-        dock.fold?.let {
-            add(LiveTarget(Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f), words("悬浮球", "Orb"), TutorialCyan, 27f, slotOffset = -12f))
-        } ?: dock.bar?.let {
-            add(LiveTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), words("快捷栏", "Dock"), TutorialCyan, 28f))
+    TutorialStep.TRY_LEFT_CLICK -> when {
+        landscape && dock.leftKey != null -> listOf(TutorialTarget(dock.leftKey, 10f, slotOffset = -12f))
+        landscape -> listOf(TutorialTarget(Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -12f))
+        ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
+            val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
+            val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
+            val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
+            listOf(TutorialTarget(Rect(12f, y, 12f + halfW, y + stripH), 14f, slotOffset = -14f))
         }
-        val all = dock.allDisplays ?: Rect(maxOf(10f, w - maxOf(safeRight, 8f) - 46f), maxOf(safeTop, 8f) + 6f, maxOf(10f, w - maxOf(safeRight, 8f) - 2f), maxOf(safeTop, 8f) + 50f)
-        add(LiveTarget(Rect(all.left - 5f, all.top - 5f, all.right + 5f, all.bottom + 5f), words("全部显示器", "Displays"), TutorialAmber, 27f, slotOffset = 12f))
+        else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
     }
 
-    4 -> dock.barItemRect(0, landscape)?.let {
-        listOf(LiveTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), words("显示与滤镜", "Display & filters"), TutorialViolet, 14f))
+    TutorialStep.TRY_RIGHT_CLICK -> when {
+        landscape && dock.rightKey != null -> listOf(TutorialTarget(dock.rightKey, 10f, slotOffset = 12f))
+        landscape -> listOf(TutorialTarget(Rect(0f, h * 0.5f, maxOf(44f, dock.leftBezel), h), 10f, slotOffset = 12f))
+        ctx.touchMode == TouchControlMode.TRACKPAD_RELATIVE -> {
+            val stripH = minOf(56f, maxOf(42f, dock.canvas.height * 0.12f))
+            val y = maxOf(dock.canvas.top + 12f, dock.canvas.bottom - stripH - 4f)
+            val halfW = maxOf(48f, (dock.canvas.width - 24f - 8f) * 0.5f)
+            listOf(TutorialTarget(Rect(12f + halfW + 8f, y, 12f + halfW * 2f + 8f, y + stripH), 14f, slotOffset = 14f))
+        }
+        else -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
+    }
+
+    TutorialStep.TRY_EDGE_SCROLL -> when {
+        landscape && dock.rightScroll != null -> listOf(TutorialTarget(dock.rightScroll, 10f, showScrollDot = true))
+        landscape -> listOf(TutorialTarget(Rect(w - maxOf(44f, dock.rightBezel), 0f, w, h), 10f, showScrollDot = true))
+        else -> {
+            val stripH = minOf(210f, maxOf(110f, dock.canvas.height * 0.34f))
+            val x = maxOf(12f, dock.canvas.right - 42f)
+            val y = maxOf(dock.canvas.top + 20f, dock.canvas.bottom - stripH - 12f)
+            listOf(TutorialTarget(Rect(x, y, x + 34f, y + stripH), 14f, showScrollDot = true))
+        }
+    }
+
+    TutorialStep.TRY_PINCH_ZOOM -> listOf(TutorialTarget(dock.canvas, 0f, isCanvas = true))
+
+    TutorialStep.OPEN_DISPLAY -> dock.barItemRect(0, landscape)?.let {
+        listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
     } ?: dock.fold?.let {
-        listOf(LiveTarget(Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f), words("显示设置", "Display"), TutorialViolet, 27f))
+        listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
     } ?: emptyList()
 
-    5 -> dock.barItemRect(2, landscape)?.let {
-        listOf(LiveTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), words("控制中心", "Control Center"), TutorialCoral, 24f))
-    } ?: dock.fold?.let {
-        listOf(LiveTarget(Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f), words("控制中心", "Controls"), TutorialCoral, 27f))
-    } ?: emptyList()
+    TutorialStep.TRY_DISPLAY_LOOK -> if (ctx.panel == StreamPanel.DISPLAY) {
+        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = true, isInput = false), 24f))
+    } else {
+        dock.barItemRect(0, landscape)?.let {
+            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
+        } ?: dock.fold?.let {
+            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
+        } ?: emptyList()
+    }
 
-    else -> emptyList()
+    TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> if (ctx.panel == StreamPanel.CONTROLS) {
+        listOf(TutorialTarget(TutorialCardLayout.estimatedOpenPanelRect(dock, landscape, h, isDisplay = false, isInput = false), 24f))
+    } else {
+        dock.barItemRect(2, landscape)?.let {
+            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 22f))
+        } ?: dock.fold?.let {
+            listOf(TutorialTarget(Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f), 26f))
+        } ?: emptyList()
+    }
+
+    TutorialStep.ORB_AND_DISPLAYS -> when {
+        dock.allDisplays != null -> listOf(TutorialTarget(Rect(dock.allDisplays.left - 4f, dock.allDisplays.top - 4f, dock.allDisplays.right + 4f, dock.allDisplays.bottom + 4f), 26f))
+        landscape && dock.fold != null -> listOf(TutorialTarget(Rect(dock.fold.left - 4f, dock.fold.top - 4f, dock.fold.right + 4f, dock.fold.bottom + 4f), 26f))
+        dock.barItemRect(1, landscape) != null -> dock.barItemRect(1, landscape)!!.let {
+            listOf(TutorialTarget(Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f), 14f))
+        }
+        else -> emptyList()
+    }
 }
 
 @Composable
-private fun PreviewTutorialOverlay(
+private fun TopChrome(
+    stepIndex: Int,
+    total: Int,
+    compact: Boolean,
+    darkBg: Boolean,
+    onFinish: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(if (darkBg) Color.Black.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.14f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LinearProgressIndicator(
+                progress = { (stepIndex + 1).toFloat() / total.toFloat() },
+                modifier = Modifier.width(if (compact) 84.dp else 104.dp).height(4.dp).clip(CircleShape),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.White.copy(alpha = 0.28f)
+            )
+            Text("${stepIndex + 1} / $total", color = Color.White.copy(alpha = 0.90f), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier
+                .clip(CircleShape)
+                .background(if (darkBg) Color.Black.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.14f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                .clickable(role = Role.Button, onClick = onFinish)
+                .padding(horizontal = 13.dp, vertical = 7.dp)
+        ) {
+            Text(words("跳过教程", "Skip"), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun GuideCard(
+    step: TutorialStep,
+    stepIndex: Int,
+    total: Int,
+    ctx: TutorialLiveContext?,
+    dock: DockLayout?,
+    landscape: Boolean,
     isTablet: Boolean,
-    step: Int,
-    totalSteps: Int,
+    isLive: Boolean,
+    compact: Boolean,
+    stepCompleted: Boolean,
+    pulse: Float,
+    previewFilter: Int,
+    onPreviewFilter: (Int) -> Unit,
+    onSelectFullTrackpad: () -> Unit,
+    onBack: () -> Unit,
+    onNext: (Boolean) -> Unit,
+    onFinish: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (title, detail) = stepCopy(step, ctx, dock, landscape, isTablet, isLive)
+    val waiting = isWaitingAction(step, ctx, dock, landscape, isLive)
+    val scheme = MaterialTheme.colorScheme
+
+    Column(
+        modifier
+            .clip(Corner.large)
+            .background(scheme.surface.copy(alpha = 0.94f))
+            .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), Corner.large)
+            .padding(if (compact) 12.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = scheme.onSurface,
+                style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (stepCompleted) {
+                Row(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(scheme.primary.copy(alpha = 0.12f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
+                    Text(words("已完成", "Done"), color = scheme.primary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (waiting) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
+                    Text(words("请操作", "Try it"), color = scheme.onSurfaceVariant, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+
+        Column(
+            Modifier.weight(1f, fill = true).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+        ) {
+            Text(
+                detail,
+                color = scheme.onSurfaceVariant,
+                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+            )
+            StepAuxiliary(step, ctx, landscape, isTablet, isLive, compact, previewFilter, onPreviewFilter, onSelectFullTrackpad)
+        }
+
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (stepIndex > 0) {
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(scheme.onSurface.copy(alpha = 0.08f))
+                        .clickable(role = Role.Button, onClick = onBack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            when {
+                step == TutorialStep.WELCOME -> PrimaryPill(words("开始体验", "Start")) { onNext(false) }
+                step == TutorialStep.GESTURES_AND_DONE -> PrimaryPill(words("完成并开始使用", "Done"), onFinish)
+                step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS && ctx?.panel == StreamPanel.CONTROLS -> PrimaryPill(words("下一步", "Next")) { onNext(true) }
+                step == TutorialStep.ORB_AND_DISPLAYS && isLive && dock?.allDisplays == null && !(landscape && dock?.fold != null) -> PrimaryPill(words("下一步", "Next")) { onNext(false) }
+                waiting -> Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            onNext(step == TutorialStep.SWITCH_INPUT_MODE || step == TutorialStep.TRY_DISPLAY_LOOK || step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(words("跳过此步", "Skip step"), color = scheme.onSurfaceVariant, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrimaryPill(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 7.dp)
+    ) {
+        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun isWaitingAction(step: TutorialStep, ctx: TutorialLiveContext?, dock: DockLayout?, landscape: Boolean, isLive: Boolean): Boolean {
+    if (!isLive) return step != TutorialStep.WELCOME && step != TutorialStep.GESTURES_AND_DONE && step != TutorialStep.OPEN_AND_EXPLORE_CONTROLS
+    return when (step) {
+        TutorialStep.WELCOME, TutorialStep.GESTURES_AND_DONE -> false
+        TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> ctx?.panel != StreamPanel.CONTROLS
+        TutorialStep.ORB_AND_DISPLAYS -> dock?.allDisplays != null || (landscape && dock?.fold != null)
+        else -> true
+    }
+}
+
+@Composable
+private fun StepAuxiliary(
+    step: TutorialStep,
+    ctx: TutorialLiveContext?,
+    landscape: Boolean,
+    isTablet: Boolean,
+    isLive: Boolean,
+    compact: Boolean,
+    previewFilter: Int,
+    onPreviewFilter: (Int) -> Unit,
+    onSelectFullTrackpad: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    when (step) {
+        TutorialStep.SWITCH_INPUT_MODE -> {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    words("直接触控", "Direct") to words("点哪点哪", "Tap to click"),
+                    words("触控板", "Trackpad") to words("下/侧控鼠", "Laptop pad"),
+                    words("全屏触控板", "Full pad") to words("边缘滚轮", "Edge scroll")
+                ).forEach { (k, v) ->
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(scheme.onSurface.copy(alpha = 0.06f))
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(k, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        TutorialStep.TRY_LEFT_CLICK -> if (isLive && !landscape && ctx?.touchMode == TouchControlMode.DIRECT_TOUCH) {
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(scheme.primary.copy(alpha = 0.12f))
+                    .clickable(role = Role.Button, onClick = onSelectFullTrackpad)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(words("切到全屏触控板体验侧边键", "Switch to Full Trackpad"), color = scheme.primary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        TutorialStep.TRY_DISPLAY_LOOK -> {
+            val looks = listOf(
+                words("原画", "Orig") to 0.82f,
+                words("锐化", "Sharp") to 0.65f,
+                words("暖色", "Warm") to 0.56f,
+                words("深色", "Dark") to 0.25f,
+                words("鲜艳", "Vivid") to 0.45f,
+                words("单色", "Mono") to 0.36f
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    looks.forEachIndexed { idx, (name, alpha) ->
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(scheme.onSurface.copy(alpha = if (!isLive && previewFilter == idx) 0.16f else 0.06f))
+                                .clickable(enabled = !isLive) { onPreviewFilter(idx) }
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.onSurface.copy(alpha = alpha)))
+                            Text(name, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                Text(
+                    words("含 25%–100% 强度、30/60/120/144 fps、码率、4:4:4 及灰/黑边缘背景。", "25%–100% strength, 30/60/120/144 fps, bitrate, 4:4:4 & Gray/Black backdrop."),
+                    color = scheme.onSurfaceVariant,
+                    fontSize = 9.5.sp,
+                    maxLines = 2
+                )
+            }
+        }
+        TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> if (ctx?.panel == StreamPanel.CONTROLS || !isLive) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOf(
+                    words("线路切换", "Route") to words("自动 / 直连 / Tailscale / 中继", "Auto / Direct / Relay"),
+                    words("远程麦克风", "Remote mic") to words("后台自动暂停并归还原麦", "Auto-pauses in background"),
+                    words("安全与电源", "Control") to words("防窥 / 静音 / 锁屏解锁 / 休眠重启", "Privacy / Mute / Lock"),
+                    words("远程工具", "Tools") to words("文件（含相册）· 终端 · 剪贴板", "Files · Term · Clipboard")
+                ).forEach { (k, v) ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(k, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(66.dp))
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        TutorialStep.GESTURES_AND_DONE -> {
+            val items = listOf(
+                Triple(Icons.Outlined.TouchApp, words("单击 / 双击 / 长按", "Tap / Double / Hold"), words("点击双击；直接触控长按右键", "Click, double; hold right")),
+                Triple(Icons.Outlined.Gesture, words("双击按住拖动", "Double-tap hold"), words("轻震后拖动窗口或选字", "Haptic hold to drag")),
+                Triple(Icons.Outlined.Swipe, words("双指轻点 & 滑动", "2-finger tap/scroll"), words("右键与顺滑滚页", "Right click & scroll")),
+                Triple(Icons.Outlined.Pinch, words("双指捏合缩放", "2-finger pinch"), words("放大画面并双指平移", "Zoom & two-finger pan")),
+                Triple(Icons.Outlined.Keyboard, words("三指轻点", "3-finger tap"), words("呼出或收起系统键盘", "Toggle keyboard")),
+                Triple(Icons.Outlined.GridView, words("三指滑动", "3-finger swipe"), words(if (isTablet) "上滑多任务；Mac 桌面 / Win 窗口" else "上滑多任务；Mac 桌面 / Win 窗口", "Spaces & windows"))
+            )
+            val cols = if (compact) 3 else 2
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.chunked(cols).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        row.forEach { (icon, title, sub) ->
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(scheme.onSurface.copy(alpha = 0.06f))
+                                    .padding(if (compact) 7.dp else 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(icon, null, tint = scheme.onSurface, modifier = Modifier.size(14.dp))
+                                Text(title, color = scheme.onSurface, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sub, color = scheme.onSurfaceVariant, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> Unit
+    }
+}
+
+private fun stepCopy(
+    step: TutorialStep,
+    ctx: TutorialLiveContext?,
+    dock: DockLayout?,
+    landscape: Boolean,
+    isTablet: Boolean,
+    isLive: Boolean
+): Pair<String, String> {
+    val folded = isLive && landscape && (ctx?.dockFolded == true)
+    return when (step) {
+        TutorialStep.WELCOME -> words("欢迎体验 FastDesk", "Welcome to FastDesk") to
+            words(
+                "接下来用 12 个简短步骤带你实际操作一遍：点击高亮处即可自动进入下一步，随时可跳过。",
+                "Walk through 12 short hands-on steps. Tap each highlighted control to advance automatically, or skip anytime."
+            )
+        TutorialStep.OPEN_INPUT -> words("打开「操作」面板", "Open Input") to
+            if (folded) words("先轻点左侧悬浮球展开快捷栏，再点击「操作」。", "Tap the floating orb first to expand the dock, then tap Input.")
+            else words("点击高亮的「操作」图标，查看三种远控操作模式。", "Tap the highlighted Input button to open the control modes.")
+        TutorialStep.SWITCH_INPUT_MODE -> words("切换三种操作模式", "Switch input modes") to
+            words("在已打开的面板中任选一种模式试试（可随时调整指针/滚轮速度）。", "Tap any mode inside the open panel. You can also tune pointer and scroll speed.")
+        TutorialStep.TRY_LEFT_CLICK -> words("体验左键点击位置", "Try left click") to
+            if (landscape) words("轻按高亮的左上角边缘区域触发左键（按下即响应并有轻微震动）。", "Press the highlighted upper-left bezel for an instant haptic left click.")
+            else words("竖屏触控板底部左侧为左键（轻点单击，停住 0.19s 按住拖动）；轻点一次试试。", "In portrait trackpad, bottom-left is left click (rest 0.19s to drag). Tap once to try.")
+        TutorialStep.TRY_RIGHT_CLICK -> words("体验右键点击位置", "Try right click") to
+            if (landscape) words("轻按高亮的左下角边缘区域触发右键；平时也可双指轻点画面。", "Press the highlighted lower-left bezel for right click, or tap anywhere with two fingers.")
+            else words("竖屏触控板底部右侧为右键；也可双指轻点画面（直接触控支持长按）。", "Bottom-right is right click in portrait trackpad, or tap anywhere with two fingers.")
+        TutorialStep.TRY_EDGE_SCROLL -> words("体验右侧边缘惯性滚轮", "Try right-edge scrolling") to
+            words("在高亮的右侧边缘上下滑动，感受 120 Hz 双指滚轮般的惯性顺滑，轻触即停。", "Slide up and down along the highlighted right edge for 120 Hz inertia scrolling.")
+        TutorialStep.TRY_PINCH_ZOOM -> words("体验双指捏合缩放", "Try pinch to zoom") to
+            words("双指在画面上捏合放大或缩小，放大后可双指平移；双击再按住可拖动窗口或选字。", "Pinch with two fingers to zoom in or out, then pan. Double-tap and hold to drag or select text.")
+        TutorialStep.OPEN_DISPLAY -> words("打开「显示」面板", "Open Display") to
+            if (folded) words("先轻点悬浮球展开快捷栏，再点击「显示」。", "Tap the orb first to expand the dock, then tap Display.")
+            else words("点击高亮的「显示」图标，调整清晰度、帧率、画面滤镜与背景。", "Tap Display to explore resolution, frame rate, filters, and backdrop.")
+        TutorialStep.TRY_DISPLAY_LOOK -> words("体验滤镜、帧率与背景", "Try filters & backdrop") to
+            words("在已打开的「显示」面板中切换任意画面滤镜（仅影响本机，不改电脑屏）、边缘背景或帧率即可继续。", "Change any filter (device-side only), edge backdrop, preset, or FPS inside the open Display panel.")
+        TutorialStep.OPEN_AND_EXPLORE_CONTROLS ->
+            if (ctx?.panel == StreamPanel.CONTROLS || !isLive) {
+                words("探索「控制中心」", "Control Center") to
+                    words("这里汇总了连接线路、远程麦克风与常用工具，浏览后点「下一步」继续。", "Routes, remote microphone, and remote tools live here. Tap Next when ready.")
+            } else {
+                words("打开「控制中心」", "Open Control Center") to
+                    if (folded) words("先轻点悬浮球展开快捷栏，再点击中央「控制中心」。", "Tap the orb first, then tap Control Center in the middle.")
+                    else words("点击中央圆钮「控制中心」，查看线路切换、麦克风与远控工具。", "Tap the center Control Center button for routes, mic, and tools.")
+            }
+        TutorialStep.ORB_AND_DISPLAYS ->
+            if (dock?.allDisplays != null || !isLive) {
+                words("悬浮球与「全部显示器」", "Orb & All Displays") to
+                    words("点击边角「全部显示器」查看真实多屏排列比例并秒切，横屏同位置再点关闭；悬浮球拖动可磁吸边缘并避开挖孔。", "Tap All Displays for true monitor proportions and instant switching (same spot closes in landscape). Drag the orb to snap around the cutout.")
+            } else {
+                words("悬浮球磁吸与旋转", "Floating orb & rotate") to
+                    if (landscape) words("轻点悬浮球收起/展开，按住拖动会自动磁吸边缘避开挖孔；多屏电脑边角会显示「全部显示器」。", "Tap the orb to fold/expand or drag to snap around the cutout. Multi-display hosts add a corner All Displays button.")
+                    else words("切到横屏后可使用可拖动磁吸悬浮球与侧边键；点击「旋转」体验或直接下一步。", "Rotate to landscape for the draggable snapping orb and bezel mouse keys.")
+            }
+        TutorialStep.GESTURES_AND_DONE -> words("完整手势与键盘", "Gestures & keyboard") to
+            if (isTablet) {
+                words("平板支持外接键盘触控板与蓝牙鼠标悬停、滚轮和右键。随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。", "Tablets support hardware trackpad & mouse hover, scroll, and right click. Replay anytime in Input or Home Settings.")
+            } else {
+                words("三指轻点可随时呼出/收起键盘。随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。", "Three-finger tap toggles the keyboard anytime. Replay in Input → Tutorial or Home Settings → General → Tutorial.")
+            }
+    }
+}
+
+@Composable
+private fun PreviewInteractiveOverlay(
+    isTablet: Boolean,
+    step: TutorialStep,
+    stepIndex: Int,
+    total: Int,
+    stepCompleted: Boolean,
     progress: Float,
     pulse: Float,
     scrollDemo: Float,
-    onStep: (Int) -> Unit,
+    previewMode: Int,
+    previewFilter: Int,
+    onPreviewMode: (Int) -> Unit,
+    onPreviewFilter: (Int) -> Unit,
+    onTriggerMock: () -> Unit,
+    onBack: () -> Unit,
+    onNext: (Boolean) -> Unit,
     onFinish: () -> Unit
 ) {
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .background(Brush.linearGradient(listOf(Color(0xFF0F1724), Color(0xFF141F33))))
+            .background(Color(0xFF121419))
             .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
@@ -394,54 +982,36 @@ private fun PreviewTutorialOverlay(
         val maxW = maxWidth
         val maxH = maxHeight
         Column(
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            TopBar(step = step, totalSteps = totalSteps, compact = wide, onStep = onStep, onFinish = onFinish)
+            TopChrome(stepIndex, total, compact = wide, darkBg = false, onFinish = onFinish)
             when {
-                step == 6 -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    TutorialCard(
-                        step = step,
-                        totalSteps = totalSteps,
-                        isTablet = isTablet,
-                        compact = wide,
-                        onStep = onStep,
-                        onFinish = onFinish,
-                        modifier = Modifier
-                            .widthIn(max = if (wide) 680.dp else 480.dp)
-                            .heightIn(max = (maxH - 86.dp).coerceAtLeast(220.dp))
-                            .fillMaxWidth()
-                    )
-                }
+                step == TutorialStep.WELCOME || step == TutorialStep.GESTURES_AND_DONE ->
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        GuideCard(
+                            step, stepIndex, total, null, null, wide, isTablet, isLive = false, compact = wide,
+                            stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
+                            onPreviewFilter = onPreviewFilter, onSelectFullTrackpad = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
+                            modifier = Modifier
+                                .widthIn(max = if (step == TutorialStep.GESTURES_AND_DONE) (if (wide) 640.dp else 460.dp) else 380.dp)
+                                .heightIn(max = if (step == TutorialStep.GESTURES_AND_DONE) (maxH - 96.dp).coerceAtLeast(220.dp) else 224.dp)
+                                .fillMaxWidth()
+                        )
+                    }
                 wide -> Row(
                     Modifier.fillMaxWidth().weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        PreviewTutorialStage(
-                            isTablet = isTablet,
-                            step = step,
-                            progress = progress,
-                            pulse = pulse,
-                            scrollDemo = scrollDemo,
-                            maxW = maxW * 0.50f,
-                            maxH = (maxH - 86.dp).coerceAtLeast(160.dp)
-                        )
+                        InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, previewMode, maxW * 0.50f, (maxH - 96.dp).coerceAtLeast(170.dp), onPreviewMode, onTriggerMock)
                     }
-                    TutorialCard(
-                        step = step,
-                        totalSteps = totalSteps,
-                        isTablet = isTablet,
-                        compact = true,
-                        onStep = onStep,
-                        onFinish = onFinish,
-                        modifier = Modifier
-                            .widthIn(max = minOf(400.dp, maxW * 0.44f))
-                            .heightIn(max = (maxH - 86.dp).coerceAtLeast(210.dp))
-                            .fillMaxWidth()
+                    GuideCard(
+                        step, stepIndex, total, null, null, true, isTablet, isLive = false, compact = true,
+                        stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
+                        onPreviewFilter = onPreviewFilter, onSelectFullTrackpad = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
+                        modifier = Modifier.widthIn(max = minOf(390.dp, maxW * 0.44f)).heightIn(max = (maxH - 96.dp).coerceAtLeast(200.dp)).fillMaxWidth()
                     )
                 }
                 else -> Column(
@@ -449,29 +1019,13 @@ private fun PreviewTutorialOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    PreviewTutorialStage(
-                        isTablet = isTablet,
-                        step = step,
-                        progress = progress,
-                        pulse = pulse,
-                        scrollDemo = scrollDemo,
-                        maxW = maxW - 36.dp,
-                        maxH = (maxH * 0.34f).coerceAtLeast(165.dp)
+                    InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, previewMode, maxW - 36.dp, (maxH * 0.34f).coerceAtLeast(165.dp), onPreviewMode, onTriggerMock)
+                    GuideCard(
+                        step, stepIndex, total, null, null, false, isTablet, isLive = false, compact = false,
+                        stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
+                        onPreviewFilter = onPreviewFilter, onSelectFullTrackpad = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
+                        modifier = Modifier.widthIn(max = 440.dp).weight(1f, fill = false).heightIn(max = (maxH * 0.44f).coerceAtLeast(210.dp)).fillMaxWidth()
                     )
-                    TutorialCard(
-                        step = step,
-                        totalSteps = totalSteps,
-                        isTablet = isTablet,
-                        compact = false,
-                        onStep = onStep,
-                        onFinish = onFinish,
-                        modifier = Modifier
-                            .widthIn(max = 460.dp)
-                            .weight(1f, fill = false)
-                            .heightIn(max = (maxH * 0.52f).coerceAtLeast(220.dp))
-                            .fillMaxWidth()
-                    )
-                    Spacer(Modifier.weight(0.2f))
                 }
             }
         }
@@ -479,469 +1033,172 @@ private fun PreviewTutorialOverlay(
 }
 
 @Composable
-private fun TopBar(
-    step: Int,
-    totalSteps: Int,
-    compact: Boolean,
-    onStep: (Int) -> Unit,
-    onFinish: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-            for (i in 0 until totalSteps) {
-                Box(
-                    Modifier
-                        .clickable(role = Role.Button) { onStep(i) }
-                        .padding(vertical = 8.dp)
-                ) {
-                    Box(
-                        Modifier
-                            .height(7.dp)
-                            .width(if (i == step) 20.dp else 7.dp)
-                            .clip(CircleShape)
-                            .background(if (i == step) TutorialCyan else Color.White.opacity(0.28f))
-                    )
-                }
-            }
-            Text(
-                "${step + 1} / $totalSteps",
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp)
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Box(
-            Modifier
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f))
-                .border(1.dp, Color.White.copy(alpha = 0.26f), CircleShape)
-                .clickable(role = Role.Button, onClick = onFinish)
-                .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = if (compact) 7.dp else 9.dp)
-        ) {
-            Text(words("跳过", "Skip"), color = Color.White, style = MaterialTheme.typography.labelLarge)
-        }
-    }
-}
-
-private fun Color.opacity(alpha: Float): Color = copy(alpha = alpha)
-
-@Composable
-private fun TutorialCard(
-    step: Int,
-    totalSteps: Int,
+private fun InteractivePreviewStage(
     isTablet: Boolean,
-    compact: Boolean,
-    onStep: (Int) -> Unit,
-    onFinish: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val (title, detail) = stepCopy(step, isTablet)
-    Column(
-        modifier
-            .clip(Corner.large)
-            .background(TutorialCardBg)
-            .border(1.dp, Color.White.copy(alpha = 0.18f), Corner.large)
-            .padding(if (compact) 12.dp else 15.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)
-    ) {
-        Text(
-            title,
-            color = Color.White,
-            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2
-        )
-        Column(
-            Modifier
-                .weight(1f, fill = true)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 9.dp)
-        ) {
-            Text(
-                detail,
-                color = Color.White.copy(alpha = 0.86f),
-                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
-            )
-            when (step) {
-                0 -> InputModesStrip(compact)
-                1 -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MiniBadge(Icons.Outlined.TouchApp, words("左上角 = 左键", "Upper-left = Left"), TutorialCyan, compact, Modifier.weight(1f))
-                    MiniBadge(Icons.Outlined.Mouse, words("左下角 = 右键", "Lower-left = Right"), TutorialAmber, compact, Modifier.weight(1f))
-                }
-                2 -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MiniBadge(Icons.Outlined.SwipeVertical, words("120 Hz 惯性", "120 Hz inertia"), TutorialMint, compact, Modifier.weight(1f))
-                    MiniBadge(Icons.Outlined.SwapVert, words("连滑加速 · 轻触停", "Flick boost"), TutorialMint, compact, Modifier.weight(1f))
-                }
-                4 -> DisplayFiltersStrip(compact)
-                5 -> ControlCenterStrip(compact)
-                6 -> GestureCardsGrid(isTablet, compact)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (step > 0) {
-                Box(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .clickable(role = Role.Button) { onStep(step - 1) }
-                        .padding(horizontal = if (compact) 14.dp else 16.dp, vertical = if (compact) 7.dp else 9.dp)
-                ) {
-                    Text(words("上一步", "Back"), color = Color.White, style = MaterialTheme.typography.labelLarge)
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(TutorialBtnFill)
-                    .clickable(role = Role.Button) { if (step + 1 < totalSteps) onStep(step + 1) else onFinish() }
-                    .padding(horizontal = if (compact) 16.dp else 20.dp, vertical = if (compact) 7.dp else 9.dp)
-            ) {
-                Text(
-                    if (step + 1 < totalSteps) words("下一步", "Next") else words("开始使用", "Get started"),
-                    color = TutorialBtnInk,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-    }
-}
-
-private fun stepCopy(step: Int, isTablet: Boolean): Pair<String, String> = when (step) {
-    0 -> words("三种操作模式", "Three input modes") to
-        words(
-            "在底部/侧边栏点击「操作」随时切换。也可调整指针速度、滚动速度、跟随鼠标。",
-            "Open Input in the dock to switch anytime. You can also tune pointer/scroll speed and mouse follow."
-        )
-    1 -> words("左键与右键位置", "Left & right mouse keys") to
-        words(
-            "横屏触控板/全屏触控板下，左侧上半区是左键、下半区是右键，按下即触发并有柔光震动；竖屏触控板底部左右键轻点单击、停住 0.19s 震动按住拖动。",
-            "In landscape trackpad modes, upper-left bezel is left click and lower-left bezel is right click, firing on press with gentle glow & haptics. In portrait trackpad, tap bottom keys to click or rest 0.19s to hold & drag."
-        )
-    2 -> words("右侧边缘惯性滚轮", "Right-edge inertia scroll") to
-        words(
-            "在全屏触控板或横屏右侧黑边上下滑动，模拟电脑双指滚轮 120 Hz 顺滑惯性滚动；连续快滑自动加速，轻触即停。",
-            "Slide vertically on the right edge for 120 Hz laptop-style inertia scrolling. Consecutive flicks accelerate naturally; tap gently to stop."
-        )
-    3 -> words("悬浮球、快捷栏与多屏", "Floating orb, dock & All Displays") to
-        words(
-            "横屏轻点悬浮球原地展开/收起五项功能栏，按住拖动自动磁吸边缘并避开挖孔；点击边角「全部显示器」查看真实比例排列并秒切，横屏同位置再点即可关闭。",
-            "Tap the landscape orb to expand or collapse the 5-button bar in place, or drag it to snap magnetically while dodging the cutout. Tap All Displays for real monitor proportions and instant switching; tap the same spot in landscape to close."
-        )
-    4 -> words("显示设置、画面滤镜与背景", "Display, filters & edge backdrop") to
-        words(
-            "在「显示」面板可切换「适应手机 / 原始比例」、独立帧率与码率、4:4:4 清晰彩字、本机 6 种画面滤镜（不影响电脑原屏）及边缘纯黑/灰色背景。",
-            "In Display, choose Fit phone or Original, independent FPS & Bitrate, sharper 4:4:4 text, 6 local device-side filters (computer screen unaffected), and Gray or Black edge backdrop."
-        )
-    5 -> words("控制中心与远控工具", "Control Center & tools") to
-        words(
-            "点击中央「控制中心」可即时切换线路、接管电脑麦克风（切出后台自动暂停并归还）、开启防窥屏、锁屏解锁及使用文件（含相册）、终端和剪贴板。",
-            "Open Control Center to switch routes, take over the computer mic (auto-pauses & restores in background), toggle privacy screen, lock/unlock, and use Files (incl. Photos), Terminal, and Clipboard."
-        )
-    else -> words("完整手势速查", "Complete gestures") to
-        if (isTablet) {
-            words(
-                "平板支持外接键盘触控板与蓝牙鼠标悬停、滚轮和右键；可从「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重看。",
-                "Tablets support hardware trackpad & Bluetooth mouse hover, scroll, and right click. Replay anytime in Input → Tutorial or Home Settings → General → Tutorial."
-            )
-        } else {
-            words(
-                "随时可在「操作 → 使用教程」或「主页设置 → 通用 → 使用教程」重新打开本引导。",
-                "Replay this guide anytime in Input → Tutorial or Home Settings → General → Tutorial."
-            )
-        }
-}
-
-@Composable
-private fun InputModesStrip(compact: Boolean) {
-    val items = listOf(
-        Triple(Icons.Outlined.TouchApp, words("直接触控", "Direct"), words("点哪点哪", "Tap to click")),
-        Triple(Icons.Outlined.Mouse, words("触控板", "Trackpad"), words("下/侧控鼠", "Laptop pad")),
-        Triple(Icons.Outlined.SwipeVertical, words("全屏触控板", "Full pad"), words("侧边滚轮", "Edge scroll"))
-    )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items.forEach { (icon, title, sub) ->
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.09f))
-                    .border(1.dp, TutorialCyan.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-                    .padding(if (compact) 7.dp else 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(icon, null, tint = TutorialCyan, modifier = Modifier.size(if (compact) 14.dp else 16.dp))
-                Text(title, color = Color.White, fontSize = if (compact) 10.sp else 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sub, color = Color.White.copy(alpha = 0.72f), fontSize = if (compact) 9.sp else 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun DisplayFiltersStrip(compact: Boolean) {
-    val filters = listOf(
-        words("原画", "Orig") to Color(0xFFD8D8D8),
-        words("锐化", "Sharp") to TutorialCyan,
-        words("暖色", "Warm") to TutorialAmber,
-        words("深色", "Dark") to Color(0xFF5C6B8F),
-        words("鲜艳", "Vivid") to TutorialCoral,
-        words("单色", "Mono") to Color(0xFF858585)
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            filters.forEach { (name, tint) ->
-                Row(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .border(1.dp, tint.copy(alpha = 0.55f), CircleShape)
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(tint))
-                    Text(name, color = Color.White, fontSize = if (compact) 10.sp else 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            MiniBadge(Icons.Outlined.Brightness6, words("背景：灰色 / 纯黑", "Backdrop: Gray/Black"), TutorialViolet, compact, Modifier.weight(1f))
-            MiniBadge(Icons.Outlined.HighQuality, "30/60/120/144 fps", TutorialCyan, compact, Modifier.weight(1f))
-        }
-        Text(
-            words("滤镜强度 25%–100% · 支持自定义码率与 4:4:4 彩字", "Filter strength 25%–100% · Custom bitrate & 4:4:4 text"),
-            color = Color.White.copy(alpha = 0.70f),
-            fontSize = if (compact) 9.5.sp else 10.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun ControlCenterStrip(compact: Boolean) {
-    val rows = listOf(
-        listOf(
-            Triple(Icons.Outlined.Lan, words("自动 / 直连 / 中继", "Auto / Direct / Relay"), TutorialCyan),
-            Triple(Icons.Outlined.Mic, words("远程麦克风", "Remote mic"), TutorialCoral)
-        ),
-        listOf(
-            Triple(Icons.Outlined.VisibilityOff, words("防窥 / 锁屏解锁", "Privacy / Lock"), TutorialAmber),
-            Triple(Icons.Outlined.Folder, words("文件 · 终端 · 剪贴板", "Files · Term · Clip"), TutorialMint)
-        )
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        rows.forEach { pair ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                pair.forEach { (icon, text, tint) ->
-                    MiniBadge(icon, text, tint, compact, Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-private data class GestureCardSpec(val icon: ImageVector, val title: String, val sub: String, val tint: Color)
-
-@Composable
-private fun GestureCardsGrid(isTablet: Boolean, compact: Boolean) {
-    val items = listOf(
-        GestureCardSpec(Icons.Outlined.TouchApp, words("单击 / 双击 / 长按", "Tap / Double / Hold"), words("点击与双击；直接触控长按右键", "Click, double-click; hold right-click"), TutorialCyan),
-        GestureCardSpec(Icons.Outlined.Gesture, words("双击按住拖动", "Double-tap hold drag"), words("点一下再按住震动，拖窗口或选字", "Tap then hold w/ haptic to drag"), TutorialAmber),
-        GestureCardSpec(Icons.Outlined.Swipe, words("双指轻点 & 滑动", "2-finger tap & scroll"), words("双指轻点右键，双指滑动滚页", "Right click & smooth scroll"), TutorialMint),
-        GestureCardSpec(Icons.Outlined.Pinch, words("双指捏合缩放", "2-finger pinch zoom"), words("捏合放大画面，放大后双指平移", "Pinch to zoom, drag to pan"), TutorialViolet),
-        GestureCardSpec(Icons.Outlined.Keyboard, words("三指轻点", "3-finger tap"), words("随时呼出或收起系统键盘", "Toggle keyboard anytime"), TutorialCoral),
-        GestureCardSpec(
-            Icons.Outlined.GridView,
-            words("三指滑动（任意处）", "3-finger swipe"),
-            words(
-                if (isTablet) "上滑多任务；Mac 切桌面 / Win 切窗口" else "上滑多任务；Mac 桌面 / Win 窗口 / 四指切桌面",
-                "Up overview; spaces & windows"
-            ),
-            TutorialCyan
-        )
-    )
-    val cols = if (compact) 3 else 2
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 8.dp)) {
-        items.chunked(cols).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 8.dp)) {
-                row.forEach { spec ->
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Color.White.copy(alpha = 0.09f))
-                            .border(1.dp, spec.tint.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
-                            .padding(if (compact) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(spec.icon, null, tint = spec.tint, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
-                        Text(spec.title, color = Color.White, fontSize = if (compact) 10.sp else 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(spec.sub, color = Color.White.copy(alpha = 0.74f), fontSize = if (compact) 9.sp else 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniBadge(icon: ImageVector, text: String, tint: Color, compact: Boolean, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(9.dp))
-            .background(Color.White.copy(alpha = 0.09f))
-            .border(1.dp, tint.copy(alpha = 0.32f), RoundedCornerShape(9.dp))
-            .padding(horizontal = 8.dp, vertical = if (compact) 5.dp else 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(if (compact) 12.dp else 13.dp))
-        Text(text, color = Color.White.copy(alpha = 0.92f), fontSize = if (compact) 10.sp else 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun PreviewTutorialStage(
-    isTablet: Boolean,
-    step: Int,
+    step: TutorialStep,
     progress: Float,
     pulse: Float,
     scrollDemo: Float,
+    previewMode: Int,
     maxW: androidx.compose.ui.unit.Dp,
-    maxH: androidx.compose.ui.unit.Dp
+    maxH: androidx.compose.ui.unit.Dp,
+    onPreviewMode: (Int) -> Unit,
+    onTriggerMock: () -> Unit
 ) {
-    val stageW = minOf(maxW, if (isTablet) 480.dp else 396.dp)
+    val stageW = minOf(maxW, if (isTablet) 460.dp else 390.dp)
     val stageH = minOf(maxH, stageW * 0.56f)
     val bezelDp = (stageW.value * 0.11f).coerceIn(32f, 42f)
     val d = LocalDensity.current.density
     val w = stageW.value
     val h = stageH.value
-    val dockLeft = w * 0.24f
-    val dockW = w * 0.52f
+    val dockLeft = w * 0.22f
+    val dockW = w * 0.56f
     val dockTop = h - 34f
     val slotW = (dockW - 8f) / 5f
+    val allCenter = Offset(w - bezelDp * 0.5f, 28f)
+    val orbCenter = Offset(bezelDp * 0.5f, 28f)
+    val lTop = Rect(4f, 6f, bezelDp - 2f, h * 0.5f - 2f)
+    val lBot = Rect(4f, h * 0.5f + 2f, bezelDp - 2f, h - 6f)
+    val rStrip = Rect(w - bezelDp + 2f, 6f, w - 4f, h - 6f)
 
     Box(
         Modifier
             .size(stageW, stageH)
             .clip(RoundedCornerShape(if (isTablet) 20.dp else 26.dp))
-            .background(Color(0xFF232936))
-            .border(2.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(if (isTablet) 20.dp else 26.dp))
+            .background(Color(0xFF21242B))
+            .border(1.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(if (isTablet) 20.dp else 26.dp))
     ) {
         Box(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = bezelDp.dp, vertical = 9.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(
-                    if (step == 4) {
-                        Brush.horizontalGradient(listOf(Color(0xFF294775), Color(0xFF6B4D38), Color(0xFF333338)))
-                    } else {
-                        Brush.linearGradient(listOf(Color(0xFF294775), Color(0xFF1F3357)))
-                    }
-                )
+                .clip(RoundedCornerShape(8.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF383C45), Color(0xFF2B2F37))))
         )
-        if (step == 0 || step == 4 || step == 5) {
-            Row(
+
+        if (step == TutorialStep.SWITCH_INPUT_MODE) {
+            Row(Modifier.align(Alignment.Center).offset(y = (-8).dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(words("直接", "Direct"), words("触控板", "Pad"), words("全屏", "Full")).forEachIndexed { idx, label ->
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (previewMode == idx) MaterialTheme.colorScheme.primary else Color.White.opacity(0.14f))
+                            .clickable(role = Role.Button) { onPreviewMode(idx) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) { Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        } else if (step == TutorialStep.TRY_PINCH_ZOOM) {
+            Column(
                 Modifier
-                    .offset(x = dockLeft.dp, y = dockTop.dp)
-                    .size(dockW.dp, 24.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .align(Alignment.Center)
+                    .offset(y = (-6).dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onTriggerMock)
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf(
-                    Icons.Outlined.DesktopWindows,
-                    Icons.AutoMirrored.Outlined.RotateRight,
-                    Icons.Outlined.Tune,
-                    Icons.Outlined.TouchApp,
-                    Icons.Outlined.Keyboard
-                ).forEachIndexed { idx, icon ->
-                    val active = (step == 4 && idx == 0) || (step == 5 && idx == 2) || (step == 0 && idx == 3)
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Icon(icon, null, tint = if (active) TutorialCyan else Color.White.copy(alpha = 0.75f), modifier = Modifier.size(12.dp))
-                    }
-                }
+                Icon(Icons.Outlined.OpenInFull, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
+                Text(words("轻点模拟双指捏合", "Tap to simulate pinch"), color = Color.White.copy(alpha = 0.78f), fontSize = 10.sp)
             }
         }
+
+        // Orb & All Displays interactive buttons
+        Box(
+            Modifier
+                .offset(x = (orbCenter.x - 11f).dp, y = (orbCenter.y - 11f).dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.18f))
+                .clickable(enabled = step == TutorialStep.ORB_AND_DISPLAYS, role = Role.Button, onClick = onTriggerMock),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Outlined.Tune, null, tint = Color.White, modifier = Modifier.size(10.dp)) }
+
+        Box(
+            Modifier
+                .offset(x = (allCenter.x - 11f).dp, y = (allCenter.y - 11f).dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.18f))
+                .clickable(enabled = step == TutorialStep.ORB_AND_DISPLAYS, role = Role.Button, onClick = onTriggerMock),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Outlined.GridView, null, tint = Color.White, modifier = Modifier.size(10.dp)) }
+
+        // Mini dock
+        Row(
+            Modifier
+                .offset(x = dockLeft.dp, y = dockTop.dp)
+                .size(dockW.dp, 24.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.50f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                Icons.Outlined.DesktopWindows,
+                Icons.AutoMirrored.Outlined.RotateRight,
+                Icons.Outlined.Tune,
+                Icons.Outlined.TouchApp,
+                Icons.Outlined.Keyboard
+            ).forEachIndexed { idx, icon ->
+                val hit = (step == TutorialStep.OPEN_INPUT && idx == 3) ||
+                    (step == TutorialStep.OPEN_DISPLAY && idx == 0) ||
+                    (step == TutorialStep.OPEN_AND_EXPLORE_CONTROLS && idx == 2)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(enabled = hit, role = Role.Button, onClick = onTriggerMock),
+                    contentAlignment = Alignment.Center
+                ) { Icon(icon, null, tint = Color.White.copy(alpha = 0.86f), modifier = Modifier.size(12.dp)) }
+            }
+        }
+
+        // Clickable bezel overlays for steps 3, 4, 5
+        if (step == TutorialStep.TRY_LEFT_CLICK) {
+            Box(Modifier.offset(lTop.left.dp, lTop.top.dp).size(lTop.width.dp, lTop.height.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.10f)).border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onTriggerMock))
+        } else if (step == TutorialStep.TRY_RIGHT_CLICK) {
+            Box(Modifier.offset(lBot.left.dp, lBot.top.dp).size(lBot.width.dp, lBot.height.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.10f)).border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onTriggerMock))
+        } else if (step == TutorialStep.TRY_EDGE_SCROLL) {
+            Box(Modifier.offset(rStrip.left.dp, rStrip.top.dp).size(rStrip.width.dp, rStrip.height.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.10f)).border(1.5.dp, Color.White.copy(alpha = 0.88f), RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onTriggerMock))
+        }
+
         Canvas(Modifier.fillMaxSize()) {
-            val orb = Offset(bezelDp * 0.5f, 30f)
-            val allBtn = Offset(w - bezelDp * 0.5f, 30f)
-            drawCircle(Color.White.copy(alpha = 0.20f), radius = 12f * d, center = Offset(orb.x * d, orb.y * d))
-            drawCircle(Color.White.copy(alpha = 0.20f), radius = 12f * d, center = Offset(allBtn.x * d, allBtn.y * d))
             when (step) {
-                0 -> {
+                TutorialStep.OPEN_INPUT -> {
                     val slot = Rect(dockLeft + 4f + slotW * 3f, dockTop, dockLeft + 4f + slotW * 4f, dockTop + 24f)
-                    drawSpotlight(this, slot, TutorialCyan, 10f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.5f, h * 0.58f), Offset(slot.center.x, slot.top - 3f), 18f), TutorialCyan, progress, pulse)
+                    drawRoundRect(Color.White.copy(alpha = 0.88f), Offset(slot.left * d, slot.top * d), Size(slot.width * d, slot.height * d), CornerRadius(10f * d, 10f * d), style = Stroke(1.5f * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.52f, h * 0.56f), Offset(slot.center.x, slot.top - 3f), 16f), progress, pulse)
                 }
-                1 -> {
-                    val lTop = Rect(4f, 6f, bezelDp - 2f, h * 0.5f - 2f)
-                    val lBot = Rect(4f, h * 0.5f + 2f, bezelDp - 2f, h - 6f)
-                    drawSpotlight(this, lTop, TutorialCyan, 12f)
-                    drawSpotlight(this, lBot, TutorialAmber, 12f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.34f, lTop.center.y), Offset(lTop.right + 2f, lTop.center.y), -16f), TutorialCyan, progress, pulse)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.34f, lBot.center.y), Offset(lBot.right + 2f, lBot.center.y), 16f), TutorialAmber, progress, pulse)
+                TutorialStep.TRY_LEFT_CLICK -> drawMinimalArrow(this, TutorialArrow(Offset(w * 0.34f, lTop.center.y), Offset(lTop.right + 2f, lTop.center.y), -14f), progress, pulse)
+                TutorialStep.TRY_RIGHT_CLICK -> drawMinimalArrow(this, TutorialArrow(Offset(w * 0.34f, lBot.center.y), Offset(lBot.right + 2f, lBot.center.y), 14f), progress, pulse)
+                TutorialStep.TRY_EDGE_SCROLL -> {
+                    drawCircle(Color.White.copy(alpha = 0.92f), radius = 4f * d, center = Offset(rStrip.center.x * d, (h * 0.50f + scrollDemo * h * 0.24f) * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.68f, h * 0.50f), Offset(rStrip.left - 2f, h * 0.50f), -14f), progress, pulse)
                 }
-                2 -> {
-                    val rStrip = Rect(w - bezelDp + 2f, 6f, w - 4f, h - 6f)
-                    drawSpotlight(this, rStrip, TutorialMint, 12f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.70f, h * 0.50f), Offset(rStrip.left - 2f, h * 0.50f), -18f), TutorialMint, progress, pulse)
-                    drawCircle(TutorialMint, radius = 4.5f * d, center = Offset(rStrip.center.x * d, (h * 0.50f + scrollDemo * h * 0.24f) * d))
-                }
-                3 -> {
-                    drawSpotlight(this, Rect(orb.x - 16f, orb.y - 16f, orb.x + 16f, orb.y + 16f), TutorialCyan, 16f)
-                    drawSpotlight(this, Rect(allBtn.x - 16f, allBtn.y - 16f, allBtn.x + 16f, allBtn.y + 16f), TutorialAmber, 16f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.36f, h * 0.72f), Offset(orb.x + 12f, orb.y + 12f), -26f), TutorialCyan, progress, pulse)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.64f, h * 0.72f), Offset(allBtn.x - 12f, allBtn.y + 12f), 26f), TutorialAmber, progress, pulse)
-                }
-                4 -> {
+                TutorialStep.OPEN_DISPLAY -> {
                     val slot = Rect(dockLeft + 4f, dockTop, dockLeft + 4f + slotW, dockTop + 24f)
-                    drawSpotlight(this, slot, TutorialViolet, 10f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.44f, h * 0.58f), Offset(slot.center.x, slot.top - 3f), -18f), TutorialViolet, progress, pulse)
+                    drawRoundRect(Color.White.copy(alpha = 0.88f), Offset(slot.left * d, slot.top * d), Size(slot.width * d, slot.height * d), CornerRadius(10f * d, 10f * d), style = Stroke(1.5f * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.44f, h * 0.56f), Offset(slot.center.x, slot.top - 3f), -16f), progress, pulse)
                 }
-                5 -> {
+                TutorialStep.OPEN_AND_EXPLORE_CONTROLS -> {
                     val slot = Rect(dockLeft + 4f + slotW * 2f, dockTop, dockLeft + 4f + slotW * 3f, dockTop + 24f)
-                    drawSpotlight(this, slot, TutorialCoral, 10f)
-                    drawCurvedArrow(this, TutorialArrow(Offset(w * 0.50f, h * 0.56f), Offset(slot.center.x, slot.top - 3f), 16f), TutorialCoral, progress, pulse)
+                    drawRoundRect(Color.White.copy(alpha = 0.88f), Offset(slot.left * d, slot.top * d), Size(slot.width * d, slot.height * d), CornerRadius(10f * d, 10f * d), style = Stroke(1.5f * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.50f, h * 0.56f), Offset(slot.center.x, slot.top - 3f), 14f), progress, pulse)
                 }
+                TutorialStep.ORB_AND_DISPLAYS -> {
+                    val rect = Rect(allCenter.x - 16f, allCenter.y - 16f, allCenter.x + 16f, allCenter.y + 16f)
+                    drawRoundRect(Color.White.copy(alpha = 0.88f), Offset(rect.left * d, rect.top * d), Size(rect.width * d, rect.height * d), CornerRadius(16f * d, 16f * d), style = Stroke(1.5f * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.58f, h * 0.64f), Offset(allCenter.x - 12f, allCenter.y + 12f), 22f), progress, pulse)
+                }
+                else -> Unit
             }
-        }
-        when (step) {
-            1 -> {
-                TutorialTag(words("左键", "Left"), TutorialCyan, Modifier.align(Alignment.TopStart).padding(start = (w * 0.36f).dp, top = (h * 0.20f).dp))
-                TutorialTag(words("右键", "Right"), TutorialAmber, Modifier.align(Alignment.BottomStart).padding(start = (w * 0.36f).dp, bottom = (h * 0.20f).dp))
-            }
-            2 -> TutorialTag(words("惯性滚动", "Scroll"), TutorialMint, Modifier.align(Alignment.CenterEnd).padding(end = (w * 0.32f).dp))
-            3 -> TutorialTag(words("悬浮球 / 多屏切换", "Orb / All Displays"), TutorialCyan, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
         }
     }
 }
 
-@Composable
-private fun TutorialTag(text: String, color: Color, modifier: Modifier = Modifier) {
-    Text(
-        text,
-        color = Color.White,
-        fontSize = 10.5.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        modifier = modifier
-            .clip(CircleShape)
-            .background(Color(0xF0141E2E))
-            .border(1.2.dp, color.copy(alpha = 0.84f), CircleShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
-    )
-}
+private fun Color.opacity(alpha: Float): Color = copy(alpha = alpha)

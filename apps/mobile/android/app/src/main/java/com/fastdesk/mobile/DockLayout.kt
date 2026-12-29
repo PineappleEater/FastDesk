@@ -471,13 +471,16 @@ internal object TutorialCardLayout {
             0.85f to 0.85f,
             0.74f to 0.82f,
             0.66f to 0.72f,
-            0.58f to 0.64f
+            0.58f to 0.64f,
+            0.48f to 0.54f
         )
         var globalBest: Scored? = null
 
-        for ((sw, sh) in scales) {
-            val minCardW = minOf(180f, safe.width)
-            val minCardH = minOf(110f, safe.height)
+        for ((passIdx, scale) in scales.withIndex()) {
+            val (sw, sh) = scale
+            val isUltraCompact = passIdx == scales.lastIndex
+            val minCardW = minOf(if (isUltraCompact) 136f else 180f, safe.width)
+            val minCardH = minOf(if (isUltraCompact) 84f else 110f, safe.height)
             val cw = (baseW * sw).coerceIn(minCardW, safe.width)
             val ch = (baseH * sh).coerceIn(minCardH, safe.height)
 
@@ -659,5 +662,27 @@ internal object TutorialCardLayout {
         if (kotlin.math.abs(a.marginArea - b.marginArea) > 0.1f) return a.marginArea < b.marginArea
         if (kotlin.math.abs(a.gapBonus - b.gapBonus) > 0.5f) return a.gapBonus < b.gapBonus
         return a.dist < b.dist
+    }
+
+    /** Estimates the visible bounds of an open PanelSurface inside [dock].panel so the interactive
+     * tutorial card can sit cleanly opposite it with zero occlusion across phones and tablets. */
+    fun estimatedOpenPanelRect(
+        dock: DockLayout,
+        landscape: Boolean,
+        screenHeight: Float,
+        isDisplay: Boolean,
+        isInput: Boolean
+    ): Rect {
+        val p = dock.panel
+        val desiredH = when {
+            isDisplay -> minOf(p.height, if (landscape) 440f else minOf(460f, maxOf(320f, screenHeight * 0.54f)))
+            isInput -> minOf(p.height, if (landscape) 310f else 340f)
+            else -> minOf(p.height, if (landscape) 340f else 390f)
+        }
+        return if (landscape) {
+            Rect(p.left, p.top, p.right, p.top + minOf(p.height, desiredH))
+        } else {
+            Rect(p.left, maxOf(p.top, p.bottom - desiredH), p.right, p.bottom)
+        }
     }
 }
