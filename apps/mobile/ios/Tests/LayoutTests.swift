@@ -172,7 +172,7 @@ enum LayoutTests {
                 let dock = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0,
                                       bottom: 34, mouseKey: mouseKey, rightScrollBezel: false)
                 let bar = dock.bar!
-                precondition(dock.fold == nil && dock.leftKey == nil && dock.rightScroll == nil)
+                precondition(dock.fold == nil && dock.leftKey == nil && dock.rightKey == nil && dock.rightScroll == nil)
                 precondition(screen.contains(bar) && bar.width / 5 >= 44 && bar.height >= 44)
                 precondition(abs(bar.midX - size.width / 2) < 0.01)
                 precondition(!bar.intersects(dock.panel) && !bar.intersects(dock.canvas))
@@ -219,11 +219,15 @@ enum LayoutTests {
                             precondition(baseDock.rightScroll == nil)
                         }
                         if mouseKey {
-                            let key = baseDock.leftKey!
-                            precondition(key.minY >= size.height * 0.5 - 0.5, "\(size) key too high")
-                            precondition(key.maxX <= baseDock.canvas.minX + 0.01, "\(size) key overlaps canvas")
+                            let lkey = baseDock.leftKey!
+                            let rkey = baseDock.rightKey!
+                            precondition(lkey.minY == 0 && lkey.maxY <= size.height * 0.5 + 0.5, "\(size) leftKey not upper-left: \(lkey)")
+                            precondition(lkey.maxX <= baseDock.canvas.minX + 0.01, "\(size) leftKey overlaps canvas")
+                            precondition(rkey.minY >= size.height * 0.5 - 0.5 && abs(rkey.maxY - size.height) < 0.01, "\(size) rightKey not lower-left: \(rkey)")
+                            precondition(rkey.maxX <= baseDock.canvas.minX + 0.01, "\(size) rightKey overlaps canvas")
+                            precondition(!lkey.intersects(rkey), "\(size) leftKey overlaps rightKey: \(lkey) vs \(rkey)")
                         } else {
-                            precondition(baseDock.leftKey == nil)
+                            precondition(baseDock.leftKey == nil && baseDock.rightKey == nil)
                         }
                         for (fx, fy) in orbGrid {
                             for folded in [false, true] {
@@ -232,16 +236,17 @@ enum LayoutTests {
                                                    orbXFraction: fx, orbYFraction: fy, folded: folded)
                                 precondition(d.canvas == baseDock.canvas, "\(size) canvas shifted for folded=\(folded) orb=\(String(describing: fx))")
                                 precondition(screen.contains(d.canvas) && screen.contains(d.panel), "\(size)")
-                                let parts = [d.bar, d.fold, d.leftKey, d.rightScroll, d.cutoutRect].compactMap { $0 }
+                                let parts = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll, d.cutoutRect].compactMap { $0 }
                                 for p in parts {
                                     precondition(screen.contains(p), "\(size) out of bounds: \(p)")
                                 }
-                                let nonCutout = [d.bar, d.fold, d.leftKey, d.rightScroll].compactMap { $0 }
+                                let nonCutout = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll].compactMap { $0 }
                                 for a in nonCutout {
                                     precondition(!a.intersects(d.panel), "\(size) overlaps panel: \(a) vs \(d.panel)")
                                 }
-                                if let key = d.leftKey, let scroll = d.rightScroll {
-                                    precondition(!key.intersects(scroll), "\(size) bezels overlap")
+                                if let scroll = d.rightScroll {
+                                    if let key = d.leftKey { precondition(!key.intersects(scroll), "\(size) bezels overlap") }
+                                    if let rkey = d.rightKey { precondition(!rkey.intersects(scroll), "\(size) bezels overlap") }
                                 }
                                 if let cutout = d.cutoutRect {
                                     for a in [d.bar, d.fold, Optional(d.panel)].compactMap({ $0 }) {

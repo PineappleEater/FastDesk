@@ -14,8 +14,10 @@ pub enum Place {
     RightKey,
     /// The strip beside the pad on which one finger scrolls.
     Strip,
-    /// The standalone left button beside the controls in landscape.
+    /// The standalone left button in the upper half of the left bezel in landscape.
     SideLeftKey,
+    /// The standalone right button in the lower half of the left bezel in landscape.
+    SideRightKey,
 }
 
 impl Place {
@@ -25,9 +27,14 @@ impl Place {
             2 => Some(Self::RightKey),
             3 => Some(Self::Strip),
             4 => Some(Self::SideLeftKey),
+            5 => Some(Self::SideRightKey),
             _ => None,
         }
     }
+}
+
+fn is_side_key(place: Place) -> bool {
+    matches!(place, Place::SideLeftKey | Place::SideRightKey)
 }
 
 /// Natural press-settle delay before a resting thumb holds a portrait key down.
@@ -53,7 +60,7 @@ pub(super) struct KeyFinger {
 
 impl KeyFinger {
     fn button(&self) -> u8 {
-        if self.place == Place::RightKey { BUTTON_RIGHT } else { BUTTON_LEFT }
+        if matches!(self.place, Place::RightKey | Place::SideRightKey) { BUTTON_RIGHT } else { BUTTON_LEFT }
     }
 }
 
@@ -105,7 +112,7 @@ impl TouchInputTranslator {
                     out.extend(self.flush_key_tap());
                     if let Some(place) = self.landed.get(&pt.id).copied().filter(|&at| at != Place::Strip) {
                         self.landed.remove(&pt.id);
-                        if place == Place::SideLeftKey {
+                        if is_side_key(place) {
                             self.keys.insert(pt.id, KeyFinger {
                                 place,
                                 start: (pt.x, pt.y),
@@ -116,7 +123,11 @@ impl TouchInputTranslator {
                                 dragging: false,
                                 motion: PointerMotion::new(now_ms),
                             });
-                            out.extend(self.set_drag_lock(true));
+                            if place == Place::SideLeftKey {
+                                out.extend(self.set_drag_lock(true));
+                            } else if self.keys.values().filter(|k| k.held && k.button() == BUTTON_RIGHT).count() == 1 {
+                                out.push(MoonlightInputEvent::MouseButton { action: BUTTON_ACTION_PRESS, button: BUTTON_RIGHT });
+                            }
                         } else {
                             let idle = self.swipe.is_some() || self.fingers.values().any(|f| f.moved_beyond_tap);
                             self.keys.insert(pt.id, KeyFinger {
@@ -142,13 +153,15 @@ impl TouchInputTranslator {
                     Some(key) if key.held => {
                         let button = key.button();
                         if !self.keys.values().any(|other| other.held && other.button() == button) {
-                            if key.place == Place::SideLeftKey
+                            if is_side_key(key.place)
                                 && pt.phase == TouchPhase::Ended
                                 && now_ms.saturating_sub(key.down_ms) < KEY_TAP_FLASH_MS
                                 && !self.fingers.values().any(|f| f.moved_beyond_tap)
                             {
-                                self.drag_lock_active = false;
-                                self.key_tap_release = Some((BUTTON_LEFT, key.down_ms + KEY_TAP_FLASH_MS));
+                                if key.place == Place::SideLeftKey {
+                                    self.drag_lock_active = false;
+                                }
+                                self.key_tap_release = Some((button, key.down_ms + KEY_TAP_FLASH_MS));
                             } else {
                                 lifted.push(button);
                             }
@@ -190,8 +203,8 @@ impl TouchInputTranslator {
     }
 
     fn key_moved(&mut self, mut key: KeyFinger, pt: TouchPoint, now_ms: u64, pass: &mut Vec<TouchPoint>) -> Option<MoonlightInputEvent> {
-        // The landscape left button is strictly a button; moving a thumb on it never moves the pointer.
-        if key.place == Place::SideLeftKey {
+        // The landscape side buttons are strictly buttons; moving a thumb on them never moves the pointer.
+        if is_side_key(key.place) {
             key.last = (pt.x, pt.y);
             self.keys.insert(pt.id, key);
             return None;
@@ -244,7 +257,7 @@ impl TouchInputTranslator {
         if let Some((other, key)) = self.brushed.take() {
             self.join(other, &key, pass);
             pass.push(TouchPoint { id: other, x: key.last.0, y: key.last.1, phase: TouchPhase::Ended });
-        } else if let Some(other) = self.keys.iter().find_map(|(&other, key)| (!key.held && key.place != Place::SideLeftKey).then_some(other)) {
+        } else if let Some(other) = self.keys.iter().find_map(|(&other, key)| (!key.held && !is_side_key(key.place)).then_some(other)) {
             let key = self.keys.remove(&other).expect("found above");
             self.join(other, &key, pass);
         }

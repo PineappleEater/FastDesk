@@ -1204,6 +1204,8 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
+    @AppStorage(RemoteTutorial.completedKey) private var tutorialCompleted = false
+    @State private var showingTutorial = false
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
     @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
@@ -1254,7 +1256,7 @@ struct StreamView: View {
     @State private var streamStartError: String?
 
     private var anyModalSheetPresented: Bool {
-        tool != nil || askingPassword || pendingPower != nil || showingOverview || panel != nil
+        tool != nil || askingPassword || pendingPower != nil || showingOverview || panel != nil || showingTutorial
     }
 
     private var videoSize: CGSize {
@@ -1433,6 +1435,19 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
+            if showingTutorial && !showingOverview && panel == nil {
+                RemoteTutorialOverlay(
+                    liveDock: dock,
+                    liveSize: size,
+                    landscape: landscape,
+                    onFinish: {
+                        tutorialCompleted = true
+                        withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(50)
+            }
         }
         .frame(width: size.width, height: size.height)
         .overlay(alignment: .center) {
@@ -1554,8 +1569,13 @@ struct StreamView: View {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
             }
             if streamHasVideo, let key = dock.leftKey {
-                LeftMouseKey(down: padLight.contains(.leftKey), backdrop: backdrop) { inputSession.canvas }
+                SideMouseKey(button: 1, down: padLight.contains(.leftKey), padPlace: .sideLeftKey, isUpperHalf: true, backdrop: backdrop) { inputSession.canvas }
                     .modifier(Placed(key))
+                    .allowsHitTesting(panel == nil)
+            }
+            if streamHasVideo, let rkey = dock.rightKey {
+                SideMouseKey(button: 3, down: padLight.contains(.rightKey), padPlace: .sideRightKey, isUpperHalf: false, backdrop: backdrop) { inputSession.canvas }
+                    .modifier(Placed(rkey))
                     .allowsHitTesting(panel == nil)
             }
             if streamHasVideo, let scrollBezel = dock.rightScroll {
@@ -1944,6 +1964,12 @@ struct StreamView: View {
             if locked { lockedMeanwhile = sawDesktop } else { sawDesktop = true; lockedMeanwhile = false }
         }
         .task(id: streamHasVideo && streamStatus?.desktop_state == "lock_screen") { await askForPassword() }
+        .task(id: streamHasVideo && !tutorialCompleted && !showingOverview && panel == nil) {
+            guard streamHasVideo, !tutorialCompleted, !showingOverview, panel == nil else { return }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, streamHasVideo, !tutorialCompleted, !showingOverview, panel == nil else { return }
+            withAnimation(.easeOut(duration: 0.24)) { showingTutorial = true }
+        }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
             if phase != .active { trace.backdrop = nil; showingOverview = false }

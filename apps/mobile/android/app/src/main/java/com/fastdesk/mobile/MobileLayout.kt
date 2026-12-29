@@ -90,7 +90,7 @@ internal class TrackpadLayout(
 }
 
 /** What a finger landed on, when that is not simply the picture or the pad. */
-internal enum class PadPlace(val code: Int) { LEFT_KEY(1), RIGHT_KEY(2), STRIP(3), SIDE_LEFT_KEY(4) }
+internal enum class PadPlace(val code: Int) { LEFT_KEY(1), RIGHT_KEY(2), STRIP(3), SIDE_LEFT_KEY(4), SIDE_RIGHT_KEY(5) }
 
 internal data class DesktopSize(val width: Int, val height: Int) {
     companion object {

@@ -431,7 +431,10 @@ fun StreamScreen(
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
     var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
+    var rightKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
+    var tutorialCompleted by remember { mutableStateOf(prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
+    var showTutorial by remember { mutableStateOf(false) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -2659,6 +2662,18 @@ fun StreamScreen(
                             applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
                         }
                     }
+                    onRightKey = { event, dx, dy ->
+                        if (inputDispatcher.enabled) {
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    copyAt = null
+                                    rightKeyTouch = Offset(event.x, event.y)
+                                }
+                                MotionEvent.ACTION_MOVE -> rightKeyTouch = Offset(event.x, event.y)
+                            }
+                            applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_RIGHT_KEY })
+                        }
+                    }
                     onScrollStrip = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -2682,8 +2697,9 @@ fun StreamScreen(
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
                 val keyRect = dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                val rightKeyRect = dock.rightKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
                 val scrollRect = dock.rightScroll?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
-                surface.place(canvas, keyRect, scrollRect)
+                surface.place(canvas, keyRect, rightKeyRect, scrollRect)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -2693,7 +2709,30 @@ fun StreamScreen(
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
-            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, backdrop, ::clickKey, placed(it)) }
+            dock.leftKey?.let {
+                SideMouseKeyGlow(
+                    down = padLight and 1 != 0,
+                    touchPoint = leftKeyTouch,
+                    isUpperHalf = true,
+                    button = BUTTON_LEFT,
+                    label = stringResource(R.string.mobile_key_left),
+                    backdrop = backdrop,
+                    click = ::clickKey,
+                    modifier = placed(it)
+                )
+            }
+            dock.rightKey?.let {
+                SideMouseKeyGlow(
+                    down = padLight and 2 != 0,
+                    touchPoint = rightKeyTouch,
+                    isUpperHalf = false,
+                    button = BUTTON_RIGHT,
+                    label = words("右键", "Right"),
+                    backdrop = backdrop,
+                    click = ::clickKey,
+                    modifier = placed(it)
+                )
+            }
             dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
         }
 
@@ -3009,6 +3048,25 @@ fun StreamScreen(
             }.getOrNull()
         }
         if (next?.ok == true) displaySnapshot = next
+    }
+    LaunchedEffect(pictureReady, tutorialCompleted, overview, panel) {
+        if (pictureReady && !tutorialCompleted && overview == null && panel == null) {
+            delay(350)
+            showTutorial = true
+        }
+    }
+    if (showTutorial && overview == null && panel == null) {
+        Box(Modifier.fillMaxSize().zIndex(250f)) {
+            RemoteTutorialOverlay(
+                liveDock = dock,
+                landscape = landscape,
+                onFinish = {
+                    tutorialCompleted = true
+                    showTutorial = false
+                    prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
+                }
+            )
+        }
     }
     LaunchedEffect(streamGeneration, pictureReady) { overview = null }
         LaunchedEffect(streamStatus?.activeDisplayId) { if (overview?.leaving != true) overview = null }

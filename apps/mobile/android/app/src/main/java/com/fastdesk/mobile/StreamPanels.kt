@@ -332,8 +332,8 @@ internal fun GestureText(modifier: Modifier = Modifier) {
             words("轻点哪里就点哪里，单指滑动滚页。长按后松手是右键。双指捏合放大，放大后双指移动画面。",
                 "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."),
         words("触控板：像电脑", "Pad: like a laptop") to
-            words("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
-                "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
+            words("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部；横屏时左上角边缘为左键，左下角边缘为右键。",
+                "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad; in landscape, upper-left bezel is left click and lower-left bezel is right click."),
         words("全屏触控板", "Full trackpad") to
             words("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",
                 "The whole screen is the pad. Slide along the right edge to scroll. Pinch to zoom, then move the picture with two fingers."),

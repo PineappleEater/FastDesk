@@ -9,8 +9,10 @@ import Foundation
 struct DockLayout {
     /// The five-button strip: horizontal in portrait, vertical (top-to-bottom) in landscape.
     let bar: CGRect?
-    /// Landscape lower half of the left black bezel acting as an invisible tactile left mouse button.
+    /// Landscape upper half of the left bezel acting as an invisible tactile left mouse button.
     let leftKey: CGRect?
+    /// Landscape lower half of the left bezel acting as an invisible tactile right mouse button.
+    let rightKey: CGRect?
     /// Landscape full right black bezel acting as an invisible scroll strip in full-trackpad mode.
     let rightScroll: CGRect?
     /// Collapse button above `bar` when expanded, or resolved orb frame when folded. Landscape only.
@@ -172,7 +174,7 @@ struct DockLayout {
         let h = max(1, size.height)
         let all = CGRect(x: 0, y: 0, width: w, height: h)
         guard !typing else {
-            (bar, leftKey, rightScroll, fold, allDisplays) = (nil, nil, nil, nil, nil)
+            (bar, leftKey, rightKey, rightScroll, fold, allDisplays) = (nil, nil, nil, nil, nil, nil)
             (leftBezel, rightBezel) = (0, 0)
             (canvas, panel, cutoutRect) = (all, all, nil)
             return
@@ -182,7 +184,7 @@ struct DockLayout {
             let y = max(1, h - max(gap, bottom - 10) - Self.thickness)
             let width = max(1, min(w - 24, 400))
             bar = CGRect(x: (w - width) / 2, y: y, width: width, height: Self.thickness)
-            (leftKey, rightScroll, fold, cutoutRect) = (nil, nil, nil, nil)
+            (leftKey, rightKey, rightScroll, fold, cutoutRect) = (nil, nil, nil, nil, nil)
             (leftBezel, rightBezel) = (0, 0)
             canvas = CGRect(x: 0, y: 0, width: w, height: max(1, y - gap))
             let wide = max(1, min(w - 24, 420))
@@ -217,7 +219,9 @@ struct DockLayout {
         leftBezel = lb
         rightBezel = rb
         canvas = CGRect(x: lb, y: 0, width: max(1, w - lb - rb), height: h)
-        leftKey = (mouseKey && lb >= 1) ? CGRect(x: 0, y: h * 0.5, width: lb, height: h - h * 0.5) : nil
+        let midY = h * 0.5
+        leftKey = (mouseKey && lb >= 1) ? CGRect(x: 0, y: 0, width: lb, height: midY) : nil
+        rightKey = (mouseKey && lb >= 1) ? CGRect(x: 0, y: midY, width: lb, height: h - midY) : nil
         rightScroll = (rightScrollBezel && rb >= 1) ? CGRect(x: max(0, w - rb), y: 0, width: rb, height: h) : nil
 
         let cutout = Self.cutoutExclusion(in: all.size, housingLeft: housingLeft, housingRight: housingRight,

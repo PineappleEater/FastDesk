@@ -97,7 +97,10 @@ private fun HomeSettings(
     onThemeCycle: () -> Unit, onEditWorkspace: () -> Unit
 ) {
     val browser = LocalUriHandler.current
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", Context.MODE_PRIVATE) }
     var gestures by remember { mutableStateOf(false) }
+    var showTutorial by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -124,6 +127,24 @@ private fun HomeSettings(
             LanguageRow()
             SettingsRow(Icons.Outlined.Gesture, R.string.mobile_shortcuts_gesture_guide) { gestures = true }
             if (gestures) GestureGuide { gestures = false }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button) { showTutorial = true }
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(words("使用教程", "Tutorial"), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            }
+            if (showTutorial) {
+                RemoteTutorialDialog {
+                    prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
+                    showTutorial = false
+                }
+            }
             ConnectionTrace.last?.let { trace ->
                 SettingsRow(Icons.Outlined.History, R.string.trace_log) { history = true }
                 if (history) ConnectionHistory(trace) { history = false }

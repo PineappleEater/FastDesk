@@ -494,6 +494,7 @@ struct HomeSettings: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage(AppLanguage.key) private var language = ""
+    @State private var showingTutorial = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -578,6 +579,11 @@ struct HomeSettings: View {
                     NavigationLink {
                         GestureGuide()
                     } label: { Label(mobileActionLabel("手势说明", "Gestures"), systemImage: "hand.draw") }
+                    Button {
+                        showingTutorial = true
+                    } label: {
+                        row(mobileActionLabel("使用教程", "Tutorial"), "sparkles")
+                    }
                     if let last = ConnectionTrace.last {
                         NavigationLink {
                             ConnectionHistory(trace: last)
@@ -594,6 +600,17 @@ struct HomeSettings: View {
             .navigationTitle(mobileActionLabel("设置", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { HomeTitle(title: mobileActionLabel("设置", "Settings")) }
+            .fullScreenCover(isPresented: $showingTutorial) {
+                RemoteTutorialOverlay(
+                    liveDock: nil,
+                    liveSize: .zero,
+                    landscape: false,
+                    onFinish: {
+                        UserDefaults.standard.set(true, forKey: RemoteTutorial.completedKey)
+                        showingTutorial = false
+                    }
+                )
+            }
             .onAppear {
                 let (migrated, wasHighFps) = StreamPreset.fromSaved(quality)
                 if wasHighFps {

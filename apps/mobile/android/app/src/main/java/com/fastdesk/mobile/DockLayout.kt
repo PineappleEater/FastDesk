@@ -29,8 +29,10 @@ internal class DockLayout(
 ) {
     /** The five-button strip: horizontal in portrait, vertical (top-to-bottom) in landscape. */
     val bar: Rect?
-    /** Landscape lower half of the left black bezel acting as an invisible tactile left mouse button. */
+    /** Landscape upper half of the left bezel acting as an invisible tactile left mouse button. */
     val leftKey: Rect?
+    /** Landscape lower half of the left bezel acting as an invisible tactile right mouse button. */
+    val rightKey: Rect?
     /** Landscape full right black bezel acting as an invisible scroll strip in full-trackpad mode. */
     val rightScroll: Rect?
     /** Collapse button above [bar] when expanded, or resolved orb frame when folded. Landscape only. */
@@ -55,6 +57,7 @@ internal class DockLayout(
             typing -> {
                 bar = null
                 leftKey = null
+                rightKey = null
                 rightScroll = null
                 fold = null
                 allDisplays = null
@@ -71,6 +74,7 @@ internal class DockLayout(
                 val wide = minOf(w - 24f, 420f).coerceAtLeast(1f)
                 bar = Rect((w - span) / 2f, y, (w + span) / 2f, y + THICKNESS)
                 leftKey = null
+                rightKey = null
                 rightScroll = null
                 fold = null
                 leftBezel = 0f
@@ -114,7 +118,8 @@ internal class DockLayout(
                 leftBezel = lb
                 rightBezel = rb
                 canvas = Rect(lb, 0f, maxOf(lb + 1f, w - rb), h)
-                leftKey = if (mouseKey && lb >= 1f) Rect(0f, h * 0.5f, lb, h) else null
+                leftKey = if (mouseKey && lb >= 1f) Rect(0f, 0f, lb, h * 0.5f) else null
+                rightKey = if (mouseKey && lb >= 1f) Rect(0f, h * 0.5f, lb, h) else null
                 rightScroll = if (rightScrollBezel && rb >= 1f) Rect((w - rb).coerceAtLeast(0f), 0f, w, h) else null
 
                 val cutout = cutoutExclusion(w, h, housingLeft, housingRight, cutoutTop, cutoutBottom)

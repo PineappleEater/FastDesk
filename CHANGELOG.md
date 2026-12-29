@@ -11,6 +11,8 @@ All notable changes to FastDesk are documented in this file.
 - Added a convenient corner **All displays** button across phones, foldables, and tablets on iOS, iPadOS, and Android (using each platform's existing All Displays icon, automatically avoiding notches/Dynamic Island, the floating orb, expanded controls, and the live microphone badge).
 - Added a leading **Custom** quality preset (`Custom / Smooth / Balanced / Sharp`) with separate **Frame rate (`30 / 60 / 120 / 144 fps`)** and **Bitrate (`Auto / 8–200 Mbps`)** controls on iOS and Android; changing any individual quality setting automatically switches the preset to **Custom** without dropping a live Core session.
 - Added a unified **Edge backdrop** personalization setting (**Gray** default / **Black**) in home settings and the live Display panel on iOS and Android so landscape side bezels and portrait safe-area bars match seamlessly instead of showing mismatched black bars.
+- Added landscape split left-bezel mouse keys across Rust touch core, iOS, and Android: **upper-left bezel = left click**, **lower-left bezel = right click** (both press immediately without sliding the pointer).
+- Added a first-time visual tutorial across phones and tablets (iOS, iPadOS, and Android) with animated curved Bezier arrows, target spotlights, gesture demo cards, a **Skip** button on every step, and a replay entry under **Home Settings → General → Tutorial**.
 - Added a landscape same-position All Displays close hotspot and enlarged the overview `X` close hit area (without moving the icon) on iOS and Android.
 
 ### Fixed
