@@ -195,9 +195,18 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
          canvas: VideoCanvasUIView, select: @escaping (RemoteDisplayInfo) -> Void) {
         super.init(frame: .zero)
         let displays = snapshot.visibleDisplays
-        let rects = displays.map { CGRect(x: CGFloat($0.left), y: CGFloat($0.top),
-                                         width: CGFloat($0.width), height: CGFloat($0.height)) }
-        let desktop = rects.reduce(CGRect.null) { $0.union($1) }
+        let placement = DisplayBoardLayout.resolve(displays.map {
+            DisplayRectInput(
+                id: $0.id,
+                left: CGFloat($0.left),
+                top: CGFloat($0.top),
+                width: CGFloat($0.width),
+                height: CGFloat($0.height),
+                boundsWidth: CGFloat($0.bounds_width ?? 0),
+                boundsHeight: CGFloat($0.bounds_height ?? 0)
+            )
+        })
+        let desktop = placement.desktop
         guard !desktop.isEmpty else { return }
         contentInsetAdjustmentBehavior = .never
         panGestureRecognizer.minimumNumberOfTouches = 2
@@ -213,12 +222,14 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         board.frame = CGRect(origin: .zero, size: desktop.size)
         addSubview(board)
         contentSize = desktop.size
-        for (display, rect) in zip(displays, rects) {
+        let visualGap = max(2, min(desktop.width, desktop.height) * 0.004)
+        for display in displays {
+            guard let rect = placement.rects[display.id] else { continue }
             let active = display.id == snapshot.active_display_id
             let tile = UIButton(frame: rect.offsetBy(dx: -desktop.minX, dy: -desktop.minY))
             tile.isUserInteractionEnabled = false
-            tile.backgroundColor = .secondarySystemBackground
-            tile.clipsToBounds = true
+            tile.backgroundColor = .clear
+            tile.clipsToBounds = false
             let name = display.name.isEmpty ? display.id : display.name
             tile.isAccessibilityElement = true
             tile.accessibilityTraits = active ? [.button, .selected] : .button
@@ -226,25 +237,34 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
             tile.accessibilityLabel = name
             tile.addAction(UIAction { _ in select(display) }, for: .primaryActionTriggered)
             board.addSubview(tile)
+            let innerRect = tile.bounds.insetBy(dx: visualGap, dy: visualGap)
+            let inner = UIView(frame: innerRect.width > 8 && innerRect.height > 8 ? innerRect : tile.bounds)
+            inner.isUserInteractionEnabled = false
+            inner.backgroundColor = .secondarySystemBackground
+            inner.clipsToBounds = true
+            inner.layer.cornerRadius = min(inner.bounds.width, inner.bounds.height) * 0.015
+            tile.addSubview(inner)
             if active {
                 original = canvas
-                canvas.moveVideo(to: tile)
+                canvas.moveVideo(to: inner)
             } else {
-                feeds.append(MonitorVideo(generation: generation, id: display.id, tile: tile))
+                feeds.append(MonitorVideo(generation: generation, id: display.id, tile: inner))
             }
             let caption = UILabel()
-            caption.font = .systemFont(ofSize: min(rect.width, rect.height) / 13, weight: .medium)
+            caption.font = .systemFont(ofSize: min(inner.bounds.width, inner.bounds.height) / 14, weight: .medium)
             caption.textColor = .white
             caption.backgroundColor = UIColor.black.withAlphaComponent(0.65)
             caption.text = "  " + name + "  "
             caption.sizeToFit()
-            caption.frame.size.width = min(caption.bounds.width, rect.width)
-            caption.frame.origin.y = rect.height - caption.bounds.height
-            let outline = UIView(frame: tile.bounds)
-            outline.layer.borderWidth = max(2, rect.width / (active ? 180 : 600))
+            caption.frame.size.width = min(caption.bounds.width, inner.bounds.width)
+            caption.frame.origin.y = inner.bounds.height - caption.bounds.height
+            let outline = UIView(frame: inner.bounds)
+            outline.isUserInteractionEnabled = false
+            outline.layer.cornerRadius = inner.layer.cornerRadius
+            outline.layer.borderWidth = max(2, min(inner.bounds.width, inner.bounds.height) / (active ? 110 : 300))
             outline.layer.borderColor = (active ? UIColor.systemBlue : UIColor.separator).cgColor
-            tile.addSubview(caption)
-            tile.addSubview(outline)
+            inner.addSubview(caption)
+            inner.addSubview(outline)
             tiles[display.id] = tile
             labels[display.id] = [caption, outline]
             if active { self.active = display.id }

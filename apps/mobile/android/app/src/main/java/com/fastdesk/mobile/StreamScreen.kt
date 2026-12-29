@@ -405,6 +405,7 @@ fun StreamScreen(
     var reconnecting by remember { mutableStateOf(false) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var overview by remember { mutableStateOf<OverviewStage?>(null) }
+    var displaySnapshot by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var primaryTexture by remember { mutableStateOf<TextureView?>(null) }
     var switchingDisplay by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
@@ -888,7 +889,12 @@ fun StreamScreen(
         } else null to null
     }
     val indicator = with(density) { (navBottom - navSpace).toDp().value }
-    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(
+    fun dockFor(
+        folded: Boolean,
+        typing: Boolean = false,
+        showAllDisplays: Boolean = false,
+        avoidTopTrailing: Boolean = false
+    ) = DockLayout(
         width = rootSizePx.width / density.density,
         height = rootSizePx.height / density.density,
         landscape = landscape,
@@ -902,7 +908,9 @@ fun StreamScreen(
         cutoutBottom = cutoutBottomDp,
         rightScrollBezel = options.touchMode == TouchControlMode.FULL_TRACKPAD,
         orbXFraction = dockOrbXFraction.takeIf { it >= 0f },
-        orbYFraction = dockOrbYFraction.takeIf { it >= 0f }
+        orbYFraction = dockOrbYFraction.takeIf { it >= 0f },
+        showAllDisplays = showAllDisplays,
+        avoidTopTrailing = avoidTopTrailing
     )
 
     // The size to ask for uses the unfolded bar, so that folding it never changes the resolution of the computer.
@@ -2760,6 +2768,58 @@ fun StreamScreen(
                     }
                 }
             }
+            val canShowAllDisplays = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+                (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
+            val allDisplaysRect = if (canShowAllDisplays && panel == null && overview == null && !keyboardVisible) {
+                dockFor(
+                    folded = dockFolded,
+                    typing = keyboardVisible,
+                    showAllDisplays = true,
+                    avoidTopTrailing = micActive
+                ).allDisplays
+            } else {
+                null
+            }
+            allDisplaysRect?.let { all ->
+                val label = words("全部显示器", "All displays")
+                Box(
+                    modifier = Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .offset(x = all.left.dp, y = all.top.dp)
+                        .size(all.width.dp, all.height.dp)
+                        .zIndex(20f)
+                        .remoteSurface(CircleShape)
+                        .clickable(role = Role.Button) {
+                            rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            releaseTouches()
+                            panel = null
+                            scope.launch {
+                                val fresh = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        NativeCore.json.decodeFromString(
+                                            CoreDisplaysSnapshotResp.serializer(),
+                                            NativeCore.coreGetDisplays()
+                                        )
+                                    }.getOrNull()
+                                }?.takeIf { it.ok }
+                                if (fresh != null) displaySnapshot = fresh
+                                val snap = fresh ?: displaySnapshot
+                                if (snap != null && snap.visibleDisplays.size > 1) {
+                                    overview = OverviewStage(snap)
+                                }
+                            }
+                        }
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.GridView,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             val expandedDock = dockFor(folded = false, typing = keyboardVisible)
             StreamControls(
                 dock = dock,
@@ -2875,7 +2935,19 @@ fun StreamScreen(
             }
         }
 
-        LaunchedEffect(streamGeneration, pictureReady) { overview = null }
+        LaunchedEffect(pictureReady, streamGeneration, isCoreEngine, streamStatus?.activeDisplayId, options.displayMode) {
+        if (!pictureReady || !isCoreEngine || streamGeneration == 0L) {
+            displaySnapshot = null
+            return@LaunchedEffect
+        }
+        val next = withContext(Dispatchers.IO) {
+            runCatching {
+                NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays())
+            }.getOrNull()
+        }
+        if (next?.ok == true) displaySnapshot = next
+    }
+    LaunchedEffect(streamGeneration, pictureReady) { overview = null }
         LaunchedEffect(streamStatus?.activeDisplayId) { if (overview?.leaving != true) overview = null }
         overview?.let { stage ->
             BackHandler { closeOverview() }

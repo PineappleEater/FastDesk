@@ -737,6 +737,8 @@ struct FdMacDisplayInfo {
     int left;
     int top;
     int is_primary;
+    int bounds_width;
+    int bounds_height;
 };
 
 int fd_host_mac_list_displays(struct FdMacDisplayInfo *out_arr, int max_count) {
@@ -770,8 +772,10 @@ int fd_host_mac_list_displays(struct FdMacDisplayInfo *out_arr, int max_count) {
         dst->width = pw;
         dst->height = ph;
         dst->fps = (rr >= 24.0 && rr <= 240.0) ? (int)(rr + 0.5) : 60;
-        dst->left = (int)b.origin.x;
-        dst->top = (int)b.origin.y;
+        dst->left = (int)llround(b.origin.x);
+        dst->top = (int)llround(b.origin.y);
+        dst->bounds_width = (int)llround(b.size.width);
+        dst->bounds_height = (int)llround(b.size.height);
         dst->is_primary = (did == mainId) ? 1 : 0;
         if (did == mainId) {
             snprintf(dst->name, sizeof(dst->name), "主显示器");

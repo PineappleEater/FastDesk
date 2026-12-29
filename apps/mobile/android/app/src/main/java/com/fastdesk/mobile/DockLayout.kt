@@ -22,7 +22,10 @@ internal class DockLayout(
     cutoutBottom: Float? = null,
     rightScrollBezel: Boolean = false,
     orbXFraction: Float? = null,
-    orbYFraction: Float? = null
+    orbYFraction: Float? = null,
+    top: Float = 0f,
+    showAllDisplays: Boolean = false,
+    avoidTopTrailing: Boolean = false
 ) {
     /** The five-button strip: horizontal in portrait, vertical (top-to-bottom) in landscape. */
     val bar: Rect?
@@ -32,6 +35,8 @@ internal class DockLayout(
     val rightScroll: Rect?
     /** Collapse button above [bar] when expanded, or resolved orb frame when folded. Landscape only. */
     val fold: Rect?
+    /** Convenient corner button opening the All Displays overview when multiple displays are enabled. */
+    val allDisplays: Rect?
     /** Left and right black bezel widths (constant across [folded] and orb positions). */
     val leftBezel: Float
     val rightBezel: Float
@@ -52,6 +57,7 @@ internal class DockLayout(
                 leftKey = null
                 rightScroll = null
                 fold = null
+                allDisplays = null
                 leftBezel = 0f
                 rightBezel = 0f
                 canvas = all
@@ -72,6 +78,13 @@ internal class DockLayout(
                 canvas = Rect(0f, 0f, w, (y - GAP).coerceAtLeast(1f))
                 panel = Rect((w - wide) / 2f, 12f, (w + wide) / 2f, (y - GAP).coerceAtLeast(13f))
                 cutoutRect = null
+                allDisplays = if (showAllDisplays) {
+                    val topY = maxOf(top, 8f) + 6f
+                    val x = maxOf(10f, w - 10f - ORB_SIZE - (if (avoidTopTrailing) 44f else 0f))
+                    Rect(x, topY, x + ORB_SIZE, topY + ORB_SIZE)
+                } else {
+                    null
+                }
             }
             else -> {
                 val cutoutDepth = maxOf(housingLeft, housingRight)
@@ -180,6 +193,41 @@ internal class DockLayout(
 
                 fold = foldFrame
                 bar = if (folded) null else barFrame
+
+                allDisplays = if (showAllDisplays) {
+                    val rightRawX = if (rb >= ORB_SIZE + 4f) w - rb + (rb - ORB_SIZE) * 0.5f else w - EDGE_PAD - ORB_SIZE
+                    val leftRawX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
+                    val topY = maxOf(top, TOP_PAD)
+                    val rightCand = resolveOrbOrigin(rightRawX, topY, w, h, bottom, cutout)
+                    val leftCand = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout)
+                    val rightLowerCand = resolveOrbOrigin(rightCand.x, rightCand.y + ORB_SIZE + 46f, w, h, bottom, cutout)
+                    fun isClear(origin: Offset): Boolean {
+                        val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + ORB_SIZE)
+                        if (rect.overlaps(foldFrame)) return false
+                        if (!folded && rect.overlaps(barFrame)) return false
+                        if (cutout != null && rect.overlaps(cutout)) return false
+                        return true
+                    }
+                    val chosen = when {
+                        !avoidTopTrailing && isClear(rightCand) -> rightCand
+                        isClear(leftCand) -> leftCand
+                        isClear(rightLowerCand) -> rightLowerCand
+                        isClear(rightCand) -> rightCand
+                        else -> {
+                            val clearY = maxOf(foldFrame.bottom, if (folded) foldFrame.bottom else barFrame.bottom) + 6f
+                            val belowFold = resolveOrbOrigin(rightCand.x, clearY, w, h, bottom, cutout)
+                            if (isClear(belowFold)) {
+                                belowFold
+                            } else {
+                                val bottomRight = resolveOrbOrigin(rightCand.x, bounds.maxY, w, h, bottom, cutout)
+                                if (isClear(bottomRight)) bottomRight else resolveOrbOrigin(leftCand.x, bounds.maxY, w, h, bottom, cutout)
+                            }
+                        }
+                    }
+                    Rect(chosen.x, chosen.y, chosen.x + ORB_SIZE, chosen.y + ORB_SIZE)
+                } else {
+                    null
+                }
             }
         }
     }

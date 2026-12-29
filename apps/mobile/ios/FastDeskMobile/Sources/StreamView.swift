@@ -1284,6 +1284,11 @@ struct StreamView: View {
         return mobileRouteLabel(mode: activeLinkMode, rttMs: rtt > 0 ? rtt : nil)
     }
 
+    private var canShowAllDisplays: Bool {
+        streamHasVideo && streamStatus?.isCoreEngine == true && activeLinkMode != "guest"
+            && (displayChoices?.visibleDisplays.count ?? 0) > 1
+    }
+
     /// The window without a keyboard, and the desktop size to ask for, use the unfolded bar,
     /// so that folding it never changes the resolution of the computer.
     private func dock(in size: CGSize, landscape: Bool, edges: EdgeInsets, folded: Bool = false, typing: Bool = false) -> DockLayout {
@@ -1299,7 +1304,10 @@ struct StreamView: View {
             orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
             orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
             folded: folded,
-            typing: typing
+            typing: typing,
+            top: edges.top,
+            showAllDisplays: canShowAllDisplays,
+            avoidTopTrailing: micActive
         )
     }
 
@@ -1556,6 +1564,30 @@ struct StreamView: View {
                 )
                 .modifier(Placed(scrollBezel))
                 .allowsHitTesting(panel == nil)
+            }
+            if streamHasVideo, panel == nil, !showingOverview, let allRect = dock.allDisplays {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    releaseInputState()
+                    if let fresh = RustCoreBridge.coreGetDisplays(), fresh.ok {
+                        displayChoices = fresh
+                    }
+                    if (displayChoices?.visibleDisplays.count ?? 0) > 1 {
+                        showingOverview = true
+                    }
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: allRect.width, height: allRect.height)
+                        .remoteSurface(Circle(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(Placed(allRect))
+                .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
+                .accessibilityIdentifier("stream.allDisplays")
             }
             if !landscape {
                 if let bar = dock.bar {
@@ -1859,6 +1891,12 @@ struct StreamView: View {
             options.touchMode = TouchControlMode(rawValue: savedTouchMode) ?? .directTouch
         }
         .task(id: resizeKey) { await syncDesktopSize() }
+        .task(id: "\(streamHasVideo)-\(streamGeneration)-\(streamStatus?.active_display_id ?? "")-\(options.displayMode.rawValue)") {
+            guard streamHasVideo, streamStatus?.isCoreEngine == true else { return }
+            if let next = RustCoreBridge.coreGetDisplays(), next.ok {
+                displayChoices = next
+            }
+        }
         .task(id: streamRetryToken) {
             await runStream(retryToken: streamRetryToken)
         }

@@ -88,6 +88,8 @@ struct FdMacDisplayInfo {
     left: i32,
     top: i32,
     is_primary: i32,
+    bounds_width: i32,
+    bounds_height: i32,
 }
 
 #[cfg(target_os = "macos")]
@@ -102,6 +104,8 @@ impl Default for FdMacDisplayInfo {
             left: 0,
             top: 0,
             is_primary: 0,
+            bounds_width: 0,
+            bounds_height: 0,
         }
     }
 }
@@ -262,6 +266,8 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
             .collect();
         let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
         let is_virtual = vdisp_id != 0 && item.display_id == vdisp_id;
+        let width = item.width.max(320) as u32;
+        let height = item.height.max(240) as u32;
         out.push(RemoteDisplayInfo {
             id: format!("cg:{}", item.display_id),
             name: if is_virtual {
@@ -271,11 +277,13 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
             } else {
                 raw_name
             },
-            width: item.width.max(320) as u32,
-            height: item.height.max(240) as u32,
+            width,
+            height,
             fps: item.fps.clamp(30, 240) as u32,
             left: item.left,
             top: item.top,
+            bounds_width: if item.bounds_width > 0 { item.bounds_width as u32 } else { width },
+            bounds_height: if item.bounds_height > 0 { item.bounds_height as u32 } else { height },
             is_primary: item.is_primary != 0,
             is_virtual,
             enabled: true,
@@ -296,6 +304,8 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
                 .map(|&c| c as u8)
                 .collect();
             let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
+            let width = item.width.max(320) as u32;
+            let height = item.height.max(240) as u32;
             out.push(RemoteDisplayInfo {
                 id: sid,
                 name: if raw_name.is_empty() {
@@ -303,11 +313,13 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
                 } else {
                     raw_name
                 },
-                width: item.width.max(320) as u32,
-                height: item.height.max(240) as u32,
+                width,
+                height,
                 fps: item.fps.clamp(30, 240) as u32,
                 left: item.left,
                 top: item.top,
+                bounds_width: if item.bounds_width > 0 { item.bounds_width as u32 } else { width },
+                bounds_height: if item.bounds_height > 0 { item.bounds_height as u32 } else { height },
                 is_primary: item.is_primary != 0,
                 is_virtual: false,
                 enabled: false,

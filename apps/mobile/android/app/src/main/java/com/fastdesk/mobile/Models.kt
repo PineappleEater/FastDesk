@@ -370,6 +370,8 @@ data class RemoteDisplayInfo(
     val fps: Int = 60,
     val left: Int = 0,
     val top: Int = 0,
+    val bounds_width: Int = 0,
+    val bounds_height: Int = 0,
     val is_primary: Boolean = false,
     val is_virtual: Boolean = false,
     val enabled: Boolean = true

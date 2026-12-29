@@ -6,8 +6,13 @@ All notable changes to FastDesk are documented in this file.
 
 ## [0.3.31] - 2026-12-29
 
+### Added
+
+- Added a convenient corner **All displays** button across phones, foldables, and tablets on iOS, iPadOS, and Android (using each platform's existing All Displays icon, automatically avoiding notches/Dynamic Island, the floating orb, expanded controls, and the live microphone badge).
+
 ### Fixed
 
+- Fixed **All displays** arrangement and relative proportions by adding backward-compatible `bounds_width` / `bounds_height` fields to `RemoteDisplayInfo` across protocol and macOS/Windows hosts (eliminating the macOS 2× Retina pixel vs logical origin overlap), with an automatic 2× overlap-resolving fallback for legacy macOS hosts.
 - Restored smooth, laptop-like two-finger scroll inertia on the landscape right scroll bezel and right-edge scroll strip across iOS and Android:
   - Added a raw 120 Hz coalesced-touch `ScrollVelocityTracker` on iOS so sibling scroll bezels report accurate release velocity (with 65 ms pause damping, mid-stroke direction reversal handling, and consecutive flick velocity carry-over).
   - Wired Android's `onScrollStrip` into `ScrollMomentum`, adopted native Android scroll friction, and added same-direction consecutive flick velocity carry-over.

@@ -440,6 +440,8 @@ struct RemoteDisplayInfo: Codable, Identifiable, Equatable {
     var fps: UInt32
     var left: Int32
     var top: Int32
+    var bounds_width: UInt32?
+    var bounds_height: UInt32?
     var is_primary: Bool
     var is_virtual: Bool
     var enabled: Bool?

@@ -194,6 +194,10 @@ pub struct RemoteDisplayInfo {
     pub fps: u32,
     pub left: i32,
     pub top: i32,
+    #[serde(default)]
+    pub bounds_width: u32,
+    #[serde(default)]
+    pub bounds_height: u32,
     pub is_primary: bool,
     pub is_virtual: bool,
     #[serde(default = "default_true")]

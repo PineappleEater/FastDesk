@@ -246,6 +246,8 @@ export interface RemoteDisplayInfo {
   fps: number;
   left: number;
   top: number;
+  bounds_width?: number;
+  bounds_height?: number;
   is_primary: boolean;
   is_virtual: boolean;
   enabled?: boolean;

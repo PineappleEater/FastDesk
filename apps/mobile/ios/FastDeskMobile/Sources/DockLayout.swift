@@ -22,6 +22,8 @@ struct DockLayout {
     let canvas: CGRect
     /// The area a panel may use. Above `bar` in portrait; beside the expanded vertical bar in landscape.
     let panel: CGRect
+    /// Convenient corner button opening the All Displays overview when multiple displays are enabled.
+    let allDisplays: CGRect?
     /// Camera / Dynamic Island / notch exclusion rect in landscape, if present.
     let cutoutRect: CGRect?
 
@@ -154,7 +156,8 @@ struct DockLayout {
          mouseKey: Bool = false, folded: Bool = false, typing: Bool = false) {
         self.init(in: size, landscape: landscape, housingLeft: housing, housingRight: 0,
                   cutoutBand: nil, bottom: bottom, mouseKey: mouseKey, rightScrollBezel: false,
-                  orbXFraction: nil, orbYFraction: nil, folded: folded, typing: typing)
+                  orbXFraction: nil, orbYFraction: nil, folded: folded, typing: typing,
+                  top: 0, showAllDisplays: false, avoidTopTrailing: false)
     }
 
     /// `housingLeft` / `housingRight` report the physical cutout depth on each side in landscape.
@@ -162,13 +165,14 @@ struct DockLayout {
          cutoutBand: ClosedRange<CGFloat>? = nil, bottom: CGFloat = 0,
          mouseKey: Bool = false, rightScrollBezel: Bool = false,
          orbXFraction: CGFloat? = nil, orbYFraction: CGFloat? = nil,
-         folded: Bool = false, typing: Bool = false) {
+         folded: Bool = false, typing: Bool = false,
+         top: CGFloat = 0, showAllDisplays: Bool = false, avoidTopTrailing: Bool = false) {
         let gap = Self.gap
         let w = max(1, size.width)
         let h = max(1, size.height)
         let all = CGRect(x: 0, y: 0, width: w, height: h)
         guard !typing else {
-            (bar, leftKey, rightScroll, fold) = (nil, nil, nil, nil)
+            (bar, leftKey, rightScroll, fold, allDisplays) = (nil, nil, nil, nil, nil)
             (leftBezel, rightBezel) = (0, 0)
             (canvas, panel, cutoutRect) = (all, all, nil)
             return
@@ -183,6 +187,14 @@ struct DockLayout {
             canvas = CGRect(x: 0, y: 0, width: w, height: max(1, y - gap))
             let wide = max(1, min(w - 24, 420))
             panel = CGRect(x: (w - wide) / 2, y: 12, width: wide, height: max(1, y - gap - 12))
+            if showAllDisplays {
+                let orb = Self.orbSize
+                let topY = max(top, 8) + 6
+                let x = max(10, w - 10 - orb - (avoidTopTrailing ? 44 : 0))
+                allDisplays = CGRect(x: x, y: topY, width: orb, height: orb)
+            } else {
+                allDisplays = nil
+            }
             return
         }
 
@@ -293,5 +305,174 @@ struct DockLayout {
 
         fold = foldFrame
         bar = folded ? nil : barFrame
+
+        if showAllDisplays {
+            let rightRawX = rb >= orb + 4 ? (w - rb + (rb - orb) * 0.5) : (w - Self.edgePad - orb)
+            let leftRawX = lb >= orb + 4 ? (lb - orb) * 0.5 : Self.edgePad
+            let topY = max(top, Self.topPad)
+            let rightCand = Self.resolveOrbOrigin(rawX: rightRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout)
+            let leftCand = Self.resolveOrbOrigin(rawX: leftRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout)
+            let rightLowerCand = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: rightCand.y + orb + 46,
+                                                       in: all.size, bottom: bottom, cutoutRect: cutout)
+            let isClear: (CGPoint) -> Bool = { origin in
+                let rect = CGRect(x: origin.x, y: origin.y, width: orb, height: orb)
+                if rect.intersects(foldFrame) { return false }
+                if !folded && rect.intersects(barFrame) { return false }
+                if let cutout, rect.intersects(cutout) { return false }
+                return true
+            }
+            let chosen: CGPoint
+            if !avoidTopTrailing && isClear(rightCand) {
+                chosen = rightCand
+            } else if isClear(leftCand) {
+                chosen = leftCand
+            } else if isClear(rightLowerCand) {
+                chosen = rightLowerCand
+            } else if isClear(rightCand) {
+                chosen = rightCand
+            } else {
+                let clearY = max(foldFrame.maxY, folded ? foldFrame.maxY : barFrame.maxY) + 6
+                let belowFold = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: clearY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                if isClear(belowFold) {
+                    chosen = belowFold
+                } else {
+                    let bottomRight = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                    chosen = isClear(bottomRight) ? bottomRight : Self.resolveOrbOrigin(rawX: leftCand.x, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                }
+            }
+            allDisplays = CGRect(x: chosen.x, y: chosen.y, width: orb, height: orb)
+        } else {
+            allDisplays = nil
+        }
+    }
+}
+
+/// Computes true relative arrangement and proportions for the All Displays board.
+/// Uses OS-provided logical bounds (`boundsWidth`/`boundsHeight`) whenever available, and falls back
+/// to resolving mixed Retina 2x pixel vs logical origin coordinates on legacy macOS hosts.
+struct DisplayRectInput: Equatable {
+    let id: String
+    let left: CGFloat
+    let top: CGFloat
+    let width: CGFloat
+    let height: CGFloat
+    let boundsWidth: CGFloat
+    let boundsHeight: CGFloat
+}
+
+struct DisplayBoardPlacement: Equatable {
+    let desktop: CGRect
+    let rects: [String: CGRect]
+}
+
+enum DisplayBoardLayout {
+    static func resolve(_ inputs: [DisplayRectInput]) -> DisplayBoardPlacement {
+        guard !inputs.isEmpty else { return DisplayBoardPlacement(desktop: .zero, rects: [:]) }
+
+        if inputs.allSatisfy({ $0.boundsWidth > 0 && $0.boundsHeight > 0 }) {
+            var map: [String: CGRect] = [:]
+            var union = CGRect.null
+            for item in inputs {
+                let r = CGRect(x: item.left, y: item.top, width: item.boundsWidth, height: item.boundsHeight)
+                map[item.id] = r
+                union = union.union(r)
+            }
+            return DisplayBoardPlacement(desktop: union, rects: map)
+        }
+
+        let raw = inputs.map { CGRect(x: $0.left, y: $0.top, width: $0.width, height: $0.height) }
+        if !hasSignificantOverlap(raw) {
+            return makePlacement(inputs: inputs, rects: raw)
+        }
+
+        let eligible = inputs.indices.filter { max(inputs[$0].width, inputs[$0].height) >= 1600 }
+        var bestRects = raw
+        var bestScore = score(raw, twoXCount: 0)
+
+        if eligible.count <= 8 {
+            let combos = 1 << eligible.count
+            for mask in 1..<combos {
+                var cand = raw
+                var twoX = 0
+                for (bit, idx) in eligible.enumerated() where (mask & (1 << bit)) != 0 {
+                    let item = inputs[idx]
+                    cand[idx] = CGRect(x: item.left, y: item.top, width: item.width * 0.5, height: item.height * 0.5)
+                    twoX += 1
+                }
+                let s = score(cand, twoXCount: twoX)
+                if isBetter(s, than: bestScore) {
+                    bestScore = s
+                    bestRects = cand
+                }
+            }
+        } else {
+            var cand = raw
+            var twoX = 0
+            for idx in eligible {
+                let item = inputs[idx]
+                var trial = cand
+                trial[idx] = CGRect(x: item.left, y: item.top, width: item.width * 0.5, height: item.height * 0.5)
+                let s = score(trial, twoXCount: twoX + 1)
+                if isBetter(s, than: bestScore) {
+                    cand = trial
+                    bestScore = s
+                    bestRects = trial
+                    twoX += 1
+                }
+            }
+        }
+        return makePlacement(inputs: inputs, rects: bestRects)
+    }
+
+    private static func makePlacement(inputs: [DisplayRectInput], rects: [CGRect]) -> DisplayBoardPlacement {
+        var map: [String: CGRect] = [:]
+        var union = CGRect.null
+        for (item, r) in zip(inputs, rects) {
+            map[item.id] = r
+            union = union.union(r)
+        }
+        return DisplayBoardPlacement(desktop: union, rects: map)
+    }
+
+    private static func overlapArea(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let ox = max(0, min(a.maxX, b.maxX) - max(a.minX, b.minX))
+        let oy = max(0, min(a.maxY, b.maxY) - max(a.minY, b.minY))
+        return ox * oy
+    }
+
+    private static func hasSignificantOverlap(_ rects: [CGRect]) -> Bool {
+        for i in 0..<rects.count {
+            for j in (i + 1)..<rects.count {
+                let area = overlapArea(rects[i], rects[j])
+                let smaller = min(rects[i].width * rects[i].height, rects[j].width * rects[j].height)
+                if smaller > 0 && area > smaller * 0.01 { return true }
+            }
+        }
+        return false
+    }
+
+    private static func score(_ rects: [CGRect], twoXCount: Int) -> (overlap: CGFloat, touches: Int, twoX: Int) {
+        var totalOverlap: CGFloat = 0
+        var touches = 0
+        for i in 0..<rects.count {
+            for j in (i + 1)..<rects.count {
+                let a = rects[i], b = rects[j]
+                totalOverlap += overlapArea(a, b)
+                let vOverlap = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+                let hOverlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
+                if (vOverlap > 0 && (abs(a.maxX - b.minX) <= 4 || abs(b.maxX - a.minX) <= 4))
+                    || (hOverlap > 0 && (abs(a.maxY - b.minY) <= 4 || abs(b.maxY - a.minY) <= 4)) {
+                    touches += 1
+                }
+            }
+        }
+        return (totalOverlap, touches, twoXCount)
+    }
+
+    private static func isBetter(_ a: (overlap: CGFloat, touches: Int, twoX: Int),
+                                 than b: (overlap: CGFloat, touches: Int, twoX: Int)) -> Bool {
+        if abs(a.overlap - b.overlap) > 1.0 { return a.overlap < b.overlap }
+        if a.touches != b.touches { return a.touches > b.touches }
+        return a.twoX < b.twoX
     }
 }

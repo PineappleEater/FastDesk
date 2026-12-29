@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ZoomOutMap
@@ -24,6 +25,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -50,6 +52,130 @@ import kotlin.math.roundToInt
 
 internal val CoreDisplaysSnapshotResp.visibleDisplays: List<RemoteDisplayInfo>
     get() = displays.filter { it.enabled && it.id.isNotEmpty() && it.width > 0 && it.height > 0 }
+
+internal data class DisplayBoardPlacement(val desktop: Rect, val rects: Map<String, Rect>)
+
+/** Computes true relative arrangement and proportions for the All Displays board.
+ * Uses OS-provided logical bounds (`bounds_width`/`bounds_height`) when available, and falls back
+ * to resolving mixed Retina 2x pixel vs logical origin coordinates on legacy macOS hosts. */
+internal object DisplayBoardLayout {
+    fun resolve(displays: List<RemoteDisplayInfo>): DisplayBoardPlacement {
+        if (displays.isEmpty()) return DisplayBoardPlacement(Rect.Zero, emptyMap())
+
+        if (displays.all { it.bounds_width > 0 && it.bounds_height > 0 }) {
+            return makePlacement(displays, displays.map {
+                Rect(it.left.toFloat(), it.top.toFloat(), it.left.toFloat() + it.bounds_width, it.top.toFloat() + it.bounds_height)
+            })
+        }
+
+        val raw = displays.map {
+            Rect(it.left.toFloat(), it.top.toFloat(), it.left.toFloat() + it.width, it.top.toFloat() + it.height)
+        }
+        if (!hasSignificantOverlap(raw)) return makePlacement(displays, raw)
+
+        val eligible = displays.indices.filter { maxOf(displays[it].width, displays[it].height) >= 1600 }
+        var bestRects = raw
+        var bestScore = score(raw, twoXCount = 0)
+
+        if (eligible.size <= 8) {
+            val combos = 1 shl eligible.size
+            for (mask in 1 until combos) {
+                val cand = raw.toMutableList()
+                var twoX = 0
+                for ((bit, idx) in eligible.withIndex()) {
+                    if ((mask and (1 shl bit)) != 0) {
+                        val d = displays[idx]
+                        cand[idx] = Rect(d.left.toFloat(), d.top.toFloat(), d.left.toFloat() + d.width * 0.5f, d.top.toFloat() + d.height * 0.5f)
+                        twoX++
+                    }
+                }
+                val s = score(cand, twoX)
+                if (isBetter(s, bestScore)) {
+                    bestScore = s
+                    bestRects = cand
+                }
+            }
+        } else {
+            val cand = raw.toMutableList()
+            var twoX = 0
+            for (idx in eligible) {
+                val d = displays[idx]
+                val trial = cand.toMutableList()
+                trial[idx] = Rect(d.left.toFloat(), d.top.toFloat(), d.left.toFloat() + d.width * 0.5f, d.top.toFloat() + d.height * 0.5f)
+                val s = score(trial, twoX + 1)
+                if (isBetter(s, bestScore)) {
+                    cand[idx] = trial[idx]
+                    bestScore = s
+                    bestRects = trial
+                    twoX++
+                }
+            }
+        }
+        return makePlacement(displays, bestRects)
+    }
+
+    private fun makePlacement(displays: List<RemoteDisplayInfo>, rects: List<Rect>): DisplayBoardPlacement {
+        val map = LinkedHashMap<String, Rect>(displays.size)
+        var left = Float.POSITIVE_INFINITY
+        var top = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        var bottom = Float.NEGATIVE_INFINITY
+        for (i in displays.indices) {
+            val r = rects[i]
+            map[displays[i].id] = r
+            left = minOf(left, r.left)
+            top = minOf(top, r.top)
+            right = maxOf(right, r.right)
+            bottom = maxOf(bottom, r.bottom)
+        }
+        return DisplayBoardPlacement(Rect(left, top, right, bottom), map)
+    }
+
+    private fun overlapArea(a: Rect, b: Rect): Float {
+        val ox = maxOf(0f, minOf(a.right, b.right) - maxOf(a.left, b.left))
+        val oy = maxOf(0f, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+        return ox * oy
+    }
+
+    private fun hasSignificantOverlap(rects: List<Rect>): Boolean {
+        for (i in rects.indices) {
+            for (j in i + 1 until rects.size) {
+                val area = overlapArea(rects[i], rects[j])
+                val smaller = minOf(rects[i].width * rects[i].height, rects[j].width * rects[j].height)
+                if (smaller > 0f && area > smaller * 0.01f) return true
+            }
+        }
+        return false
+    }
+
+    private data class Score(val overlap: Float, val touches: Int, val twoX: Int)
+
+    private fun score(rects: List<Rect>, twoXCount: Int): Score {
+        var totalOverlap = 0f
+        var touches = 0
+        for (i in rects.indices) {
+            for (j in i + 1 until rects.size) {
+                val a = rects[i]
+                val b = rects[j]
+                totalOverlap += overlapArea(a, b)
+                val vOverlap = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+                val hOverlap = minOf(a.right, b.right) - maxOf(a.left, b.left)
+                if ((vOverlap > 0f && (kotlin.math.abs(a.right - b.left) <= 4f || kotlin.math.abs(b.right - a.left) <= 4f)) ||
+                    (hOverlap > 0f && (kotlin.math.abs(a.bottom - b.top) <= 4f || kotlin.math.abs(b.bottom - a.top) <= 4f))
+                ) {
+                    touches++
+                }
+            }
+        }
+        return Score(totalOverlap, touches, twoXCount)
+    }
+
+    private fun isBetter(a: Score, b: Score): Boolean {
+        if (kotlin.math.abs(a.overlap - b.overlap) > 1f) return a.overlap < b.overlap
+        if (a.touches != b.touches) return a.touches > b.touches
+        return a.twoX < b.twoX
+    }
+}
 
 /** Moves between one display and the board of all displays. The picture on screen shrinks into its
  * place on the board, and the chosen one grows back out of it. */
@@ -84,10 +210,11 @@ internal fun DisplayOverview(
 ) {
     val snapshot = stage.snapshot
     val screens = remember(snapshot) { snapshot.visibleDisplays }
-    val left = screens.minOf { it.left.toFloat() }
-    val top = screens.minOf { it.top.toFloat() }
-    val width = screens.maxOf { it.left.toFloat() + it.width } - left
-    val height = screens.maxOf { it.top.toFloat() + it.height } - top
+    val placement = remember(screens) { DisplayBoardLayout.resolve(screens) }
+    val left = placement.desktop.left
+    val top = placement.desktop.top
+    val width = placement.desktop.width.coerceAtLeast(1f)
+    val height = placement.desktop.height.coerceAtLeast(1f)
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var windowAt by remember { mutableStateOf(Offset.Zero) }
@@ -149,14 +276,17 @@ internal fun DisplayOverview(
                 var scale = zoom
                 var move = pan
                 if (p != 1f && one != null && at != null) {
-                    // Where the board has to be for this tile to lie exactly over the picture.
-                    val goal = picture(one).translate(windowAt - at)
-                    val full = goal.width / (one.width * fit)
-                    val tile = Offset((one.left - left + one.width / 2f - width / 2) * fit,
-                        (one.top - top + one.height / 2f - height / 2) * fit)
-                    val start = goal.center - center - tile * full
-                    scale = full + (zoom - full) * p
-                    move = start + (pan - start) * p
+                    val oneRect = placement.rects[one.id]
+                    if (oneRect != null && oneRect.width > 0f) {
+                        // Where the board has to be for this tile to lie exactly over the picture.
+                        val goal = picture(one).translate(windowAt - at)
+                        val full = goal.width / (oneRect.width * fit)
+                        val tile = Offset((oneRect.left - left + oneRect.width / 2f - width / 2f) * fit,
+                            (oneRect.top - top + oneRect.height / 2f - height / 2f) * fit)
+                        val start = goal.center - center - tile * full
+                        scale = full + (zoom - full) * p
+                        move = start + (pan - start) * p
+                    }
                 }
                 alpha = if (at == null) 0f else 1f
                 scaleX = scale
@@ -165,15 +295,19 @@ internal fun DisplayOverview(
                 translationY = move.y
             }) {
                 for (screen in screens) key(screen.id) {
+                    val screenRect = placement.rects[screen.id] ?: continue
                     val active = screen.id == snapshot.active_display_id
-                    val x = (w - width * fit) / 2 + (screen.left - left) * fit
-                    val y = (h - height * fit) / 2 + (screen.top - top) * fit
-                    val tileWidth = with(density) { (screen.width * fit).toDp() }
-                    val tileHeight = with(density) { (screen.height * fit).toDp() }
+                    val x = (w - width * fit) / 2 + (screenRect.left - left) * fit
+                    val y = (h - height * fit) / 2 + (screenRect.top - top) * fit
+                    val tileWidth = with(density) { (screenRect.width * fit).toDp() }
+                    val tileHeight = with(density) { (screenRect.height * fit).toDp() }
                     val shown = stage.shown == screen.id
+                    val tileShape = RoundedCornerShape(4.dp)
                     Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
                         .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
-                        .size(tileWidth, tileHeight).clipToBounds()
+                        .size(tileWidth, tileHeight)
+                        .padding(if (moving && shown) 0.dp else 2.dp)
+                        .clip(tileShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .clickable(enabled = !stage.leaving) { select(screen) }) {
                         if (active) PrimaryMonitor(primary, moving && shown)
@@ -181,7 +315,7 @@ internal fun DisplayOverview(
                         // The outline and the name only belong to the board.
                         Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
                             .border(if (active) 2.dp else 1.dp,
-                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
+                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, tileShape))
                         Text(screen.name.ifBlank { screen.id },
                             Modifier.align(Alignment.BottomStart).graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.background(Color.Black.copy(alpha = .65f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),

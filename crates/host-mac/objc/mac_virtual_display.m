@@ -20,6 +20,8 @@ struct FdMacDisplayInfo {
     int left;
     int top;
     int is_primary;
+    int bounds_width;
+    int bounds_height;
 };
 
 @protocol FdVDispDescriptor
@@ -391,6 +393,8 @@ int fd_host_mac_vdisplay_saved_physical(struct FdMacDisplayInfo *out_arr, int ma
         dst->fps = b->fps;
         dst->left = b->left;
         dst->top = b->top;
+        dst->bounds_width = b->logical_w > 0 ? b->logical_w : b->width;
+        dst->bounds_height = b->logical_h > 0 ? b->logical_h : b->height;
         dst->is_primary = b->is_primary;
         if (b->is_primary) {
             snprintf(dst->name, sizeof(dst->name), "主显示器");

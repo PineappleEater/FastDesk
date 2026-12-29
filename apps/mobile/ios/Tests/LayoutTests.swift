@@ -303,7 +303,104 @@ enum LayoutTests {
         precondition(abs(sBottom.y - DockLayout.orbBounds(in: islandSize, bottom: 21).maxY) < 0.01, "snap bottom: \(sBottom)")
 
         checkPictureTop()
+        checkAllDisplaysAndBoardLayout()
         print("Verified \(checks) dock layouts")
+    }
+
+    static func checkAllDisplaysAndBoardLayout() {
+        // 1. macOS Retina (1512×982 logical / 3024×1964 pixel) + external 27" (2560×1440 at 1512, -229)
+        let macLogical = DisplayBoardLayout.resolve([
+            DisplayRectInput(id: "mbp", left: 0, top: 0, width: 3024, height: 1964, boundsWidth: 1512, boundsHeight: 982),
+            DisplayRectInput(id: "ext", left: 1512, top: -229, width: 2560, height: 1440, boundsWidth: 2560, boundsHeight: 1440),
+        ])
+        let mbp = macLogical.rects["mbp"]!, ext = macLogical.rects["ext"]!
+        precondition(!mbp.intersects(ext), "mac logical displays must not overlap: \(mbp) vs \(ext)")
+        precondition(mbp.width == 1512 && mbp.height == 982)
+        precondition(ext.minX == 1512 && ext.minY == -229 && ext.width == 2560 && ext.height == 1440)
+        precondition(abs((ext.width / mbp.width) - (2560.0 / 1512.0)) < 0.0001)
+        precondition(macLogical.desktop == CGRect(x: 0, y: -229, width: 4072, height: 1440))
+
+        // 2. Portrait monitor next to landscape monitor
+        let mixed = DisplayBoardLayout.resolve([
+            DisplayRectInput(id: "land", left: 0, top: 0, width: 2560, height: 1440, boundsWidth: 2560, boundsHeight: 1440),
+            DisplayRectInput(id: "port", left: 2560, top: -240, width: 1080, height: 1920, boundsWidth: 1080, boundsHeight: 1920),
+        ])
+        let land = mixed.rects["land"]!, port = mixed.rects["port"]!
+        precondition(!land.intersects(port) && port.height > port.width && land.width > land.height)
+        precondition(port.minX == land.maxX && port.minY == -240)
+
+        // 3. Legacy macOS host (boundsWidth == 0, mixed logical origin + 2x physical pixels)
+        let legacyMac = DisplayBoardLayout.resolve([
+            DisplayRectInput(id: "mbp", left: 0, top: 0, width: 3024, height: 1964, boundsWidth: 0, boundsHeight: 0),
+            DisplayRectInput(id: "ext", left: 1512, top: 0, width: 2560, height: 1440, boundsWidth: 0, boundsHeight: 0),
+        ])
+        let lMbp = legacyMac.rects["mbp"]!, lExt = legacyMac.rects["ext"]!
+        precondition(!lMbp.intersects(lExt), "legacy mac fallback should eliminate overlap: \(lMbp) vs \(lExt)")
+        precondition(lMbp.width == 1512 && lMbp.height == 982 && lExt.width == 2560 && lExt.height == 1440)
+        precondition(abs((lMbp.width / lMbp.height) - (3024.0 / 1964.0)) < 0.0001)
+
+        // 4. Windows dual monitor (consistent pixel coords)
+        let winDual = DisplayBoardLayout.resolve([
+            DisplayRectInput(id: "w1", left: 0, top: 0, width: 2560, height: 1440, boundsWidth: 2560, boundsHeight: 1440),
+            DisplayRectInput(id: "w2", left: 2560, top: 0, width: 1920, height: 1080, boundsWidth: 1920, boundsHeight: 1080),
+        ])
+        precondition(winDual.rects["w1"] == CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        precondition(winDual.rects["w2"] == CGRect(x: 2560, y: 0, width: 1920, height: 1080))
+
+        // 5. Corner All Displays button collision-free across phones, foldables, and tablets
+        let geometries: [(CGSize, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (CGSize(width: 393, height: 852), 0, 0, 59, 34),     // iPhone portrait
+            (CGSize(width: 852, height: 393), 59, 0, 0, 21),     // iPhone Dynamic Island landscape
+            (CGSize(width: 956, height: 440), 0, 62, 0, 21),     // iPhone Pro Max landscape (island right)
+            (CGSize(width: 673, height: 841), 0, 0, 24, 20),     // Foldable inner portrait
+            (CGSize(width: 841, height: 673), 24, 0, 0, 20),     // Foldable inner landscape
+            (CGSize(width: 834, height: 1194), 0, 0, 24, 20),    // iPad portrait
+            (CGSize(width: 1194, height: 834), 0, 0, 24, 20),    // iPad landscape
+            (CGSize(width: 640, height: 360), 0, 0, 0, 0),       // Compact landscape phone
+        ]
+        var allBtnChecks = 0
+        for (size, hl, hr, top, bottom) in geometries {
+            let isLandscape = size.width > size.height
+            let frame = CGRect(origin: .zero, size: size)
+            for avoidTopTrailing in [false, true] {
+                if !isLandscape {
+                    let d = DockLayout(in: size, landscape: false, bottom: bottom, top: top,
+                                       showAllDisplays: true, avoidTopTrailing: avoidTopTrailing)
+                    let btn = d.allDisplays!
+                    precondition(frame.contains(btn), "portrait \(size) btn out of bounds: \(btn)")
+                    precondition(!btn.intersects(d.bar!), "portrait \(size) btn hits bar")
+                    if avoidTopTrailing {
+                        let base = DockLayout(in: size, landscape: false, bottom: bottom, top: top,
+                                              showAllDisplays: true, avoidTopTrailing: false).allDisplays!
+                        precondition(btn.maxX <= base.minX + 0.01, "portrait should shift left to clear mic pill")
+                    }
+                    allBtnChecks += 1
+                    continue
+                }
+                for orbPos: (CGFloat?, CGFloat?) in [(nil, nil), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+                    for folded in [true, false] {
+                        for rightScrollBezel in [false, true] {
+                            let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                               bottom: bottom, mouseKey: true, rightScrollBezel: rightScrollBezel,
+                                               orbXFraction: orbPos.0, orbYFraction: orbPos.1,
+                                               folded: folded, top: top, showAllDisplays: true,
+                                               avoidTopTrailing: avoidTopTrailing)
+                            let btn = d.allDisplays!
+                            precondition(frame.contains(btn), "landscape \(size) btn out of bounds: \(btn)")
+                            precondition(!btn.intersects(d.fold!), "landscape \(size) btn overlaps fold: \(btn) vs \(d.fold!)")
+                            if let bar = d.bar {
+                                precondition(!btn.intersects(bar), "landscape \(size) btn overlaps bar: \(btn) vs \(bar)")
+                            }
+                            if let cutout = d.cutoutRect {
+                                precondition(!btn.intersects(cutout), "landscape \(size) btn overlaps cutout: \(btn) vs \(cutout)")
+                            }
+                            allBtnChecks += 1
+                        }
+                    }
+                }
+            }
+        }
+        print("Verified DisplayBoardLayout and \(allBtnChecks) All Displays button placements")
     }
 
     static func checkPictureTop() {
