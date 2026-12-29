@@ -349,6 +349,300 @@ struct DockLayout {
             allDisplays = nil
         }
     }
+
+    /// Exact frame of slot `index` (0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard) inside `bar`.
+    func barItemRect(index: Int, landscape: Bool) -> CGRect? {
+        guard let bar, (0..<5).contains(index) else { return nil }
+        let inner = landscape ? bar.insetBy(dx: 0, dy: 4) : bar.insetBy(dx: 4, dy: 0)
+        guard inner.width > 0 && inner.height > 0 else { return nil }
+        if landscape {
+            let slotH = inner.height / 5
+            return CGRect(x: inner.minX, y: inner.minY + CGFloat(index) * slotH, width: inner.width, height: slotH)
+        } else {
+            let slotW = inner.width / 5
+            return CGRect(x: inner.minX + CGFloat(index) * slotW, y: inner.minY, width: slotW, height: inner.height)
+        }
+    }
+}
+
+/// Geometry of a curved Bezier callout arrow pointing from a tutorial card edge to a highlighted control.
+struct TutorialArrow: Equatable {
+    let from: CGPoint
+    let to: CGPoint
+    let bend: CGFloat
+
+    var controlPoint: CGPoint {
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        let len = max(1, hypot(dx, dy))
+        let nx = -dy / len
+        let ny = dx / len
+        return CGPoint(
+            x: (from.x + to.x) * 0.5 + nx * bend,
+            y: (from.y + to.y) * 0.5 + ny * bend
+        )
+    }
+
+    var midpoint: CGPoint {
+        let c = controlPoint
+        return CGPoint(
+            x: 0.25 * from.x + 0.5 * c.x + 0.25 * to.x,
+            y: 0.25 * from.y + 0.5 * c.y + 0.25 * to.y
+        )
+    }
+}
+
+/// Computes strictly non-overlapping placement for the live tutorial card and outward-curving arrows.
+enum TutorialCardLayout {
+    static func place(
+        in size: CGSize,
+        safeTop: CGFloat,
+        safeBottom: CGFloat,
+        safeLeading: CGFloat,
+        safeTrailing: CGFloat,
+        landscape: Bool,
+        avoid: [CGRect],
+        preferredSize: CGSize
+    ) -> CGRect {
+        let w = max(1, size.width)
+        let h = max(1, size.height)
+        let minX = max(12, safeLeading + 8)
+        let maxX = max(minX + 120, w - max(12, safeTrailing + 8))
+        let minY = max(safeTop, 8) + 48
+        let maxY = max(minY + 100, h - max(safeBottom, 8) - 8)
+        let safe = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+
+        let baseW = min(preferredSize.width, safe.width)
+        let baseH = min(preferredSize.height, safe.height)
+        if avoid.isEmpty {
+            return CGRect(
+                x: safe.midX - baseW * 0.5,
+                y: safe.midY - baseH * 0.5,
+                width: baseW,
+                height: baseH
+            )
+        }
+
+        let validAvoid = avoid.filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
+        guard !validAvoid.isEmpty else {
+            return CGRect(
+                x: safe.midX - baseW * 0.5,
+                y: safe.midY - baseH * 0.5,
+                width: baseW,
+                height: baseH
+            )
+        }
+
+        var unionRect = validAvoid[0]
+        for r in validAvoid.dropFirst() { unionRect = unionRect.union(r) }
+
+        let scales: [(CGFloat, CGFloat)] = [
+            (1.0, 1.0),
+            (0.85, 0.85),
+            (0.74, 0.82),
+            (0.66, 0.72),
+            (0.58, 0.64),
+        ]
+        var globalBest: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)?
+
+        for (sw, sh) in scales {
+            let minCardW = min(180, safe.width)
+            let minCardH = min(110, safe.height)
+            let cw = min(safe.width, max(minCardW, baseW * sw))
+            let ch = min(safe.height, max(minCardH, baseH * sh))
+
+            func clampRect(x: CGFloat, y: CGFloat) -> CGRect {
+                let cx = min(max(x, safe.minX), max(safe.minX, safe.maxX - cw))
+                let cy = min(max(y, safe.minY), max(safe.minY, safe.maxY - ch))
+                return CGRect(x: cx, y: cy, width: cw, height: ch)
+            }
+
+            var candidates: [CGRect] = []
+            let arrowGap: CGFloat = 44
+            let tightGap: CGFloat = 16
+            let ys = [unionRect.midY - ch * 0.5, safe.midY - ch * 0.5, safe.minY, safe.maxY - ch]
+            let xs = [unionRect.midX - cw * 0.5, safe.midX - cw * 0.5, safe.minX, safe.maxX - cw]
+
+            for g in [arrowGap, tightGap] {
+                for y in ys {
+                    candidates.append(clampRect(x: unionRect.maxX + g, y: y))
+                    candidates.append(clampRect(x: unionRect.minX - g - cw, y: y))
+                }
+                for x in xs {
+                    candidates.append(clampRect(x: x, y: unionRect.minY - g - ch))
+                    candidates.append(clampRect(x: x, y: unionRect.maxY + g))
+                }
+            }
+
+            if validAvoid.count >= 2 {
+                let sortedX = validAvoid.sorted { $0.minX < $1.minX }
+                for i in 0..<(sortedX.count - 1) {
+                    let leftEdge = sortedX[i].maxX
+                    let rightEdge = sortedX[i + 1].minX
+                    if rightEdge - leftEdge >= cw + 8 {
+                        let midX = (leftEdge + rightEdge - cw) * 0.5
+                        for y in [safe.midY - ch * 0.5, safe.minY, safe.maxY - ch] {
+                            candidates.append(clampRect(x: midX, y: y))
+                        }
+                    }
+                }
+                let sortedY = validAvoid.sorted { $0.minY < $1.minY }
+                for i in 0..<(sortedY.count - 1) {
+                    let topEdge = sortedY[i].maxY
+                    let bottomEdge = sortedY[i + 1].minY
+                    if bottomEdge - topEdge >= ch + 8 {
+                        let midY = (topEdge + bottomEdge - ch) * 0.5
+                        for x in [safe.midX - cw * 0.5, safe.minX, safe.maxX - cw] {
+                            candidates.append(clampRect(x: x, y: midY))
+                        }
+                    }
+                }
+            }
+
+            // Individual target side offsets (useful when two targets sit opposite on the screen)
+            for t in validAvoid {
+                for y in [safe.midY - ch * 0.5, safe.minY, safe.maxY - ch] {
+                    candidates.append(clampRect(x: t.maxX + arrowGap, y: y))
+                    candidates.append(clampRect(x: t.minX - arrowGap - cw, y: y))
+                }
+                for x in [safe.midX - cw * 0.5, safe.minX, safe.maxX - cw] {
+                    candidates.append(clampRect(x: x, y: t.minY - arrowGap - ch))
+                    candidates.append(clampRect(x: x, y: t.maxY + arrowGap))
+                }
+            }
+
+            // 3x3 grid inside safe bounds
+            for fx in [CGFloat(0), 0.5, 1.0] {
+                for fy in [CGFloat(0), 0.5, 1.0] {
+                    candidates.append(clampRect(
+                        x: safe.minX + (safe.width - cw) * fx,
+                        y: safe.minY + (safe.height - ch) * fy
+                    ))
+                }
+            }
+
+            var passBest: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)?
+            for cand in candidates {
+                var hardArea: CGFloat = 0
+                var marginArea: CGFloat = 0
+                var minGap: CGFloat = .greatestFiniteMagnitude
+                for t in validAvoid {
+                    let inter = cand.intersection(t)
+                    if !inter.isNull && !inter.isEmpty {
+                        hardArea += inter.width * inter.height
+                    }
+                    let expanded = t.insetBy(dx: -12, dy: -12)
+                    let mInter = cand.intersection(expanded)
+                    if !mInter.isNull && !mInter.isEmpty {
+                        marginArea += mInter.width * mInter.height
+                    }
+                    minGap = min(minGap, edgeDistance(cand, t))
+                }
+                let hardFlag = hardArea > 0.01 ? 1 : 0
+                let gapBonus = -min(56, minGap == .greatestFiniteMagnitude ? 0 : minGap)
+                let dist = hypot(cand.midX - safe.midX, cand.midY - safe.midY)
+                let score = (cand, hardFlag, hardArea, marginArea, gapBonus, dist)
+                if let b = passBest {
+                    if isBetter(score, than: b) { passBest = score }
+                } else {
+                    passBest = score
+                }
+            }
+
+            if let pb = passBest {
+                if pb.hardFlag == 0 {
+                    return pb.rect
+                }
+                if let gb = globalBest {
+                    if isBetter(pb, than: gb) { globalBest = pb }
+                } else {
+                    globalBest = pb
+                }
+            }
+        }
+        return globalBest?.rect ?? CGRect(x: safe.midX - baseW * 0.5, y: safe.midY - baseH * 0.5, width: baseW, height: baseH)
+    }
+
+    static func arrowAnchor(from cardRect: CGRect, toward target: CGRect, slotOffset: CGFloat = 0) -> TutorialArrow {
+        let gapRight = target.minX - cardRect.maxX
+        let gapLeft = cardRect.minX - target.maxX
+        let gapDown = target.minY - cardRect.maxY
+        let gapUp = cardRect.minY - target.maxY
+
+        let bestGap = max(gapRight, gapLeft, gapDown, gapUp)
+        let from: CGPoint
+        let to: CGPoint
+
+        func safeClamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat) -> CGFloat {
+            lo <= hi ? min(max(v, lo), hi) : (lo + hi) * 0.5
+        }
+
+        if bestGap == gapRight && (gapRight >= 0 || abs(target.midX - cardRect.midX) >= abs(target.midY - cardRect.midY)) {
+            let fy = safeClamp(target.midY + slotOffset, cardRect.minY + 18, cardRect.maxY - 18)
+            let ty = safeClamp(target.midY, target.minY + 10, target.maxY - 10)
+            from = CGPoint(x: cardRect.maxX + 6, y: fy)
+            to = CGPoint(x: max(cardRect.maxX + 10, target.minX - 4), y: ty)
+        } else if bestGap == gapLeft && (gapLeft >= 0 || abs(target.midX - cardRect.midX) >= abs(target.midY - cardRect.midY)) {
+            let fy = safeClamp(target.midY + slotOffset, cardRect.minY + 18, cardRect.maxY - 18)
+            let ty = safeClamp(target.midY, target.minY + 10, target.maxY - 10)
+            from = CGPoint(x: cardRect.minX - 6, y: fy)
+            to = CGPoint(x: min(cardRect.minX - 10, target.maxX + 4), y: ty)
+        } else if bestGap == gapDown && gapDown >= 0 {
+            let fx = safeClamp(target.midX + slotOffset, cardRect.minX + 20, cardRect.maxX - 20)
+            let tx = safeClamp(target.midX, target.minX + 10, target.maxX - 10)
+            from = CGPoint(x: fx, y: cardRect.maxY + 6)
+            to = CGPoint(x: tx, y: max(cardRect.maxY + 10, target.minY - 4))
+        } else if gapUp >= 0 {
+            let fx = safeClamp(target.midX + slotOffset, cardRect.minX + 20, cardRect.maxX - 20)
+            let tx = safeClamp(target.midX, target.minX + 10, target.maxX - 10)
+            from = CGPoint(x: fx, y: cardRect.minY - 6)
+            to = CGPoint(x: tx, y: min(cardRect.minY - 10, target.maxY + 4))
+        } else {
+            let dx = target.midX - cardRect.midX
+            let dy = target.midY - cardRect.midY
+            if abs(dx) >= abs(dy) {
+                let right = dx >= 0
+                let fy = safeClamp(target.midY + slotOffset, cardRect.minY + 18, cardRect.maxY - 18)
+                from = CGPoint(x: right ? cardRect.maxX + 6 : cardRect.minX - 6, y: fy)
+                to = CGPoint(x: right ? target.minX - 4 : target.maxX + 4, y: target.midY)
+            } else {
+                let down = dy >= 0
+                let fx = safeClamp(target.midX + slotOffset, cardRect.minX + 20, cardRect.maxX - 20)
+                from = CGPoint(x: fx, y: down ? cardRect.maxY + 6 : cardRect.minY - 6)
+                to = CGPoint(x: target.midX, y: down ? target.minY - 4 : target.maxY + 4)
+            }
+        }
+
+        let mag = min(26, max(12, hypot(to.x - from.x, to.y - from.y) * 0.22))
+        let pos = TutorialArrow(from: from, to: to, bend: mag)
+        let neg = TutorialArrow(from: from, to: to, bend: -mag)
+        let center = CGPoint(x: cardRect.midX, y: cardRect.midY)
+
+        let posSafe = !cardRect.contains(pos.midpoint) && !cardRect.contains(pos.controlPoint)
+        let negSafe = !cardRect.contains(neg.midpoint) && !cardRect.contains(neg.controlPoint)
+        if posSafe && !negSafe { return pos }
+        if negSafe && !posSafe { return neg }
+        let posDist = hypot(pos.midpoint.x - center.x, pos.midpoint.y - center.y)
+        let negDist = hypot(neg.midpoint.x - center.x, neg.midpoint.y - center.y)
+        return posDist >= negDist ? pos : neg
+    }
+
+    private static func edgeDistance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let dx = max(0, max(a.minX - b.maxX, b.minX - a.maxX))
+        let dy = max(0, max(a.minY - b.maxY, b.minY - a.maxY))
+        return hypot(dx, dy)
+    }
+
+    private static func isBetter(
+        _ a: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat),
+        than b: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)
+    ) -> Bool {
+        if a.hardFlag != b.hardFlag { return a.hardFlag < b.hardFlag }
+        if abs(a.hardArea - b.hardArea) > 0.1 { return a.hardArea < b.hardArea }
+        if abs(a.marginArea - b.marginArea) > 0.1 { return a.marginArea < b.marginArea }
+        if abs(a.gapBonus - b.gapBonus) > 0.5 { return a.gapBonus < b.gapBonus }
+        return a.dist < b.dist
+    }
 }
 
 /// Computes true relative arrangement and proportions for the All Displays board.

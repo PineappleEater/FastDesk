@@ -237,6 +237,26 @@ internal class DockLayout(
         }
     }
 
+    /** Exact frame of slot [index] (0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard) inside [bar]. */
+    fun barItemRect(index: Int, landscape: Boolean): Rect? {
+        val b = bar ?: return null
+        if (index !in 0..4) return null
+        val left = if (landscape) b.left else b.left + 4f
+        val right = if (landscape) b.right else b.right - 4f
+        val top = if (landscape) b.top + 4f else b.top
+        val bottom = if (landscape) b.bottom - 4f else b.bottom
+        val w = right - left
+        val h = bottom - top
+        if (w <= 0f || h <= 0f) return null
+        return if (landscape) {
+            val slotH = h / 5f
+            Rect(left, top + index * slotH, right, top + (index + 1) * slotH)
+        } else {
+            val slotW = w / 5f
+            Rect(left + index * slotW, top, left + (index + 1) * slotW, bottom)
+        }
+    }
+
     data class OrbBounds(val minX: Float, val maxX: Float, val minY: Float, val maxY: Float)
 
     companion object {
@@ -371,5 +391,273 @@ internal class DockLayout(
             }
             return resolveOrbOrigin(snapX, snapY, w, height, bottom, cutoutRect)
         }
+    }
+}
+
+/** Geometry of a curved Bezier callout arrow pointing from a tutorial card edge to a highlighted control. */
+internal data class TutorialArrow(val from: Offset, val to: Offset, val bend: Float) {
+    val controlPoint: Offset
+        get() {
+            val dx = to.x - from.x
+            val dy = to.y - from.y
+            val len = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            return Offset((from.x + to.x) * 0.5f + nx * bend, (from.y + to.y) * 0.5f + ny * bend)
+        }
+
+    val midpoint: Offset
+        get() {
+            val c = controlPoint
+            return Offset(
+                0.25f * from.x + 0.5f * c.x + 0.25f * to.x,
+                0.25f * from.y + 0.5f * c.y + 0.25f * to.y
+            )
+        }
+}
+
+/** Computes strictly non-overlapping placement for the live tutorial card and outward-curving arrows. */
+internal object TutorialCardLayout {
+    private data class Scored(
+        val rect: Rect,
+        val hardFlag: Int,
+        val hardArea: Float,
+        val marginArea: Float,
+        val gapBonus: Float,
+        val dist: Float
+    )
+
+    fun place(
+        width: Float,
+        height: Float,
+        safeTop: Float,
+        safeBottom: Float,
+        safeLeading: Float,
+        safeTrailing: Float,
+        landscape: Boolean,
+        avoid: List<Rect>,
+        preferredWidth: Float,
+        preferredHeight: Float
+    ): Rect {
+        val w = width.coerceAtLeast(1f)
+        val h = height.coerceAtLeast(1f)
+        val minX = maxOf(12f, safeLeading + 8f)
+        val maxX = maxOf(minX + 120f, w - maxOf(12f, safeTrailing + 8f))
+        val minY = maxOf(safeTop, 8f) + 48f
+        val maxY = maxOf(minY + 100f, h - maxOf(safeBottom, 8f) - 8f)
+        val safe = Rect(minX, minY, maxOf(minX + 1f, maxX), maxOf(minY + 1f, maxY))
+
+        val baseW = minOf(preferredWidth, safe.width)
+        val baseH = minOf(preferredHeight, safe.height)
+        val validAvoid = avoid.filter { it.width > 0f && it.height > 0f }
+        if (validAvoid.isEmpty()) {
+            return Rect(
+                safe.center.x - baseW * 0.5f,
+                safe.center.y - baseH * 0.5f,
+                safe.center.x + baseW * 0.5f,
+                safe.center.y + baseH * 0.5f
+            )
+        }
+
+        val uLeft = validAvoid.minOf { it.left }
+        val uTop = validAvoid.minOf { it.top }
+        val uRight = validAvoid.maxOf { it.right }
+        val uBottom = validAvoid.maxOf { it.bottom }
+        val uCenterX = (uLeft + uRight) * 0.5f
+        val uCenterY = (uTop + uBottom) * 0.5f
+
+        val scales = listOf(
+            1.0f to 1.0f,
+            0.85f to 0.85f,
+            0.74f to 0.82f,
+            0.66f to 0.72f,
+            0.58f to 0.64f
+        )
+        var globalBest: Scored? = null
+
+        for ((sw, sh) in scales) {
+            val minCardW = minOf(180f, safe.width)
+            val minCardH = minOf(110f, safe.height)
+            val cw = (baseW * sw).coerceIn(minCardW, safe.width)
+            val ch = (baseH * sh).coerceIn(minCardH, safe.height)
+
+            fun clampRect(x: Float, y: Float): Rect {
+                val cx = x.coerceIn(safe.left, maxOf(safe.left, safe.right - cw))
+                val cy = y.coerceIn(safe.top, maxOf(safe.top, safe.bottom - ch))
+                return Rect(cx, cy, cx + cw, cy + ch)
+            }
+
+            val candidates = mutableListOf<Rect>()
+            val ys = listOf(uCenterY - ch * 0.5f, safe.center.y - ch * 0.5f, safe.top, safe.bottom - ch)
+            val xs = listOf(uCenterX - cw * 0.5f, safe.center.x - cw * 0.5f, safe.left, safe.right - cw)
+
+            for (g in listOf(44f, 16f)) {
+                for (y in ys) {
+                    candidates.add(clampRect(uRight + g, y))
+                    candidates.add(clampRect(uLeft - g - cw, y))
+                }
+                for (x in xs) {
+                    candidates.add(clampRect(x, uTop - g - ch))
+                    candidates.add(clampRect(x, uBottom + g))
+                }
+            }
+
+            if (validAvoid.size >= 2) {
+                val sortedX = validAvoid.sortedBy { it.left }
+                for (i in 0 until sortedX.size - 1) {
+                    val leftEdge = sortedX[i].right
+                    val rightEdge = sortedX[i + 1].left
+                    if (rightEdge - leftEdge >= cw + 8f) {
+                        val midX = (leftEdge + rightEdge - cw) * 0.5f
+                        for (y in listOf(safe.center.y - ch * 0.5f, safe.top, safe.bottom - ch)) {
+                            candidates.add(clampRect(midX, y))
+                        }
+                    }
+                }
+                val sortedY = validAvoid.sortedBy { it.top }
+                for (i in 0 until sortedY.size - 1) {
+                    val topEdge = sortedY[i].bottom
+                    val bottomEdge = sortedY[i + 1].top
+                    if (bottomEdge - topEdge >= ch + 8f) {
+                        val midY = (topEdge + bottomEdge - ch) * 0.5f
+                        for (x in listOf(safe.center.x - cw * 0.5f, safe.left, safe.right - cw)) {
+                            candidates.add(clampRect(x, midY))
+                        }
+                    }
+                }
+            }
+
+            for (t in validAvoid) {
+                for (y in listOf(safe.center.y - ch * 0.5f, safe.top, safe.bottom - ch)) {
+                    candidates.add(clampRect(t.right + 44f, y))
+                    candidates.add(clampRect(t.left - 44f - cw, y))
+                }
+                for (x in listOf(safe.center.x - cw * 0.5f, safe.left, safe.right - cw)) {
+                    candidates.add(clampRect(x, t.top - 44f - ch))
+                    candidates.add(clampRect(x, t.bottom + 44f))
+                }
+            }
+
+            for (fx in listOf(0f, 0.5f, 1f)) {
+                for (fy in listOf(0f, 0.5f, 1f)) {
+                    candidates.add(clampRect(safe.left + (safe.width - cw) * fx, safe.top + (safe.height - ch) * fy))
+                }
+            }
+
+            var passBest: Scored? = null
+            for (cand in candidates) {
+                var hardArea = 0f
+                var marginArea = 0f
+                var minGap = Float.MAX_VALUE
+                for (t in validAvoid) {
+                    hardArea += overlapArea(cand, t)
+                    marginArea += overlapArea(cand, Rect(t.left - 12f, t.top - 12f, t.right + 12f, t.bottom + 12f))
+                    minGap = minOf(minGap, edgeDistance(cand, t))
+                }
+                val hardFlag = if (hardArea > 0.01f) 1 else 0
+                val gapBonus = -minOf(56f, if (minGap == Float.MAX_VALUE) 0f else minGap)
+                val dist = kotlin.math.hypot(cand.center.x - safe.center.x, cand.center.y - safe.center.y)
+                val score = Scored(cand, hardFlag, hardArea, marginArea, gapBonus, dist)
+                if (passBest == null || isBetter(score, passBest)) passBest = score
+            }
+
+            if (passBest != null) {
+                if (passBest.hardFlag == 0) return passBest.rect
+                if (globalBest == null || isBetter(passBest, globalBest)) globalBest = passBest
+            }
+        }
+        return globalBest?.rect ?: Rect(
+            safe.center.x - baseW * 0.5f,
+            safe.center.y - baseH * 0.5f,
+            safe.center.x + baseW * 0.5f,
+            safe.center.y + baseH * 0.5f
+        )
+    }
+
+    fun arrowAnchor(cardRect: Rect, target: Rect, slotOffset: Float = 0f): TutorialArrow {
+        val gapRight = target.left - cardRect.right
+        val gapLeft = cardRect.left - target.right
+        val gapDown = target.top - cardRect.bottom
+        val gapUp = cardRect.top - target.bottom
+        val bestGap = maxOf(gapRight, gapLeft, gapDown, gapUp)
+
+        fun safeClamp(v: Float, lo: Float, hi: Float): Float =
+            if (lo <= hi) v.coerceIn(lo, hi) else (lo + hi) * 0.5f
+
+        val from: Offset
+        val to: Offset
+        when {
+            bestGap == gapRight && (gapRight >= 0f || kotlin.math.abs(target.center.x - cardRect.center.x) >= kotlin.math.abs(target.center.y - cardRect.center.y)) -> {
+                val fy = safeClamp(target.center.y + slotOffset, cardRect.top + 18f, cardRect.bottom - 18f)
+                val ty = safeClamp(target.center.y, target.top + 10f, target.bottom - 10f)
+                from = Offset(cardRect.right + 6f, fy)
+                to = Offset(maxOf(cardRect.right + 10f, target.left - 4f), ty)
+            }
+            bestGap == gapLeft && (gapLeft >= 0f || kotlin.math.abs(target.center.x - cardRect.center.x) >= kotlin.math.abs(target.center.y - cardRect.center.y)) -> {
+                val fy = safeClamp(target.center.y + slotOffset, cardRect.top + 18f, cardRect.bottom - 18f)
+                val ty = safeClamp(target.center.y, target.top + 10f, target.bottom - 10f)
+                from = Offset(cardRect.left - 6f, fy)
+                to = Offset(minOf(cardRect.left - 10f, target.right + 4f), ty)
+            }
+            bestGap == gapDown && gapDown >= 0f -> {
+                val fx = safeClamp(target.center.x + slotOffset, cardRect.left + 20f, cardRect.right - 20f)
+                val tx = safeClamp(target.center.x, target.left + 10f, target.right - 10f)
+                from = Offset(fx, cardRect.bottom + 6f)
+                to = Offset(tx, maxOf(cardRect.bottom + 10f, target.top - 4f))
+            }
+            gapUp >= 0f -> {
+                val fx = safeClamp(target.center.x + slotOffset, cardRect.left + 20f, cardRect.right - 20f)
+                val tx = safeClamp(target.center.x, target.left + 10f, target.right - 10f)
+                from = Offset(fx, cardRect.top - 6f)
+                to = Offset(tx, minOf(cardRect.top - 10f, target.bottom + 4f))
+            }
+            else -> {
+                val dx = target.center.x - cardRect.center.x
+                val dy = target.center.y - cardRect.center.y
+                if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+                    val right = dx >= 0f
+                    val fy = safeClamp(target.center.y + slotOffset, cardRect.top + 18f, cardRect.bottom - 18f)
+                    from = Offset(if (right) cardRect.right + 6f else cardRect.left - 6f, fy)
+                    to = Offset(if (right) target.left - 4f else target.right + 4f, target.center.y)
+                } else {
+                    val down = dy >= 0f
+                    val fx = safeClamp(target.center.x + slotOffset, cardRect.left + 20f, cardRect.right - 20f)
+                    from = Offset(fx, if (down) cardRect.bottom + 6f else cardRect.top - 6f)
+                    to = Offset(target.center.x, if (down) target.top - 4f else target.bottom + 4f)
+                }
+            }
+        }
+
+        val mag = kotlin.math.hypot(to.x - from.x, to.y - from.y) * 0.22f
+        val bendMag = mag.coerceIn(12f, 26f)
+        val pos = TutorialArrow(from, to, bendMag)
+        val neg = TutorialArrow(from, to, -bendMag)
+        val posSafe = !cardRect.contains(pos.midpoint) && !cardRect.contains(pos.controlPoint)
+        val negSafe = !cardRect.contains(neg.midpoint) && !cardRect.contains(neg.controlPoint)
+        if (posSafe && !negSafe) return pos
+        if (negSafe && !posSafe) return neg
+        val posDist = kotlin.math.hypot(pos.midpoint.x - cardRect.center.x, pos.midpoint.y - cardRect.center.y)
+        val negDist = kotlin.math.hypot(neg.midpoint.x - cardRect.center.x, neg.midpoint.y - cardRect.center.y)
+        return if (posDist >= negDist) pos else neg
+    }
+
+    private fun overlapArea(a: Rect, b: Rect): Float {
+        val ox = maxOf(0f, minOf(a.right, b.right) - maxOf(a.left, b.left))
+        val oy = maxOf(0f, minOf(a.bottom, b.bottom) - maxOf(a.top, b.top))
+        return ox * oy
+    }
+
+    private fun edgeDistance(a: Rect, b: Rect): Float {
+        val dx = maxOf(0f, maxOf(a.left - b.right, b.left - a.right))
+        val dy = maxOf(0f, maxOf(a.top - b.bottom, b.top - a.bottom))
+        return kotlin.math.hypot(dx, dy)
+    }
+
+    private fun isBetter(a: Scored, b: Scored): Boolean {
+        if (a.hardFlag != b.hardFlag) return a.hardFlag < b.hardFlag
+        if (kotlin.math.abs(a.hardArea - b.hardArea) > 0.1f) return a.hardArea < b.hardArea
+        if (kotlin.math.abs(a.marginArea - b.marginArea) > 0.1f) return a.marginArea < b.marginArea
+        if (kotlin.math.abs(a.gapBonus - b.gapBonus) > 0.5f) return a.gapBonus < b.gapBonus
+        return a.dist < b.dist
     }
 }

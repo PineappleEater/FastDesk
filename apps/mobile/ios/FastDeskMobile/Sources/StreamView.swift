@@ -1440,6 +1440,7 @@ struct StreamView: View {
                     liveDock: dock,
                     liveSize: size,
                     landscape: landscape,
+                    safeEdges: edges,
                     onFinish: {
                         tutorialCompleted = true
                         withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
@@ -1801,7 +1802,8 @@ struct StreamView: View {
                 disconnect: disconnect, notice: { flash($0) })
         case .input:
             InputPanel(landscape: landscape, mode: $options.touchMode, zoomEnabled: $focusEnabled, zoomScale: $focusScale,
-                       showGestures: { closePanel(); tool = .gestures })
+                       showGestures: { closePanel(); tool = .gestures },
+                       showTutorial: { closePanel(); withAnimation(.easeOut(duration: 0.2)) { showingTutorial = true } })
         }
     }
 

@@ -309,6 +309,7 @@ enum LayoutTests {
 
         checkPictureTop()
         checkAllDisplaysAndBoardLayout()
+        checkTutorialLayout()
         print("Verified \(checks) dock layouts")
     }
 
@@ -489,5 +490,119 @@ enum LayoutTests {
         precondition(means.count == parts && means[0] == SIMD3(0, 200, 7) && means[parts - 1] == SIMD3(UInt8(parts * 2 - 2), 200, 7))
         precondition(PictureTop.means([1, 2, 3, 255], width: 1, height: 1) == Array(repeating: SIMD3(1, 2, 3), count: parts))
         precondition(PictureTop.means([], width: 4, height: 1).isEmpty)
+    }
+
+    static func checkTutorialLayout() {
+        var checks = 0
+        let portraitSizes: [(CGSize, CGFloat, CGFloat)] = [
+            (CGSize(width: 375, height: 667), 20, 0),
+            (CGSize(width: 393, height: 852), 59, 34),
+            (CGSize(width: 440, height: 956), 62, 34),
+            (CGSize(width: 834, height: 1194), 24, 20),
+        ]
+        for (size, top, bottom) in portraitSizes {
+            let screen = CGRect(origin: .zero, size: size)
+            for showAll in [false, true] {
+                let d = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0,
+                                   bottom: bottom, mouseKey: true, rightScrollBezel: false,
+                                   folded: false, typing: false, top: top, showAllDisplays: showAll)
+                for idx in 0..<5 {
+                    let slot = d.barItemRect(index: idx, landscape: false)!
+                    precondition(d.bar!.contains(slot), "portrait slot \(idx) outside bar")
+                }
+                let stripH = min(58, max(42, d.canvas.height * 0.13))
+                let stripY = max(d.canvas.minY + 12, d.canvas.maxY - stripH - 4)
+                let halfW = max(48, (d.canvas.width - 24 - 8) * 0.5)
+                let scrollH = min(220, max(120, d.canvas.height * 0.36))
+                let scrollRect = CGRect(x: max(12, d.canvas.maxX - 42), y: max(d.canvas.minY + 20, d.canvas.maxY - scrollH - 12), width: 34, height: scrollH)
+                let allRect = d.allDisplays ?? CGRect(x: max(10, size.width - 54), y: max(top, 8) + 6, width: 44, height: 44)
+                let stepTargets: [[(CGRect, CGFloat)]] = [
+                    [(d.barItemRect(index: 3, landscape: false)!.insetBy(dx: -3, dy: -3), 0)],
+                    [(CGRect(x: 12, y: stripY, width: halfW, height: stripH), -20),
+                     (CGRect(x: 12 + halfW + 8, y: stripY, width: halfW, height: stripH), 20)],
+                    [(scrollRect, 0)],
+                    [(d.bar!.insetBy(dx: -4, dy: -4), 0), (allRect.insetBy(dx: -5, dy: -5), 12)],
+                    [(d.barItemRect(index: 0, landscape: false)!.insetBy(dx: -3, dy: -3), 0)],
+                    [(d.barItemRect(index: 2, landscape: false)!.insetBy(dx: -3, dy: -3), 0)],
+                ]
+                for (stepIdx, targets) in stepTargets.enumerated() {
+                    let h: CGFloat = (stepIdx == 0 || stepIdx == 4 || stepIdx == 5) ? 316 : 264
+                    let pref = CGSize(width: min(410, size.width - 30), height: min(h, max(206, size.height * 0.39)))
+                    let card = TutorialCardLayout.place(
+                        in: size, safeTop: top, safeBottom: bottom, safeLeading: 0, safeTrailing: 0,
+                        landscape: false, avoid: targets.map(\.0), preferredSize: pref
+                    )
+                    precondition(screen.contains(card), "portrait \(size) step \(stepIdx) card out of bounds: \(card)")
+                    for (t, offset) in targets {
+                        precondition(!card.intersects(t), "portrait \(size) step \(stepIdx) overlap: \(card) vs \(t)")
+                        let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: t, slotOffset: offset)
+                        precondition(!card.contains(arrow.from), "portrait \(size) step \(stepIdx) arrow.from inside card: \(arrow) vs \(card)")
+                        precondition(!card.contains(arrow.midpoint), "portrait \(size) step \(stepIdx) arrow.midpoint inside card: \(arrow) vs \(card)")
+                    }
+                    checks += 1
+                }
+            }
+        }
+
+        let landscapeSizes: [(CGSize, CGFloat)] = [
+            (CGSize(width: 852, height: 393), 59),
+            (CGSize(width: 874, height: 402), 62),
+            (CGSize(width: 956, height: 440), 62),
+            (CGSize(width: 844, height: 390), 47),
+            (CGSize(width: 667, height: 375), 0),
+            (CGSize(width: 891, height: 411), 28),
+            (CGSize(width: 640, height: 336), 48),
+            (CGSize(width: 840, height: 700), 0),
+            (CGSize(width: 1133, height: 744), 0),
+            (CGSize(width: 1194, height: 834), 0),
+            (CGSize(width: 1366, height: 1024), 0),
+            (CGSize(width: 560, height: 380), 0),
+        ]
+        for (size, depth) in landscapeSizes {
+            let screen = CGRect(origin: .zero, size: size)
+            let sides: [(CGFloat, CGFloat)] = depth > 0 ? [(depth, 0), (0, depth)] : [(0, 0)]
+            for (hl, hr) in sides {
+                for folded in [false, true] {
+                    let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                       bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                       folded: folded, typing: false, top: 0, showAllDisplays: true)
+                    if !folded {
+                        for idx in 0..<5 {
+                            let slot = d.barItemRect(index: idx, landscape: true)!
+                            precondition(d.bar!.contains(slot), "landscape slot \(idx) outside bar")
+                        }
+                    }
+                    let allRect = d.allDisplays ?? CGRect(x: max(10, size.width - max(hr, 8) - 46), y: 8, width: 44, height: 44)
+                    let anchor0 = d.barItemRect(index: 3, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
+                    let anchor4 = d.barItemRect(index: 0, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
+                    let anchor5 = d.barItemRect(index: 2, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
+                    let stepTargets: [[(CGRect, CGFloat)]] = [
+                        [(anchor0, 0)],
+                        [(d.leftKey!, -18), (d.rightKey!, 18)],
+                        [(d.rightScroll!, 0)],
+                        [(d.fold!.insetBy(dx: -5, dy: -5), -12), (allRect.insetBy(dx: -5, dy: -5), 12)],
+                        [(anchor4, 0)],
+                        [(anchor5, 0)],
+                    ]
+                    for (stepIdx, targets) in stepTargets.enumerated() {
+                        let h: CGFloat = (stepIdx == 0 || stepIdx == 4 || stepIdx == 5) ? 278 : 238
+                        let pref = CGSize(width: min(392, max(252, size.width * 0.45)), height: min(h, max(195, size.height * 0.72)))
+                        let card = TutorialCardLayout.place(
+                            in: size, safeTop: 0, safeBottom: 21, safeLeading: hl, safeTrailing: hr,
+                            landscape: true, avoid: targets.map(\.0), preferredSize: pref
+                        )
+                        precondition(screen.contains(card), "landscape \(size) hl=\(hl) hr=\(hr) folded=\(folded) step \(stepIdx) card out of bounds: \(card)")
+                        for (t, offset) in targets {
+                            precondition(!card.intersects(t), "landscape \(size) hl=\(hl) hr=\(hr) folded=\(folded) step \(stepIdx) overlap: \(card) vs \(t)")
+                            let arrow = TutorialCardLayout.arrowAnchor(from: card, toward: t, slotOffset: offset)
+                            precondition(!card.contains(arrow.from), "landscape \(size) step \(stepIdx) arrow.from inside card: \(arrow) vs \(card)")
+                            precondition(!card.contains(arrow.midpoint), "landscape \(size) step \(stepIdx) arrow.midpoint inside card: \(arrow) vs \(card)")
+                        }
+                        checks += 1
+                    }
+                }
+            }
+        }
+        print("Verified \(checks) TutorialCardLayout non-overlap checks")
     }
 }

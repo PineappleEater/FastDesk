@@ -558,6 +558,7 @@ struct InputPanel: View {
     @Binding var zoomEnabled: Bool
     @Binding var zoomScale: Double
     let showGestures: () -> Void
+    let showTutorial: () -> Void
     @AppStorage(TapMagnet.key) private var magnet = true
     @AppStorage(AutoFocus.followKey) private var follow = true
     @AppStorage(AutoFocus.followStyleKey) private var followStyle = FollowStyle.always
@@ -573,21 +574,26 @@ struct InputPanel: View {
             if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
-            HStack(spacing: 8) {
-                PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
-                    .contextMenu {
-                        ForEach(FollowStyle.allCases, id: \.self) { style in
-                            Button {
-                                followStyle = style
-                                follow = true
-                            } label: {
-                                if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
-                                Text(style.detail)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                        .contextMenu {
+                            ForEach(FollowStyle.allCases, id: \.self) { style in
+                                Button {
+                                    followStyle = style
+                                    follow = true
+                                } label: {
+                                    if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
+                                    Text(style.detail)
+                                }
                             }
                         }
-                    }
-                PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
-                PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                    PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
+                }
+                HStack(spacing: 8) {
+                    PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                    PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                }
             }
         }
     }

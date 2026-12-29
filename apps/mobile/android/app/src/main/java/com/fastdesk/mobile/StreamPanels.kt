@@ -288,7 +288,7 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onPointerSpeed: (Float) -> Unit, onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
+    onPointerSpeed: (Float) -> Unit, onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit, showTutorial: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
@@ -312,6 +312,7 @@ internal fun InputPanel(
             }
         }
         PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+        PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
     }
 }
 

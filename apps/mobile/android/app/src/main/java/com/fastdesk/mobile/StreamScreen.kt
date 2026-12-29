@@ -3032,7 +3032,7 @@ fun StreamScreen(
                     }, follow = follow, lastFollow = FollowStyle.last(prefs), onFollow = {
                         follow = it
                         FollowStyle.save(prefs, it)
-                    }, showGestures = { panel = null; showGestureHelp = true })
+                    }, showGestures = { panel = null; showGestureHelp = true }, showTutorial = { panel = null; showTutorial = true })
                 }
             }
         }
@@ -3056,9 +3056,10 @@ fun StreamScreen(
         }
     }
     if (showTutorial && overview == null && panel == null) {
+        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = canShowAllDisplays, avoidTopTrailing = micActive)
         Box(Modifier.fillMaxSize().zIndex(250f)) {
             RemoteTutorialOverlay(
-                liveDock = dock,
+                liveDock = tutorialDock,
                 landscape = landscape,
                 onFinish = {
                     tutorialCompleted = true

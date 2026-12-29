@@ -299,4 +299,109 @@ class MobileLayoutTest {
         assertEquals(List(PictureTop.PARTS) { -1 }, PictureTop.means(intArrayOf(-1)))
         assertTrue(PictureTop.means(intArrayOf()).isEmpty())
     }
+
+    @Test fun tutorialCardNeverCoversTargetsOrArrows() {
+        fun Rect.holds(other: Rect) = left <= other.left + 0.01f && top <= other.top + 0.01f &&
+            right >= other.right - 0.01f && bottom >= other.bottom - 0.01f
+
+        val portraitSizes = listOf(
+            Triple(360f to 740f, 24f, 24f),
+            Triple(393f to 852f, 48f, 24f),
+            Triple(411f to 915f, 36f, 24f),
+            Triple(800f to 1180f, 24f, 20f)
+        )
+        for ((dims, top, bottom) in portraitSizes) {
+            val (w, h) = dims
+            val screen = Rect(0f, 0f, w, h)
+            for (showAll in listOf(false, true)) {
+                val d = DockLayout(w, h, false, 0f, bottom, mouseKey = true, folded = false, top = top, showAllDisplays = showAll)
+                for (idx in 0..4) {
+                    val slot = d.barItemRect(idx, false)!!
+                    assertTrue("portrait slot $idx outside bar", d.bar!!.holds(slot))
+                }
+                val stripH = minOf(58f, maxOf(42f, d.canvas.height * 0.13f))
+                val stripY = maxOf(d.canvas.top + 12f, d.canvas.bottom - stripH - 4f)
+                val halfW = maxOf(48f, (d.canvas.width - 24f - 8f) * 0.5f)
+                val scrollH = minOf(220f, maxOf(120f, d.canvas.height * 0.36f))
+                val sx = maxOf(12f, d.canvas.right - 42f)
+                val sy = maxOf(d.canvas.top + 20f, d.canvas.bottom - scrollH - 12f)
+                val scrollRect = Rect(sx, sy, sx + 34f, sy + scrollH)
+                val allRect = d.allDisplays ?: Rect(maxOf(10f, w - 54f), maxOf(top, 8f) + 6f, maxOf(10f, w - 10f), maxOf(top, 8f) + 50f)
+                val stepTargets = listOf(
+                    listOf(d.barItemRect(3, false)!!.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } to 0f),
+                    listOf(
+                        Rect(12f, stripY, 12f + halfW, stripY + stripH) to -20f,
+                        Rect(12f + halfW + 8f, stripY, 12f + halfW * 2f + 8f, stripY + stripH) to 20f
+                    ),
+                    listOf(scrollRect to 0f),
+                    listOf(
+                        d.bar!!.let { Rect(it.left - 4f, it.top - 4f, it.right + 4f, it.bottom + 4f) } to 0f,
+                        allRect.let { Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f) } to 12f
+                    ),
+                    listOf(d.barItemRect(0, false)!!.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } to 0f),
+                    listOf(d.barItemRect(2, false)!!.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } to 0f)
+                )
+                stepTargets.forEachIndexed { stepIdx, targets ->
+                    val prefH = minOf(if (stepIdx == 0 || stepIdx == 4 || stepIdx == 5) 316f else 264f, maxOf(206f, h * 0.39f))
+                    val card = TutorialCardLayout.place(w, h, top, bottom, 0f, 0f, false, targets.map { it.first }, minOf(410f, w - 30f), prefH)
+                    assertTrue("portrait $dims step $stepIdx out of bounds: $card", screen.holds(card))
+                    targets.forEach { (t, offset) ->
+                        assertFalse("portrait $dims step $stepIdx overlap: $card vs $t", card.overlaps(t))
+                        val arrow = TutorialCardLayout.arrowAnchor(card, t, offset)
+                        assertFalse("portrait $dims step $stepIdx arrow.from inside card", card.contains(arrow.from))
+                        assertFalse("portrait $dims step $stepIdx arrow.midpoint inside card", card.contains(arrow.midpoint))
+                    }
+                }
+            }
+        }
+
+        val landscapeSizes = listOf(
+            Triple(852f, 393f, 59f),
+            Triple(874f, 402f, 62f),
+            Triple(891f, 411f, 28f),
+            Triple(640f, 336f, 48f),
+            Triple(840f, 700f, 0f),
+            Triple(1194f, 834f, 0f),
+            Triple(1280f, 760f, 0f),
+            Triple(560f, 380f, 0f)
+        )
+        for ((w, h, depth) in landscapeSizes) {
+            val screen = Rect(0f, 0f, w, h)
+            val sides = if (depth > 0f) listOf(depth to 0f, 0f to depth) else listOf(0f to 0f)
+            for ((hl, hr) in sides) for (folded in listOf(false, true)) {
+                val d = DockLayout(w, h, true, hl, 21f, mouseKey = true, folded = folded, housingRight = hr, rightScrollBezel = true, showAllDisplays = true)
+                if (!folded) {
+                    for (idx in 0..4) {
+                        val slot = d.barItemRect(idx, true)!!
+                        assertTrue("landscape slot $idx outside bar", d.bar!!.holds(slot))
+                    }
+                }
+                val allRect = d.allDisplays ?: Rect(maxOf(10f, w - maxOf(hr, 8f) - 46f), 8f, maxOf(10f, w - maxOf(hr, 8f) - 2f), 52f)
+                val foldPad = d.fold!!.let { Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f) }
+                val a0 = d.barItemRect(3, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a4 = d.barItemRect(0, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a5 = d.barItemRect(2, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val stepTargets = listOf(
+                    listOf(a0 to 0f),
+                    listOf(d.leftKey!! to -18f, d.rightKey!! to 18f),
+                    listOf(d.rightScroll!! to 0f),
+                    listOf(foldPad to -12f, allRect.let { Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f) } to 12f),
+                    listOf(a4 to 0f),
+                    listOf(a5 to 0f)
+                )
+                stepTargets.forEachIndexed { stepIdx, targets ->
+                    val prefW = minOf(392f, maxOf(252f, w * 0.45f))
+                    val prefH = minOf(if (stepIdx == 0 || stepIdx == 4 || stepIdx == 5) 278f else 238f, maxOf(195f, h * 0.72f))
+                    val card = TutorialCardLayout.place(w, h, 0f, 21f, hl, hr, true, targets.map { it.first }, prefW, prefH)
+                    assertTrue("landscape $w x $h step $stepIdx out of bounds: $card", screen.holds(card))
+                    targets.forEach { (t, offset) ->
+                        assertFalse("landscape $w x $h step $stepIdx overlap: $card vs $t", card.overlaps(t))
+                        val arrow = TutorialCardLayout.arrowAnchor(card, t, offset)
+                        assertFalse("landscape $w x $h step $stepIdx arrow.from inside card", card.contains(arrow.from))
+                        assertFalse("landscape $w x $h step $stepIdx arrow.midpoint inside card", card.contains(arrow.midpoint))
+                    }
+                }
+            }
+        }
+    }
 }
