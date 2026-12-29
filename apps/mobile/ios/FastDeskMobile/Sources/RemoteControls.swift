@@ -177,6 +177,7 @@ struct TrackpadControls: View {
                     .clipShape(shape)
                 }
             }
+            .tutorialAnchor("pad.surface")
 
             Image(systemName: "arrow.up.arrow.down")
                 .frame(width: TrackpadLayout.strip)
@@ -209,6 +210,7 @@ struct TrackpadControls: View {
                     .allowsHitTesting(false)
                 }
                 .remoteSurface(Capsule())
+                .tutorialAnchor("pad.scrollStrip")
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
                 .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
@@ -220,44 +222,64 @@ struct TrackpadControls: View {
     }
 }
 
-/// Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
-/// Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
-/// finger-centered optical bloom while pressed, fading out in place on lift.
-struct LeftMouseKey: View {
+/// Invisible tactile mouse click zone on the landscape left bezel (upper half = left click,
+/// lower half = right click). Clean at rest; illuminates softly with a finger-centered bloom on press.
+struct SideMouseKey: View {
+    let button: UInt8
     let down: Bool
+    let padPlace: PadPlace
+    let isUpperHalf: Bool
+    var backdrop: StreamBackdrop = .gray
     let canvas: () -> VideoCanvasUIView?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var touchPoint: CGPoint?
 
     var body: some View {
+        let onLightGray = backdrop == .gray && colorScheme == .light
+        let washEdge = onLightGray ? Color.primary.opacity(0.10) : Color.white.opacity(0.14)
+        let washFar = onLightGray ? Color.primary.opacity(0.015) : Color.white.opacity(0.02)
+        let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.12)
+        let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.48)
+        let bloomInner = onLightGray ? Color.accentColor.opacity(0.12) : Color.white.opacity(0.14)
+        let label = button == 3 ? mobileActionLabel("右键", "Right") : mobileActionLabel("左键", "Left")
+        let maskStops: [Gradient.Stop] = isUpperHalf
+            ? [
+                .init(color: .clear, location: 0.0),
+                .init(color: .white, location: 0.08),
+                .init(color: .white, location: 0.78),
+                .init(color: .clear, location: 1.0)
+            ]
+            : [
+                .init(color: .clear, location: 0.0),
+                .init(color: .white, location: 0.22),
+                .init(color: .white, location: 0.92),
+                .init(color: .clear, location: 1.0)
+            ]
         GeometryReader { proxy in
             let w = max(1, proxy.size.width)
             let h = max(1, proxy.size.height)
-            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: h * 0.56)
+            let pt = touchPoint ?? CGPoint(x: w * 0.5, y: h * (isUpperHalf ? 0.44 : 0.56))
             let cx = min(max(10, pt.x), max(10, w - 10))
             let cy = min(max(20, pt.y), max(20, h - 20))
             ZStack {
-                // Layer 1: feathered full-zone ambient gradient wash (soft seam at top, fades toward canvas).
+                // Layer 1: feathered full-zone ambient gradient wash.
                 LinearGradient(
-                    colors: [Color.white.opacity(0.14), Color.accentColor.opacity(0.08), Color.white.opacity(0.02)],
+                    colors: [washEdge, Color.accentColor.opacity(onLightGray ? 0.10 : 0.08), washFar],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
                 .mask(
                     LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .white, location: 0.22),
-                            .init(color: .white, location: 1.0)
-                        ],
+                        stops: maskStops,
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 )
                 .opacity(down ? 1 : 0)
 
-                // Layer 2: finger-centered optical light bloom (follows real touchX/touchY, retains position on fade-out).
+                // Layer 2: finger-centered optical light bloom (retains position on fade-out).
                 RadialGradient(
-                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    colors: [Color.accentColor.opacity(0.24), bloomMid, .clear],
                     center: .center,
                     startRadius: 2,
                     endRadius: 58
@@ -267,7 +289,7 @@ struct LeftMouseKey: View {
                 .opacity(down ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    colors: [bloomCore, bloomInner, .clear],
                     center: .center,
                     startRadius: 1,
                     endRadius: 30
@@ -278,11 +300,11 @@ struct LeftMouseKey: View {
             }
             .animation(.easeOut(duration: down ? 0.08 : 0.22), value: down)
             .clipped()
-            .overlay(TouchRelay(padPlace: .sideLeftKey, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
+            .overlay(TouchRelay(padPlace: padPlace, onTouchPoint: { touchPoint = $0 }, canvas: canvas))
             .accessibilityElement()
-            .accessibilityLabel(mobileActionLabel("左键", "Left"))
+            .accessibilityLabel(label)
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { canvas()?.click(1) }
+            .accessibilityAction { canvas()?.click(button) }
         }
     }
 }
@@ -293,11 +315,19 @@ struct LeftMouseKey: View {
 struct RightScrollBezel: View {
     let inUse: Bool
     let stripY: CGFloat?
+    var backdrop: StreamBackdrop = .gray
     let canvas: () -> VideoCanvasUIView?
     let scroll: (Int16) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var touchPoint: CGPoint?
 
     var body: some View {
+        let onLightGray = backdrop == .gray && colorScheme == .light
+        let washFar = onLightGray ? Color.primary.opacity(0.015) : Color.white.opacity(0.02)
+        let washEdge = onLightGray ? Color.primary.opacity(0.09) : Color.white.opacity(0.11)
+        let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.12)
+        let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.48)
+        let bloomInner = onLightGray ? Color.accentColor.opacity(0.12) : Color.white.opacity(0.14)
         GeometryReader { proxy in
             let w = max(1, proxy.size.width)
             let h = max(1, proxy.size.height)
@@ -307,7 +337,7 @@ struct RightScrollBezel: View {
             ZStack {
                 // Layer 1: feathered full-bezel ambient gradient wash (soft fades at top/bottom curved tips).
                 LinearGradient(
-                    colors: [Color.white.opacity(0.02), Color.accentColor.opacity(0.06), Color.white.opacity(0.11)],
+                    colors: [washFar, Color.accentColor.opacity(onLightGray ? 0.09 : 0.06), washEdge],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -327,7 +357,7 @@ struct RightScrollBezel: View {
 
                 // Layer 2: finger-centered optical light bloom.
                 RadialGradient(
-                    colors: [Color.accentColor.opacity(0.24), Color.white.opacity(0.12), .clear],
+                    colors: [Color.accentColor.opacity(0.24), bloomMid, .clear],
                     center: .center,
                     startRadius: 2,
                     endRadius: 58
@@ -337,7 +367,7 @@ struct RightScrollBezel: View {
                 .opacity(inUse ? 1 : 0)
 
                 RadialGradient(
-                    colors: [Color.white.opacity(0.48), Color.white.opacity(0.14), .clear],
+                    colors: [bloomCore, bloomInner, .clear],
                     center: .center,
                     startRadius: 1,
                     endRadius: 30
@@ -439,8 +469,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏右侧的左键按下即点击。",
-                                       "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the left button on the side clicks immediately on press."))
+                Text(mobileActionLabel("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。竖屏左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏时左上角边缘为左键、左下角边缘为右键，按下即触发。",
+                                       "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the upper-left bezel is left click and the lower-left bezel is right click, firing immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",

@@ -93,7 +93,7 @@ struct TrackpadLayout {
 /// What a finger landed on, when that is not simply the picture or the pad. The numbers are those of
 /// `fastdesk_mobile_touch_land`.
 enum PadPlace: UInt8 {
-    case leftKey = 1, rightKey, strip, sideLeftKey
+    case leftKey = 1, rightKey, strip, sideLeftKey, sideRightKey
 }
 
 /// The parts of the pad in use, which light up. The bits are those of `fastdesk_mobile_touch_state`.

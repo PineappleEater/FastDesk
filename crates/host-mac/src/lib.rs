@@ -88,6 +88,8 @@ struct FdMacDisplayInfo {
     left: i32,
     top: i32,
     is_primary: i32,
+    bounds_width: i32,
+    bounds_height: i32,
 }
 
 #[cfg(target_os = "macos")]
@@ -102,6 +104,8 @@ impl Default for FdMacDisplayInfo {
             left: 0,
             top: 0,
             is_primary: 0,
+            bounds_width: 0,
+            bounds_height: 0,
         }
     }
 }
@@ -262,6 +266,8 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
             .collect();
         let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
         let is_virtual = vdisp_id != 0 && item.display_id == vdisp_id;
+        let width = item.width.max(320) as u32;
+        let height = item.height.max(240) as u32;
         out.push(RemoteDisplayInfo {
             id: format!("cg:{}", item.display_id),
             name: if is_virtual {
@@ -271,11 +277,13 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
             } else {
                 raw_name
             },
-            width: item.width.max(320) as u32,
-            height: item.height.max(240) as u32,
+            width,
+            height,
             fps: item.fps.clamp(30, 240) as u32,
             left: item.left,
             top: item.top,
+            bounds_width: if item.bounds_width > 0 { item.bounds_width as u32 } else { width },
+            bounds_height: if item.bounds_height > 0 { item.bounds_height as u32 } else { height },
             is_primary: item.is_primary != 0,
             is_virtual,
             enabled: true,
@@ -296,6 +304,8 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
                 .map(|&c| c as u8)
                 .collect();
             let raw_name = String::from_utf8_lossy(&bytes).trim().to_string();
+            let width = item.width.max(320) as u32;
+            let height = item.height.max(240) as u32;
             out.push(RemoteDisplayInfo {
                 id: sid,
                 name: if raw_name.is_empty() {
@@ -303,11 +313,13 @@ fn list_mac_displays() -> Vec<RemoteDisplayInfo> {
                 } else {
                     raw_name
                 },
-                width: item.width.max(320) as u32,
-                height: item.height.max(240) as u32,
+                width,
+                height,
                 fps: item.fps.clamp(30, 240) as u32,
                 left: item.left,
                 top: item.top,
+                bounds_width: if item.bounds_width > 0 { item.bounds_width as u32 } else { width },
+                bounds_height: if item.bounds_height > 0 { item.bounds_height as u32 } else { height },
                 is_primary: item.is_primary != 0,
                 is_virtual: false,
                 enabled: false,
@@ -550,7 +562,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         let prev_mode = self.cur_mode.lock().map(|g| *g).unwrap_or(DisplayMode::Physical);
         let wanted_cg = parse_cg_display_id(target_display_id.as_deref());
         let cur_cg = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
-        let enc_fps = fps.clamp(30, 120);
+        let enc_fps = fps.clamp(30, 240);
 
         let mut old_ptr_stopped = false;
         let stop_old_capture = |this: &Self| {
@@ -574,11 +586,15 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                 (DisplayMode::Physical, 0)
             }
         } else {
-            // Stop SCStream before tearing down CGVirtualDisplay so ScreenCaptureKit releases
-            // its capture reference before WindowServer destroys the virtual display.
-            stop_old_capture(self);
-            old_ptr_stopped = true;
-            unsafe { fd_host_mac_vdisplay_teardown() };
+            // Only stop capture and tear down CGVirtualDisplay when a virtual display is actually
+            // active; skipping teardown avoids stalling physical-to-physical monitor switches.
+            if prev_mode.uses_virtual_display() || unsafe { fd_host_mac_vdisplay_id() } != 0 {
+                // Stop SCStream before tearing down CGVirtualDisplay so ScreenCaptureKit releases
+                // its capture reference before WindowServer destroys the virtual display.
+                stop_old_capture(self);
+                old_ptr_stopped = true;
+                unsafe { fd_host_mac_vdisplay_teardown() };
+            }
             (DisplayMode::Physical, 0)
         };
 
@@ -932,7 +948,7 @@ impl CoreMediaBackend for MacCoreBackend {
                 codec,
                 base_flags,
             });
-            let enc_fps = spec.fps.clamp(30, 120);
+            let enc_fps = spec.fps.clamp(30, 240);
             let want_virtual = !spec.secondary_display
                 && spec.display_mode.uses_virtual_display()
                 && unsafe { fd_host_mac_vdisplay_supported() };

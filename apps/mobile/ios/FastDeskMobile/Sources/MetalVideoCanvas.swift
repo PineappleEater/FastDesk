@@ -106,6 +106,16 @@ final class HardwareSampleVideoDecoder {
         return _formatDescription
     }
 
+    var decodedDimensions: CGSize? {
+        stateLock.lock()
+        let fmt = _formatDescription
+        stateLock.unlock()
+        guard let fmt else { return nil }
+        let d = CMVideoFormatDescriptionGetDimensions(fmt)
+        guard d.width > 0, d.height > 0 else { return nil }
+        return CGSize(width: CGFloat(d.width), height: CGFloat(d.height))
+    }
+
     func reset() {
         stateLock.lock()
         _formatDescription = nil
@@ -398,6 +408,22 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
     var externalScrollBezelWidth: CGFloat = 0
+    var backdrop: StreamBackdrop = .gray {
+        didSet {
+            if oldValue != backdrop {
+                backgroundColor = backdrop.uiColor
+            }
+        }
+    }
+    var targetFps: Int = 60 {
+        didSet {
+            if oldValue != targetFps {
+                updateRefreshPacemaker()
+            }
+        }
+    }
+    private var refreshPacemaker: CADisplayLink?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     var onInputEvents: (([DecodedInputEvent]) -> Void)?
     var onZoomChanged: ((CGFloat) -> Void)?
     var onThreeFingerTap: (() -> Void)?
@@ -433,6 +459,9 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     private var longPressTimer: Timer?
     private let touchDefaults = UILongPressGestureRecognizer()
     private let momentum = ScrollMomentum()
+    private var stripVelocity = ScrollVelocityTracker()
+    private var stripBrakeVelocityY: CGFloat = 0
+    private var stripBrakeTime: TimeInterval = 0
     private var touchScrolled = false
     /// One finger is moving the picture or the page.
     private var pictureSlid = false
@@ -505,7 +534,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         )
         super.init(frame: frame)
         dragHaptic.prepare()
-        backgroundColor = .systemGray6
+        backgroundColor = backdrop.uiColor
         isMultipleTouchEnabled = true
         clipsToBounds = true
 
@@ -519,6 +548,15 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
         let rawSelf = Unmanaged.passUnretained(self).toOpaque()
         RustCoreBridge.setVideoFrameCallback(rustVideoFrameTrampoline, userData: rawSelf)
+        let center = NotificationCenter.default
+        lifecycleObservers = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.stopRefreshPacemaker()
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.updateRefreshPacemaker()
+            }
+        ]
     }
 
     private func setupPeripheralAndGestureRecognizers() {
@@ -576,10 +614,36 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     deinit {
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
+        stopRefreshPacemaker()
         RustCoreBridge.setVideoFrameCallback(nil, userData: nil)
         stopLongPressTimer()
         pointerTimer?.invalidate()
         cursorWatch?.stop()
+    }
+
+    private func updateRefreshPacemaker() {
+        let shouldRun = window != nil && targetFps > 60 && UIApplication.shared.applicationState == .active
+        if shouldRun {
+            guard refreshPacemaker == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(keepHighRefreshRate(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            refreshPacemaker = link
+        } else {
+            stopRefreshPacemaker()
+        }
+    }
+
+    private func stopRefreshPacemaker() {
+        refreshPacemaker?.invalidate()
+        refreshPacemaker = nil
+    }
+
+    @objc private func keepHighRefreshRate(_ link: CADisplayLink) {
+        // Intentional no-op: keeps ProMotion display cadence elevated at 120 Hz while
+        // AVSampleBufferDisplayLayer presents incoming 120/144 fps video frames.
+        _ = link.targetTimestamp
     }
 
     func receiveRustVideoFrame(dataPtr: UnsafePointer<UInt8>, length: Int, flags: UInt8) {
@@ -602,6 +666,7 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateRefreshPacemaker()
         if window == nil {
             endGlide()
             momentum.stop()
@@ -936,6 +1001,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     func stopScrolling() {
         momentum.stop()
+        stripVelocity.reset()
+        stripBrakeVelocityY = 0
         touchScrolled = false
         pictureSlid = false
         picturePanned = false
@@ -949,13 +1016,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func finishSlide(_ pan: UIPanGestureRecognizer) {
         guard pan.state == .ended, pictureSlid, !explicitHold else { return }
+        if onStrip { return }
         pictureSlid = false
-        if onStrip {
-            // It moves the page alone, even while the picture is enlarged.
-            momentum.start(WheelProjection(velocity: CGPoint(x: 0, y: pan.velocity(in: self).y), rate: ScrollSpeed.coast),
-                           wheel: ScrollMomentum.wheelPerPoint(touchMode) * (touchMode == .fullTrackpad ? 1 : ScrollSpeed.strip))
-            return
-        }
         momentum.start(WheelProjection(velocity: pan.velocity(in: self),
                                        rate: ScrollSpeed.coast),
                        wheel: ScrollMomentum.wheelPerPoint(touchMode)) { [weak self] delta in
@@ -1442,6 +1504,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         if phase == UInt8(FD_TOUCH_PHASE_ENDED), touches.count == 1, touchIds.isEmpty, TapMagnet.enabled {
             translator.aimTap(at: touches[0].location(in: self)) { TapMagnet.shownPicture(displayLayer) }
         }
+        let wasOnStrip = onStrip
+        let hadSlid = pictureSlid
         var events: [DecodedInputEvent]
         if phase == UInt8(FD_TOUCH_PHASE_MOVED),
            touches.count == 1,
@@ -1449,28 +1513,53 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
            let coalesced = event?.coalescedTouches(for: touches[0]),
            coalesced.count > 1 {
             let tid = id(for: touches[0])
+            let trackStrip = onStrip || translator.state.light.contains(.strip)
+            if trackStrip { stoppingTouch = nil }
             events = []
             for sample in coalesced {
                 let loc = sample.location(in: self)
                 lastFinger = loc
+                if trackStrip {
+                    stripVelocity.add(y: loc.y, time: sample.timestamp)
+                }
                 events.append(contentsOf: translator.process(
                     points: [FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase)],
                     nowMs: ms(sample.timestamp)
                 ))
             }
         } else {
+            if phase == UInt8(FD_TOUCH_PHASE_MOVED),
+               touches.count == 1,
+               touchIds.count == 1,
+               onStrip || translator.state.light.contains(.strip) {
+                stoppingTouch = nil
+                stripVelocity.add(y: touches[0].location(in: self).y, time: touches[0].timestamp)
+            }
             events = translator.process(points: pts, nowMs: nowMs)
         }
         let state = translator.state
+        if phase == UInt8(FD_TOUCH_PHASE_BEGAN) {
+            if touchIds.count == 1 && state.light.contains(.strip) {
+                onStrip = true
+                stripVelocity.begin(y: touches[0].location(in: self).y, time: touches[0].timestamp)
+            } else if touchIds.count > 1 {
+                stripVelocity.reset()
+                stripBrakeVelocityY = 0
+            }
+        }
         // Every other one-finger gesture sends pointer or button events.
         let oneFinger = state.fingers == 1
         for event in events {
             switch event {
             case .highResScroll where oneFinger, .viewportChanged where oneFinger:
+                stoppingTouch = nil
                 pictureSlid = true
-                onStrip = state.light.contains(.strip)
-            case .highResScroll: touchScrolled = true
+                onStrip = onStrip || state.light.contains(.strip)
+            case .highResScroll:
+                stoppingTouch = nil
+                touchScrolled = true
             case let .viewportChanged(zoom, _, _):
+                stoppingTouch = nil
                 blockCoast = true
                 picturePanned = state.fingers == 2
                 if abs(CGFloat(zoom) - currentZoom) > 0.002 { pinched = ProcessInfo.processInfo.systemUptime }
@@ -1485,6 +1574,32 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             startLongPressTimerIfNeeded()
         }
         dispatchTouch(events)
+        if phase == UInt8(FD_TOUCH_PHASE_ENDED) && wasOnStrip && touchIds.isEmpty {
+            if hadSlid && !explicitHold {
+                var vy = stripVelocity.velocityY(endTime: touches[0].timestamp)
+                if vy != 0 {
+                    if ProcessInfo.processInfo.systemUptime - stripBrakeTime < 0.22 && stripBrakeVelocityY * vy > 0 {
+                        vy = min(max(vy + stripBrakeVelocityY * 0.65, -6500), 6500)
+                    }
+                    let stripMult: CGFloat = touchMode == .fullTrackpad ? 1 : ScrollSpeed.strip
+                    momentum.start(
+                        WheelProjection(velocity: CGPoint(x: 0, y: vy), rate: ScrollSpeed.coast),
+                        wheel: ScrollMomentum.wheelPerPoint(touchMode) * stripMult
+                    )
+                }
+            }
+            onStrip = false
+            pictureSlid = false
+            stripBrakeVelocityY = 0
+            stripVelocity.reset()
+        } else if phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
+            stripVelocity.reset()
+            stripBrakeVelocityY = 0
+            if touchIds.isEmpty {
+                onStrip = false
+                pictureSlid = false
+            }
+        }
     }
 
     private func routeTouches(_ touches: Set<UITouch>, phase: UInt8, event: UIEvent?) {
@@ -1548,6 +1663,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         stoppingTouch = nil
         dragHaptic.prepare()
         if momentum.active {
+            stripBrakeVelocityY = momentum.activeVelocity.y
+            stripBrakeTime = ProcessInfo.processInfo.systemUptime
             momentum.stop()
             if touches.count == 1, let touch = touches.first, touch.type == .direct {
                 stoppingTouch = ObjectIdentifier(touch)
@@ -1672,6 +1789,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var touchMode: TouchControlMode
     var streamSize: CGSize
     var externalScrollBezelWidth: CGFloat = 0
+    var backdrop: StreamBackdrop = .gray
+    var targetFps: Int = 60
     var remoteMac: Bool
     var focusScale: Double?
     var onInputEvents: ([DecodedInputEvent]) -> Void
@@ -1689,6 +1808,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.touchMode = touchMode
         v.streamSize = streamSize
         v.externalScrollBezelWidth = externalScrollBezelWidth
+        v.backdrop = backdrop
+        v.targetFps = targetFps
         v.focusScale = focusScale
         v.setTypingWindow(typingWindow)
         v.onInputEvents = onInputEvents
@@ -1708,6 +1829,8 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.touchMode = touchMode
         uiView.streamSize = streamSize
         uiView.externalScrollBezelWidth = externalScrollBezelWidth
+        uiView.backdrop = backdrop
+        uiView.targetFps = targetFps
         uiView.focusScale = focusScale
         uiView.setTypingWindow(typingWindow)
         uiView.onInputEvents = onInputEvents

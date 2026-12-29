@@ -23,9 +23,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -41,7 +47,9 @@ import kotlin.math.roundToInt
  * every touch, so a finger can slide across all of them. [light] has the bits of [NativeCore.touchState]. */
 @Composable
 internal fun TrackpadControls(
-    pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit, modifier: Modifier
+    pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
+    modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
@@ -55,7 +63,7 @@ internal fun TrackpadControls(
         val stripTopPx = with(density) { ((if (landscape) 8f else maxHeight.value - pad.surface) + inset.value).dp.toPx() }
         Row(slot, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val keys = if (landscape) 0f else pad.keys
-            Column(Modifier.weight(1f).fillMaxHeight().glass(Corner.large)) {
+            Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }.glass(Corner.large)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (pad.surface - keys > 100f || landscape)
                         Icon(Icons.Outlined.SwipeVertical, null, tint = scheme.onSurfaceVariant.copy(alpha = .6f))
@@ -70,7 +78,9 @@ internal fun TrackpadControls(
                 }
             }
             val glowColor = scheme.onSurface
-            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset).glass(CircleShape)
+            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset)
+                .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
+                .glass(CircleShape)
                 .clip(CircleShape)
                 .drawWithContent {
                     drawContent()
@@ -186,48 +196,55 @@ internal fun MouseKeyFace(button: Int, light: Int, click: (Int) -> Unit, modifie
     }
 }
 
-/** Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
- * Pure OLED black at rest; illuminates the whole zone with a feathered gradient wash plus a
- * finger-centered optical bloom while pressed, fading out in place on lift. */
+/** Invisible tactile mouse click zone on the landscape left bezel (upper half = left click,
+ * lower half = right click). Clean at rest; illuminates softly with a finger-centered bloom on press. */
 @Composable
-internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -> Unit, modifier: Modifier) {
-    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 220), label = "left bezel glow")
+internal fun SideMouseKeyGlow(
+    down: Boolean,
+    touchPoint: Offset?,
+    isUpperHalf: Boolean,
+    button: Int,
+    label: String,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY,
+    click: (Int) -> Unit,
+    modifier: Modifier
+) {
+    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 220), label = "side bezel glow")
     val accent = MaterialTheme.colorScheme.primary
-    val label = stringResource(R.string.mobile_key_left)
+    val onLightGray = backdrop == StreamBackdrop.GRAY && MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val washEdge = if (onLightGray) onSurface.copy(alpha = 0.10f * glowAlpha) else Color.White.copy(alpha = 0.14f * glowAlpha)
+    val washFar = if (onLightGray) onSurface.copy(alpha = 0.015f * glowAlpha) else Color.White.copy(alpha = 0.02f * glowAlpha)
+    val bloomMid = if (onLightGray) onSurface.copy(alpha = 0.08f * glowAlpha) else Color.White.copy(alpha = 0.12f * glowAlpha)
+    val bloomCore = if (onLightGray) accent.copy(alpha = 0.32f * glowAlpha) else Color.White.copy(alpha = 0.48f * glowAlpha)
+    val bloomInner = if (onLightGray) accent.copy(alpha = 0.12f * glowAlpha) else Color.White.copy(alpha = 0.14f * glowAlpha)
     Box(
         modifier
             .clip(androidx.compose.ui.graphics.RectangleShape)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
                     val w = size.width.coerceAtLeast(1f)
                     val h = size.height.coerceAtLeast(1f)
-                    // Layer 1: feathered full-zone ambient wash (soft seam at top, fades toward canvas).
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.14f * glowAlpha),
-                                accent.copy(alpha = 0.08f * glowAlpha),
-                                Color.White.copy(alpha = 0.02f * glowAlpha)
+                                washEdge,
+                                accent.copy(alpha = (if (onLightGray) 0.10f else 0.08f) * glowAlpha),
+                                washFar
                             )
                         )
                     )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 1f),
-                            0.22f to Color.Transparent,
-                            1.0f to Color.Transparent
-                        )
-                    )
-                    // Layer 2: finger-centered optical bloom (retains last touchPoint across fade-out).
                     val cx = (touchPoint?.x ?: w * 0.5f).coerceIn(10f.dp.toPx(), (w - 10f.dp.toPx()).coerceAtLeast(10f.dp.toPx()))
-                    val cy = (touchPoint?.y ?: h * 0.56f).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
+                    val fallbackY = h * (if (isUpperHalf) 0.44f else 0.56f)
+                    val cy = (touchPoint?.y ?: fallbackY).coerceIn(20f.dp.toPx(), (h - 20f.dp.toPx()).coerceAtLeast(20f.dp.toPx()))
                     val center = Offset(cx, cy)
                     val outerRadius = 58.dp.toPx()
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 accent.copy(alpha = 0.24f * glowAlpha),
-                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                bloomMid,
                                 Color.Transparent
                             ),
                             center = center,
@@ -240,8 +257,8 @@ internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.48f * glowAlpha),
-                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                bloomCore,
+                                bloomInner,
                                 Color.Transparent
                             ),
                             center = center,
@@ -250,12 +267,30 @@ internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -
                         radius = innerRadius,
                         center = center
                     )
+                    drawRect(
+                        brush = if (isUpperHalf) {
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.08f to Color.Black,
+                                0.78f to Color.Black,
+                                1.0f to Color.Transparent
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.22f to Color.Black,
+                                0.92f to Color.Black,
+                                1.0f to Color.Transparent
+                            )
+                        },
+                        blendMode = BlendMode.DstIn
+                    )
                 }
             }
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button
-                onClick { click(BUTTON_LEFT); true }
+                onClick { click(button); true }
             }
     )
 }
@@ -264,13 +299,27 @@ internal fun LeftMouseKeyGlow(down: Boolean, touchPoint: Offset?, click: (Int) -
  * Pure OLED black at rest; illuminates the whole bezel softly plus a finger-centered optical bloom
  * while scrolling, fading out in place on lift. */
 @Composable
-internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: Float, modifier: Modifier) {
+internal fun RightScrollBezelGlow(
+    inUse: Boolean,
+    touchPoint: Offset?,
+    stripY: Float,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY,
+    modifier: Modifier
+) {
     val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(if (inUse) 80 else 220), label = "right bezel glow")
     val accent = MaterialTheme.colorScheme.primary
+    val onLightGray = backdrop == StreamBackdrop.GRAY && MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val washFar = if (onLightGray) onSurface.copy(alpha = 0.015f * glowAlpha) else Color.White.copy(alpha = 0.02f * glowAlpha)
+    val washEdge = if (onLightGray) onSurface.copy(alpha = 0.09f * glowAlpha) else Color.White.copy(alpha = 0.11f * glowAlpha)
+    val bloomMid = if (onLightGray) onSurface.copy(alpha = 0.08f * glowAlpha) else Color.White.copy(alpha = 0.12f * glowAlpha)
+    val bloomCore = if (onLightGray) accent.copy(alpha = 0.32f * glowAlpha) else Color.White.copy(alpha = 0.48f * glowAlpha)
+    val bloomInner = if (onLightGray) accent.copy(alpha = 0.12f * glowAlpha) else Color.White.copy(alpha = 0.14f * glowAlpha)
     val label = stringResource(R.string.mobile_pad_scroll)
     Box(
         modifier
             .clip(androidx.compose.ui.graphics.RectangleShape)
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 if (glowAlpha > 0.01f) {
                     val w = size.width.coerceAtLeast(1f)
@@ -279,18 +328,10 @@ internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: F
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.02f * glowAlpha),
-                                accent.copy(alpha = 0.06f * glowAlpha),
-                                Color.White.copy(alpha = 0.11f * glowAlpha)
+                                washFar,
+                                accent.copy(alpha = (if (onLightGray) 0.09f else 0.06f) * glowAlpha),
+                                washEdge
                             )
-                        )
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 1f),
-                            0.08f to Color.Transparent,
-                            0.92f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 1f)
                         )
                     )
                     // Layer 2: finger-centered optical bloom.
@@ -303,7 +344,7 @@ internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: F
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 accent.copy(alpha = 0.24f * glowAlpha),
-                                Color.White.copy(alpha = 0.12f * glowAlpha),
+                                bloomMid,
                                 Color.Transparent
                             ),
                             center = center,
@@ -316,8 +357,8 @@ internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: F
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.48f * glowAlpha),
-                                Color.White.copy(alpha = 0.14f * glowAlpha),
+                                bloomCore,
+                                bloomInner,
                                 Color.Transparent
                             ),
                             center = center,
@@ -325,6 +366,15 @@ internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: F
                         ),
                         radius = innerRadius,
                         center = center
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.08f to Color.Black,
+                            0.92f to Color.Black,
+                            1.0f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
                     )
                 }
             }
@@ -336,24 +386,34 @@ internal fun RightScrollBezelGlow(inUse: Boolean, touchPoint: Offset?, stripY: F
  * They are sibling views, so the framework gives each finger to the one it landed on. */
 @SuppressLint("ViewConstructor")
 internal class TouchSurface(context: Context, private val pad: View) : ViewGroup(context) {
-    /** Takes the fingers on the left key, with the distance from the pad's origin to the key's. */
+    /** Takes the fingers on the upper-left key (left click), with the distance from the pad's origin. */
     var onKey: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
+    /** Takes the fingers on the lower-left key (right click), with the distance from the pad's origin. */
+    var onRightKey: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
     /** Takes the fingers on the right scroll bezel, with the distance from the pad's origin to the strip's. */
     var onScrollStrip: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
     private val key = View(context)
+    private val rightKeyView = View(context)
     private val scrollStrip = View(context)
     private var area = Rect()
     private var keyArea = Rect()
+    private var rightKeyArea = Rect()
     private var scrollArea = Rect()
 
     init {
         isMotionEventSplittingEnabled = true
         addView(pad)
         addView(key)
+        addView(rightKeyView)
         addView(scrollStrip)
         @SuppressLint("ClickableViewAccessibility")
         key.setOnTouchListener { _, event ->
             onKey(event, (keyArea.left - area.left).toFloat(), (keyArea.top - area.top).toFloat())
+            true
+        }
+        @SuppressLint("ClickableViewAccessibility")
+        rightKeyView.setOnTouchListener { _, event ->
+            onRightKey(event, (rightKeyArea.left - area.left).toFloat(), (rightKeyArea.top - area.top).toFloat())
             true
         }
         @SuppressLint("ClickableViewAccessibility")
@@ -364,10 +424,11 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
     }
 
     /** In pixels of the stream. */
-    fun place(area: Rect, key: Rect, scrollStrip: Rect = Rect()) {
-        if (area == this.area && key == keyArea && scrollStrip == scrollArea) return
+    fun place(area: Rect, key: Rect, rightKey: Rect = Rect(), scrollStrip: Rect = Rect()) {
+        if (area == this.area && key == keyArea && rightKey == rightKeyArea && scrollStrip == scrollArea) return
         this.area = area
         keyArea = key
+        rightKeyArea = rightKey
         scrollArea = scrollStrip
         requestLayout()
     }
@@ -379,6 +440,8 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
         pad.layout(area.left, area.top, area.right, area.bottom)
         key.visibility = if (keyArea.isEmpty) GONE else VISIBLE
         key.layout(keyArea.left, keyArea.top, keyArea.right, keyArea.bottom)
+        rightKeyView.visibility = if (rightKeyArea.isEmpty) GONE else VISIBLE
+        rightKeyView.layout(rightKeyArea.left, rightKeyArea.top, rightKeyArea.right, rightKeyArea.bottom)
         scrollStrip.visibility = if (scrollArea.isEmpty) GONE else VISIBLE
         scrollStrip.layout(scrollArea.left, scrollArea.top, scrollArea.right, scrollArea.bottom)
     }

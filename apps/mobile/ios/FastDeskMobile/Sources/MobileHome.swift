@@ -487,9 +487,15 @@ struct HomeSettings: View {
     @AppStorage("remote.touch.layout") private var touch = TouchControlMode.directTouch.rawValue
     @AppStorage("remote.fitWindow") private var fitWindow = true
     @AppStorage("remote.quality") private var quality = StreamPreset.balanced.rawValue
+    @AppStorage("remote.fps") private var defaultFps = 60
+    @AppStorage("remote.bitrateKbps") private var defaultBitrateKbps = 0
+    @AppStorage("remote.chroma444") private var defaultChroma444 = false
+    @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage(AppLanguage.key) private var language = ""
+    @AppStorage(RemoteTutorial.completedKey) private var tutorialCompleted = false
+    @State private var showingTutorial = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -497,13 +503,52 @@ struct HomeSettings: View {
             Form {
                 Section(mobileActionLabel("连接时默认使用", "When you connect")) {
                     inputMode
-                    Picker(selection: $quality) {
+                    Picker(selection: Binding(
+                        get: { StreamPreset.fromSaved(quality).preset.rawValue },
+                        set: { raw in
+                            quality = raw
+                            let next = StreamPreset(rawValue: raw) ?? .balanced
+                            if next != .custom {
+                                defaultFps = next.defaultFps
+                                defaultBitrateKbps = Int(next.defaultBitrateKbps)
+                                defaultChroma444 = next.defaultChroma444
+                            }
+                        }
+                    )) {
                         ForEach(StreamPreset.allCases) { Text($0.title).tag($0.rawValue) }
                     } label: {
                         Text(mobileActionLabel("画质", "Quality"))
                         Text(verbatim: resolution).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                     }
+                    Picker(mobileActionLabel("帧率", "Frame rate"), selection: Binding(
+                        get: { StreamQualityChoices.fpsOptions.contains(defaultFps) ? defaultFps : 60 },
+                        set: { next in
+                            defaultFps = next
+                            quality = StreamPreset.custom.rawValue
+                        }
+                    )) {
+                        ForEach(StreamQualityChoices.fpsOptions, id: \.self) { fps in
+                            Text(verbatim: "\(fps) fps").tag(fps)
+                        }
+                    }
+                    Picker(mobileActionLabel("码率", "Bitrate"), selection: Binding(
+                        get: {
+                            let v = defaultBitrateKbps > 0 ? UInt32(defaultBitrateKbps) : 0
+                            return StreamQualityChoices.bitrateOptions.contains(v) ? v : 0
+                        },
+                        set: { next in
+                            defaultBitrateKbps = Int(next)
+                            quality = StreamPreset.custom.rawValue
+                        }
+                    )) {
+                        ForEach(StreamQualityChoices.bitrateOptions, id: \.self) { br in
+                            Text(verbatim: StreamQualityChoices.bitrateLabel(br)).tag(br)
+                        }
+                    }
                     Toggle(mobileActionLabel("画面适应\(deviceWord)", "Fit the picture to the \(deviceWord)"), isOn: $fitWindow)
+                    Picker(mobileActionLabel("边缘背景", "Edge backdrop"), selection: $backdrop) {
+                        ForEach(StreamBackdrop.allCases) { Text($0.title).tag($0) }
+                    }
                     if touch != TouchControlMode.directTouch.rawValue { PointerSpeedRow() }
                     ScrollSpeedRow(mode: TouchControlMode(rawValue: touch) ?? .directTouch).id(touch)
                     FollowPointerRow()
@@ -535,6 +580,14 @@ struct HomeSettings: View {
                     NavigationLink {
                         GestureGuide()
                     } label: { Label(mobileActionLabel("手势说明", "Gestures"), systemImage: "hand.draw") }
+                    Toggle(isOn: Binding(get: { !tutorialCompleted }, set: { tutorialCompleted = !$0 })) {
+                        Label(mobileActionLabel("下次远控时显示教程", "Show tutorial next session"), systemImage: "sparkles")
+                    }
+                    Button {
+                        showingTutorial = true
+                    } label: {
+                        row(mobileActionLabel("预览使用教程", "Preview tutorial"), "play.rectangle")
+                    }
                     if let last = ConnectionTrace.last {
                         NavigationLink {
                             ConnectionHistory(trace: last)
@@ -551,6 +604,27 @@ struct HomeSettings: View {
             .navigationTitle(mobileActionLabel("设置", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { HomeTitle(title: mobileActionLabel("设置", "Settings")) }
+            .fullScreenCover(isPresented: $showingTutorial) {
+                RemoteTutorialOverlay(
+                    liveDock: nil,
+                    liveSize: .zero,
+                    landscape: false,
+                    onFinish: {
+                        showingTutorial = false
+                    }
+                )
+            }
+            .onAppear {
+                let (migrated, wasHighFps) = StreamPreset.fromSaved(quality)
+                if wasHighFps {
+                    quality = migrated.rawValue
+                    defaultFps = 120
+                    defaultBitrateKbps = 0
+                    defaultChroma444 = false
+                    UserDefaults.standard.set(2560, forKey: "remote.resolutionWidth")
+                    UserDefaults.standard.set(1440, forKey: "remote.resolutionHeight")
+                }
+            }
         }
     }
 
@@ -577,9 +651,11 @@ struct HomeSettings: View {
     }
 
     private var resolution: String {
-        let preset = StreamPreset(rawValue: quality) ?? .balanced
+        let preset = StreamPreset.fromSaved(quality).preset
+        let fps = StreamQualityChoices.fpsOptions.contains(defaultFps) ? defaultFps : preset.defaultFps
+        let br = defaultBitrateKbps > 0 ? StreamQualityChoices.bitrateLabel(UInt32(defaultBitrateKbps)) : StreamQualityChoices.bitrateLabel(0)
         return (fitWindow ? mobileActionLabel("自适应", "Adaptive") : "\(preset.resolution.width) × \(preset.resolution.height)")
-            + " · \(preset.defaultFps) Hz"
+            + " · \(fps) Hz · \(br)"
     }
 
     private func row(_ title: String, _ symbol: String) -> some View {

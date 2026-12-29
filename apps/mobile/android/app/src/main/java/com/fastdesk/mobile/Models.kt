@@ -1,6 +1,7 @@
 package com.fastdesk.mobile
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -14,6 +15,20 @@ import javax.crypto.spec.GCMParameterSpec
 
 enum class ThemePreference { SYSTEM, LIGHT, DARK }
 
+enum class StreamBackdrop(val wire: String, private val zh: String, private val en: String) {
+    GRAY("gray", "灰色", "Gray"),
+    BLACK("black", "纯黑", "Black");
+
+    val title: String get() = words(zh, en)
+
+    companion object {
+        const val KEY = "remote.backdrop"
+
+        fun saved(prefs: SharedPreferences): StreamBackdrop =
+            entries.firstOrNull { it.wire == prefs.getString(KEY, null) } ?: GRAY
+    }
+}
+
 enum class TouchControlMode(val code: Int) {
     DIRECT_TOUCH(1), TRACKPAD_RELATIVE(0), FULL_TRACKPAD(2);
 
@@ -25,13 +40,28 @@ enum class TouchControlMode(val code: Int) {
     }
 }
 
-enum class StreamPreset(private val zh: String, private val en: String, val fps: Int, val chroma444: Boolean) {
-    SMOOTH_LOW_BANDWIDTH("流畅", "Smooth", 60, false),
-    BALANCED("均衡", "Balanced", 60, false),
-    TRUE_COLOR_OFFICE("清晰", "Sharp", 60, true),
-    LOW_LATENCY_GAMING("120 帧", "120 fps", 120, false);
+internal object StreamQualityChoices {
+    val fpsOptions = listOf(30, 60, 120, 144)
+    val bitrateOptions = listOf(0, 8000, 15000, 30000, 50000, 80000, 120000, 200000)
+
+    fun bitrateLabel(kbps: Int): String = if (kbps <= 0) words("自动", "Auto") else "${kbps / 1000} Mbps"
+}
+
+enum class StreamPreset(private val zh: String, private val en: String, val fps: Int, val defaultBitrateKbps: Int, val chroma444: Boolean) {
+    CUSTOM("自定义", "Custom", 60, 0, false),
+    SMOOTH_LOW_BANDWIDTH("流畅", "Smooth", 60, 8000, false),
+    BALANCED("均衡", "Balanced", 60, 0, false),
+    TRUE_COLOR_OFFICE("清晰", "Sharp", 60, 0, true);
 
     val title: String get() = words(zh, en)
+
+    companion object {
+        fun fromSaved(raw: String?): Pair<StreamPreset, Boolean> {
+            if (raw == "LOW_LATENCY_GAMING") return CUSTOM to true
+            val found = entries.firstOrNull { it.name == raw } ?: BALANCED
+            return found to false
+        }
+    }
 }
 
 enum class DisplayModeOption(val wireValue: String, private val zh: String, private val en: String) {
@@ -370,6 +400,8 @@ data class RemoteDisplayInfo(
     val fps: Int = 60,
     val left: Int = 0,
     val top: Int = 0,
+    val bounds_width: Int = 0,
+    val bounds_height: Int = 0,
     val is_primary: Boolean = false,
     val is_virtual: Boolean = false,
     val enabled: Boolean = true
@@ -503,6 +535,7 @@ data class StreamSessionOptions(
     val width: Int = 2560,
     val height: Int = 1600,
     val fps: Int = 60,
+    val bitrateKbps: Int = 0,
     val chroma444: Boolean = false,
     val privacyScreen: Boolean = true,
     val displayMode: DisplayModeOption = DisplayModeOption.SUPER_SCREEN,
@@ -512,27 +545,37 @@ data class StreamSessionOptions(
     val dpiPercent: Int = 150,
     val touchMode: TouchControlMode = TouchControlMode.DIRECT_TOUCH
 ) {
-    fun videoCodec(): String = if (chroma444 || preset == StreamPreset.LOW_LATENCY_GAMING) "hevc" else "h264"
+    fun videoCodec(): String = if (chroma444 || fps > 60) "hevc" else "h264"
 
     fun withPreset(value: StreamPreset, phone: Boolean = false): StreamSessionOptions {
+        if (value == StreamPreset.CUSTOM) return copy(preset = StreamPreset.CUSTOM)
         val (w, h) = when (value) {
             StreamPreset.TRUE_COLOR_OFFICE -> 3024 to 1890
             StreamPreset.SMOOTH_LOW_BANDWIDTH -> 1280 to 720
-            StreamPreset.LOW_LATENCY_GAMING -> 2560 to 1440
-            StreamPreset.BALANCED -> 2560 to 1600
+            StreamPreset.CUSTOM, StreamPreset.BALANCED -> 2560 to 1600
         }
         // On a phone, a sharper picture must not make the buttons smaller.
-        return copy(preset = value, width = w, height = h, fps = value.fps, chroma444 = value.chroma444,
-            dpiPercent = if (w > 1920 && phone) 200 else 150)
+        return copy(
+            preset = value,
+            width = w,
+            height = h,
+            fps = value.fps,
+            bitrateKbps = value.defaultBitrateKbps,
+            chroma444 = value.chroma444,
+            dpiPercent = if (w > 1920 && phone) 200 else 150
+        )
     }
 
     /** The connection sets the limit by itself. Mobile data also costs money. */
-    fun bitrateKbps(mobileData: Boolean): Int = when {
-        preset == StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
-        !mobileData -> 200000
-        preset == StreamPreset.TRUE_COLOR_OFFICE -> 60000
-        preset == StreamPreset.LOW_LATENCY_GAMING -> 45000
-        else -> 20000
+    fun effectiveBitrateKbps(mobileData: Boolean): Int {
+        if (bitrateKbps > 0) return bitrateKbps
+        return when {
+            preset == StreamPreset.SMOOTH_LOW_BANDWIDTH -> 8000
+            !mobileData -> 200000
+            preset == StreamPreset.TRUE_COLOR_OFFICE -> 60000
+            preset == StreamPreset.CUSTOM && fps >= 120 -> 45000
+            else -> 20000
+        }
     }
 }
 

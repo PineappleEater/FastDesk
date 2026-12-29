@@ -39,6 +39,19 @@ impl MonitorFeeds {
     }
 }
 
+fn overview_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let w = width.max(320);
+    let h = height.max(240);
+    let (max_w, max_h) = if w >= h { (1600u32, 1000u32) } else { (1000u32, 1600u32) };
+    if w <= max_w && h <= max_h {
+        return ((w & !1).max(320), (h & !1).max(240));
+    }
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+    let out_w = ((w as f64 * scale).floor() as u32 & !1).max(320);
+    let out_h = ((h as f64 * scale).floor() as u32 & !1).max(240);
+    (out_w, out_h)
+}
+
 pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let Ok(h) = active_handle() else { return 0 };
@@ -55,15 +68,21 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
     let is_lan = h.health.lock().map(|g| g.lan).unwrap_or(false)
         || classify_connection_path(h.session.connection()).0 == "lan";
     let overview_bitrate_kbps = if is_lan {
-        20_000
+        8_000
     } else if h.road.direct {
-        10_000
+        5_000
     } else {
-        4_000
+        2_500
+    };
+    let (ov_w, ov_h) = overview_dimensions(target.width, target.height);
+    let active_direct = if h.road.direct {
+        lines::selected_direct_addr(h.session.connection())
+    } else {
+        None
     };
     let spec = StreamSpec {
-        width: target.width,
-        height: target.height,
+        width: ov_w,
+        height: ov_h,
         fps: 30,
         bitrate_kbps: overview_bitrate_kbps,
         codec: VideoCodec::H264,
@@ -101,7 +120,17 @@ pub(crate) fn open(generation: u64, id: &str, wire: u8) -> u64 {
     let os = h.overview.os;
     crate::shared_runtime().spawn(async move {
         let connect = async {
-            let conn = lines::again(&road, &target, CORE_ALPN).await.ok()?.conn;
+            let route = if let Some(addr) = active_direct {
+                let mut pinned = target.clone();
+                pinned.direct = vec![addr];
+                match lines::again(&road, &pinned, CORE_ALPN).await {
+                    Ok(r) => r,
+                    Err(_) => lines::again(&road, &target, CORE_ALPN).await.ok()?,
+                }
+            } else {
+                lines::again(&road, &target, CORE_ALPN).await.ok()?
+            };
+            let conn = route.conn;
             let pair = CoreClientSession::attach(
                 0,
                 conn.clone(),
@@ -229,5 +258,26 @@ pub(crate) fn close(token: u64) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overview_dimensions;
+
+    #[test]
+    fn overview_dimensions_caps_large_displays_and_preserves_aspect() {
+        assert_eq!(overview_dimensions(3840, 2160), (1600, 900));
+        let (rw, rh) = overview_dimensions(3024, 1964);
+        assert!(rw <= 1600 && rh <= 1000 && rw % 2 == 0 && rh % 2 == 0);
+        let ratio_in = 3024.0 / 1964.0;
+        let ratio_out = rw as f64 / rh as f64;
+        assert!((ratio_in - ratio_out).abs() < 0.01);
+
+        let (pw, ph) = overview_dimensions(1440, 2560);
+        assert!(pw <= 1000 && ph <= 1600 && pw % 2 == 0 && ph % 2 == 0);
+        assert!((1440.0 / 2560.0 - pw as f64 / ph as f64).abs() < 0.01);
+
+        assert_eq!(overview_dimensions(1280, 720), (1280, 720));
     }
 }

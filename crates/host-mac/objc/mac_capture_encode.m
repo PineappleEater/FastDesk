@@ -505,13 +505,13 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
     cfg.width = (size_t)_width;
     cfg.height = (size_t)_height;
-    cfg.minimumFrameInterval = CMTimeMake(1, _fps);
+    cfg.minimumFrameInterval = CMTimeMake(1000, _fps * 1000 + 2500);
     cfg.showsCursor = YES;
     cfg.scalesToFit = YES;
     if (@available(macOS 14.0, *)) {
         cfg.preservesAspectRatio = YES;
     }
-    cfg.queueDepth = 3;
+    cfg.queueDepth = (_fps > 60) ? 5 : 3;
     cfg.capturesAudio = _captureAudio ? YES : NO;
     cfg.sampleRate = 48000;
     cfg.channelCount = 2;
@@ -737,6 +737,8 @@ struct FdMacDisplayInfo {
     int left;
     int top;
     int is_primary;
+    int bounds_width;
+    int bounds_height;
 };
 
 int fd_host_mac_list_displays(struct FdMacDisplayInfo *out_arr, int max_count) {
@@ -770,8 +772,10 @@ int fd_host_mac_list_displays(struct FdMacDisplayInfo *out_arr, int max_count) {
         dst->width = pw;
         dst->height = ph;
         dst->fps = (rr >= 24.0 && rr <= 240.0) ? (int)(rr + 0.5) : 60;
-        dst->left = (int)b.origin.x;
-        dst->top = (int)b.origin.y;
+        dst->left = (int)llround(b.origin.x);
+        dst->top = (int)llround(b.origin.y);
+        dst->bounds_width = (int)llround(b.size.width);
+        dst->bounds_height = (int)llround(b.size.height);
         dst->is_primary = (did == mainId) ? 1 : 0;
         if (did == mainId) {
             snprintf(dst->name, sizeof(dst->name), "主显示器");

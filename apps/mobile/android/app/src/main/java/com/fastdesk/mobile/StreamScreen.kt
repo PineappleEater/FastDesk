@@ -73,6 +73,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -361,15 +363,48 @@ fun StreamScreen(
     val peerKey = peer.endpoint_id.ifBlank { peer.device_id }
 
     var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
+    var backdrop by remember { mutableStateOf(StreamBackdrop.saved(prefs)) }
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
-        val preset = StreamPreset.entries.firstOrNull { it.name == prefs.getString("remote.quality", null) }
-            ?: StreamPreset.BALANCED
-        mutableStateOf(StreamSessionOptions(
+        val (preset, migratedHighFps) = StreamPreset.fromSaved(prefs.getString("remote.quality", null))
+        val isPhone = context.resources.configuration.smallestScreenWidthDp < 600
+        val base = StreamSessionOptions(
             touchMode = TouchControlMode.entries.firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH,
             displayMode = if (fitWindow) DisplayModeOption.SUPER_SCREEN else DisplayModeOption.PHYSICAL,
             privacyScreen = fitWindow
-        ).withPreset(preset, phone = context.resources.configuration.smallestScreenWidthDp < 600))
+        )
+        val initial = when {
+            migratedHighFps -> {
+                prefs.edit()
+                    .putString("remote.quality", StreamPreset.CUSTOM.name)
+                    .putInt("remote.fps", 120)
+                    .putInt("remote.bitrateKbps", 0)
+                    .putBoolean("remote.chroma444", false)
+                    .putInt("remote.resolutionWidth", 2560)
+                    .putInt("remote.resolutionHeight", 1440)
+                    .apply()
+                base.copy(preset = StreamPreset.CUSTOM, width = 2560, height = 1440, fps = 120, bitrateKbps = 0, chroma444 = false, dpiPercent = if (isPhone) 200 else 150)
+            }
+            preset == StreamPreset.CUSTOM -> {
+                val savedFps = prefs.getInt("remote.fps", 60)
+                val savedBr = prefs.getInt("remote.bitrateKbps", 0)
+                val savedW = prefs.getInt("remote.resolutionWidth", 2560)
+                val savedH = prefs.getInt("remote.resolutionHeight", 1600)
+                val w = if (savedW >= 640) savedW else 2560
+                val h = if (savedH >= 480) savedH else 1600
+                base.copy(
+                    preset = StreamPreset.CUSTOM,
+                    width = w,
+                    height = h,
+                    fps = if (savedFps in StreamQualityChoices.fpsOptions) savedFps else 60,
+                    bitrateKbps = if (savedBr in StreamQualityChoices.bitrateOptions) savedBr else 0,
+                    chroma444 = prefs.getBoolean("remote.chroma444", false),
+                    dpiPercent = if (w > 1920 && isPhone) 200 else 150
+                )
+            }
+            else -> base.withPreset(preset, phone = isPhone)
+        }
+        mutableStateOf(initial)
     }
     val capsAsEsc = remember { prefs.getBoolean(KeyMapping.CAPS_LOCK, false) }
     val swapMeta = remember { prefs.getBoolean(KeyMapping.META, true) }
@@ -398,13 +433,38 @@ fun StreamScreen(
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
     var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
+    var rightKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
+    var tutorialCompleted by remember { mutableStateOf(prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
+    var showTutorial by remember { mutableStateOf(false) }
+    var tutorialLeftClickToken by remember { mutableIntStateOf(0) }
+    var tutorialRightClickToken by remember { mutableIntStateOf(0) }
+    var tutorialScrollToken by remember { mutableIntStateOf(0) }
+    var tutorialMoveToken by remember { mutableIntStateOf(0) }
+    var tutorialDragToken by remember { mutableIntStateOf(0) }
+    var tutorialFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialScrollToFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
+    var tutorialThreeFingerToken by remember { mutableIntStateOf(0) }
+    var tutorialLeftHeld by remember { mutableStateOf(false) }
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val tutorialFrames = remember { mutableStateMapOf<String, Rect>() }
+    fun recordAnchor(key: String, coords: LayoutCoordinates) {
+        val root = rootCoords ?: return
+        if (!root.isAttached || !coords.isAttached) return
+        val box = root.localBoundingBoxOf(coords, clipBounds = false)
+        val d = density.density.coerceAtLeast(0.1f)
+        if (box.width > 1f && box.height > 1f) {
+            tutorialFrames[key] = Rect(box.left / d, box.top / d, box.right / d, box.bottom / d)
+        }
+    }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
     var reconnecting by remember { mutableStateOf(false) }
     var reconnectCancelled by remember { mutableStateOf(false) }
     var overview by remember { mutableStateOf<OverviewStage?>(null) }
+    var displaySnapshot by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var primaryTexture by remember { mutableStateOf<TextureView?>(null) }
     var switchingDisplay by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
@@ -576,6 +636,9 @@ fun StreamScreen(
     val videoDecoder = remember {
         MediaCodecVideoDecoder { NativeCore.streamRequestIdr() }
     }
+    LaunchedEffect(options.fps) {
+        videoDecoder.updateTargetFps(options.fps)
+    }
     val momentum = remember(inputDispatcher) {
         ScrollMomentum(context) { v, h ->
             if (inputDispatcher.enabled) inputDispatcher.sendEvents(listOf(
@@ -687,6 +750,27 @@ fun StreamScreen(
             panY = it.pan_y
         }
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
+        if (showTutorial) {
+            for (ev in events) {
+                when (ev.kind) {
+                    "mouse_button" -> {
+                        if (ev.button == BUTTON_LEFT) {
+                            val down = ev.action == BUTTON_ACTION_PRESS
+                            tutorialLeftHeld = down
+                            if (down) tutorialLeftClickToken += 1
+                        } else if (ev.button == BUTTON_RIGHT && ev.action == BUTTON_ACTION_PRESS) {
+                            tutorialRightClickToken += 1
+                        }
+                    }
+                    "mouse_move_rel", "mouse_move_abs" -> {
+                        tutorialMoveToken += 1
+                        if (tutorialLeftHeld) tutorialDragToken += 1
+                    }
+                    "scroll", "high_res_scroll", "hscroll" -> tutorialScrollToken += 1
+                    "keyboard" -> if (ev.down && !systemKeyboardActive) tutorialThreeFingerToken += 1
+                }
+            }
+        }
         offerCopyAfter(events)
     }
 
@@ -888,7 +972,12 @@ fun StreamScreen(
         } else null to null
     }
     val indicator = with(density) { (navBottom - navSpace).toDp().value }
-    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(
+    fun dockFor(
+        folded: Boolean,
+        typing: Boolean = false,
+        showAllDisplays: Boolean = false,
+        avoidTopTrailing: Boolean = false
+    ) = DockLayout(
         width = rootSizePx.width / density.density,
         height = rootSizePx.height / density.density,
         landscape = landscape,
@@ -902,7 +991,9 @@ fun StreamScreen(
         cutoutBottom = cutoutBottomDp,
         rightScrollBezel = options.touchMode == TouchControlMode.FULL_TRACKPAD,
         orbXFraction = dockOrbXFraction.takeIf { it >= 0f },
-        orbYFraction = dockOrbYFraction.takeIf { it >= 0f }
+        orbYFraction = dockOrbYFraction.takeIf { it >= 0f },
+        showAllDisplays = showAllDisplays,
+        avoidTopTrailing = avoidTopTrailing
     )
 
     // The size to ask for uses the unfolded bar, so that folding it never changes the resolution of the computer.
@@ -915,18 +1006,16 @@ fun StreamScreen(
     var requestedFit by remember { mutableStateOf<DesktopSize?>(null) }
 
     // The phone may leave the Wi-Fi while it is connected.
-    val limit = if (usingCompatibleVideo) null else options.bitrateKbps(NetworkChangeNotifications.mobileData)
+    val limit = if (usingCompatibleVideo) null else options.effectiveBitrateKbps(NetworkChangeNotifications.mobileData)
     LaunchedEffect(limit) {
         if (limit != null) withContext(Dispatchers.IO) { NativeCore.coreSetBitrate(limit) }
     }
 
-    // Connect via Native FastDesk Core (fastdesk-core/1) first with automatic transparent Apollo/Moonlight fallback
+    // Connect via Native FastDesk Core (fastdesk-core/1) first; keep live FPS/Bitrate/Custom changes session-preserving.
     LaunchedEffect(
         options.width,
         options.height,
-        options.fps,
         options.chroma444,
-        options.preset,
         retryToken,
         reconnectCancelled
     ) {
@@ -995,7 +1084,7 @@ fun StreamScreen(
             width = video.width,
             height = video.height,
             fps = video.fps,
-            bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData),
+            bitrate_kbps = video.effectiveBitrateKbps(NetworkChangeNotifications.mobileData),
             codec = video.videoCodec(),
             chroma444 = video.chroma444,
             ten_bit = video.chroma444,
@@ -1024,7 +1113,7 @@ fun StreamScreen(
                 // A wrong password must not go out with every retry: too many lock the account.
                 unlock_password = if (lockedMeanwhile || !sawDesktop) null else savedPassword(), fallback_moonlight = null, automatic = true,
                 network = NetworkChangeNotifications.kind, line = StreamLine.saved(prefs, peerKey).wire,
-                bitrate_kbps = video.bitrateKbps(NetworkChangeNotifications.mobileData)
+                bitrate_kbps = video.effectiveBitrateKbps(NetworkChangeNotifications.mobileData)
             ) else coreReq
             trace.beginStream()
             val launchResult = nativeSession.start(
@@ -1177,7 +1266,19 @@ fun StreamScreen(
         }
     }
 
+    LaunchedEffect(panel) {
+        if (panel != StreamPanel.DISPLAY) {
+            tutorialFrames.remove("display.filter")
+            tutorialScrollToFilterToken = 0
+        }
+        if (panel == null) tutorialFrames.remove("panel.open")
+    }
+
     LaunchedEffect(options.touchMode) {
+        if (options.touchMode != TouchControlMode.TRACKPAD_RELATIVE) {
+            tutorialFrames.remove("pad.surface")
+            tutorialFrames.remove("pad.scrollStrip")
+        }
         releaseKeyboard()
         releaseTouches()
         prefs.edit().putInt("remote.touch.layout", options.touchMode.code).apply()
@@ -1641,6 +1742,18 @@ fun StreamScreen(
                 runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw) }.getOrNull()
             }
             if (streamGeneration != generation || result?.ok != true) return false
+            val (freshStatus, freshDisplays) = withContext(Dispatchers.IO) {
+                val st = runCatching {
+                    NativeCore.json.decodeFromString(StreamStatusResp.serializer(), NativeCore.streamStatusJson())
+                }.getOrNull()
+                val ds = runCatching {
+                    NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays())
+                }.getOrNull()?.takeIf { it.ok }
+                st to ds
+            }
+            if (streamGeneration != generation) return false
+            if (freshStatus != null) streamStatus = freshStatus
+            if (freshDisplays != null) displaySnapshot = freshDisplays
             options = options.copy(activeDisplayId = display.id)
             resetViewportZoom()
             return true
@@ -1672,7 +1785,7 @@ fun StreamScreen(
             grown?.join()
             if (stage != null) {
                 var waits = 0
-                while (switched && waits++ < 15 && keyframes() == before) delay(100)
+                while (switched && waits++ < 60 && keyframes() == before) delay(25)
                 stage.finish()
                 if (overview === stage) overview = null
             }
@@ -1937,8 +2050,9 @@ fun StreamScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (landscape) Color.Black else MaterialTheme.colorScheme.surface)
+            .background(if (backdrop == StreamBackdrop.BLACK) Color.Black else MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
+            .onGloballyPositioned { rootCoords = it }
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
             .onFocusChanged { if (!it.hasFocus) releaseKeyboard() }
@@ -2599,22 +2713,41 @@ fun StreamScreen(
                                 MotionEvent.ACTION_DOWN -> {
                                     copyAt = null
                                     leftKeyTouch = Offset(event.x, event.y)
+                                    tutorialLeftClickToken += 1
                                 }
                                 MotionEvent.ACTION_MOVE -> leftKeyTouch = Offset(event.x, event.y)
                             }
                             applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
                         }
                     }
+                    onRightKey = { event, dx, dy ->
+                        if (inputDispatcher.enabled) {
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    copyAt = null
+                                    rightKeyTouch = Offset(event.x, event.y)
+                                    tutorialRightClickToken += 1
+                                }
+                                MotionEvent.ACTION_MOVE -> rightKeyTouch = Offset(event.x, event.y)
+                            }
+                            applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_RIGHT_KEY })
+                        }
+                    }
                     onScrollStrip = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                copyAt = null
+                                momentum.beginTouch()
+                            }
                             val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
                             if (!lifted) {
                                 stripY = event.y
                                 rightScrollTouch = Offset(event.x, event.y)
+                                if (event.actionMasked == MotionEvent.ACTION_MOVE) tutorialScrollToken += 1
                             }
-                            val decoded = readFingers(event, dx, dy) { _, _ -> PadPlace.STRIP }
+                            val decoded = readFingers(event, dx, dy, brake = momentum.brakeOnly(event)) { _, _ -> PadPlace.STRIP }
                             val light = NativeCore.touchState(touchHandle)
+                            momentum.observe(event, decoded, holding = light and 1 != 0, strip = true)
                             stripInUse = !lifted && (light and 4 != 0 || decoded.any { it.kind == "high_res_scroll" })
                             applyFingers(decoded)
                         }
@@ -2624,19 +2757,43 @@ fun StreamScreen(
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
                 val keyRect = dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                val rightKeyRect = dock.rightKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
                 val scrollRect = dock.rightScroll?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
-                surface.place(canvas, keyRect, scrollRect)
+                surface.place(canvas, keyRect, rightKeyRect, scrollRect)
             },
             modifier = Modifier.fillMaxSize()
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, placed(canvas))
+            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, onAnchor = { key, coords -> recordAnchor(key, coords) }, modifier = placed(canvas))
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
-            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouch, ::clickKey, placed(it)) }
-            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, placed(it)) }
+            dock.leftKey?.let {
+                SideMouseKeyGlow(
+                    down = padLight and 1 != 0,
+                    touchPoint = leftKeyTouch,
+                    isUpperHalf = true,
+                    button = BUTTON_LEFT,
+                    label = stringResource(R.string.mobile_key_left),
+                    backdrop = backdrop,
+                    click = ::clickKey,
+                    modifier = placed(it)
+                )
+            }
+            dock.rightKey?.let {
+                SideMouseKeyGlow(
+                    down = padLight and 2 != 0,
+                    touchPoint = rightKeyTouch,
+                    isUpperHalf = false,
+                    button = BUTTON_RIGHT,
+                    label = words("右键", "Right"),
+                    backdrop = backdrop,
+                    click = ::clickKey,
+                    modifier = placed(it)
+                )
+            }
+            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
@@ -2756,6 +2913,60 @@ fun StreamScreen(
                     }
                 }
             }
+            val canShowAllDisplays = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+                (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
+            val allDisplaysButtonRect = if (canShowAllDisplays && panel == null && !keyboardVisible) {
+                dockFor(
+                    folded = dockFolded,
+                    typing = keyboardVisible,
+                    showAllDisplays = true,
+                    avoidTopTrailing = micActive
+                ).allDisplays
+            } else {
+                null
+            }
+            val allDisplaysRect = if (overview == null) allDisplaysButtonRect else null
+            allDisplaysRect?.let { all ->
+                val label = words("全部显示器", "All displays")
+                Box(
+                    modifier = Modifier
+                        .align(AbsoluteAlignment.TopLeft)
+                        .offset(x = all.left.dp, y = all.top.dp)
+                        .size(all.width.dp, all.height.dp)
+                        .zIndex(20f)
+                        .onGloballyPositioned { recordAnchor("dock.allDisplays", it) }
+                        .remoteSurface(CircleShape)
+                        .clickable(role = Role.Button) {
+                            rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                            releaseTouches()
+                            panel = null
+                            scope.launch {
+                                val fresh = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        NativeCore.json.decodeFromString(
+                                            CoreDisplaysSnapshotResp.serializer(),
+                                            NativeCore.coreGetDisplays()
+                                        )
+                                    }.getOrNull()
+                                }?.takeIf { it.ok }
+                                if (fresh != null) displaySnapshot = fresh
+                                val snap = fresh ?: displaySnapshot
+                                if (snap != null && snap.visibleDisplays.size > 1) {
+                                    overview = OverviewStage(snap)
+                                }
+                            }
+                        }
+                        .semantics { contentDescription = label },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.GridView,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             val expandedDock = dockFor(folded = false, typing = keyboardVisible)
             StreamControls(
                 dock = dock,
@@ -2792,6 +3003,19 @@ fun StreamScreen(
                 panel = panel,
                 choose = { next ->
                     releaseTouches()
+                    if (next == StreamPanel.CONTROLS) {
+                        runCatching {
+                            NativeCore.json.decodeFromString(StreamStatusResp.serializer(), NativeCore.streamStatusJson())
+                        }.getOrNull()?.let { st ->
+                            streamStatus = st.copy(
+                                connection_events = emptyList(), clipboardWaiting = false,
+                                frames_received = if (st.frames_received > 0) 1L else 0L, idr_frames = 0L,
+                                live_fps = 0f, bitrate_mbps = 0f,
+                                rtt_ms = st.rtt_ms, line = st.line,
+                                status_text = if (st.connected && st.stage !in listOf("error", "stopped")) "" else st.status_text
+                            )
+                        }
+                    }
                     panel = next
                 },
                 close = { panel = null },
@@ -2802,7 +3026,9 @@ fun StreamScreen(
                     releaseTouches()
                     dockFolded = !dockFolded
                     prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
-                }
+                },
+                displayScrollToken = tutorialScrollToFilterToken,
+                onAnchor = { key, coords -> recordAnchor(key, coords) }
             ) { kind ->
                 when (kind) {
                     StreamPanel.DISPLAY -> DisplayPanel(
@@ -2814,6 +3040,9 @@ fun StreamScreen(
                         fitWindow = fitWindow, onFitWindow = {
                             fitWindow = it
                             prefs.edit().putBoolean("remote.fitWindow", it).apply()
+                        }, backdrop = backdrop, onBackdrop = {
+                            backdrop = it
+                            prefs.edit().putString(StreamBackdrop.KEY, it.wire).apply()
                         }, fittedSize = fittedSize,
                         setZoom = { setZoom(it) },
                         fill = {
@@ -2822,7 +3051,8 @@ fun StreamScreen(
                             applyViewport(maxOf(x, y) / minOf(x, y).coerceAtLeast(Float.MIN_VALUE) / zoom, -panX, -panY)
                         },
                         showAll = { releaseTouches(); panel = null; overview = OverviewStage(it) },
-                        select = { selectDisplay(it) }, notice = { showToast(it) })
+                        select = { selectDisplay(it) }, notice = { showToast(it) },
+                        onAnchor = { key, coords -> recordAnchor(key, coords) })
                     StreamPanel.CONTROLS -> ControlPanel(
                         peer = peer, route = if (liveLinkMode == "guest") "" else liveLinkBadge,
                         line = streamStatus?.line?.takeIf { isCoreEngine && pictureReady && liveLinkMode != "guest" },
@@ -2866,12 +3096,83 @@ fun StreamScreen(
                     }, follow = follow, lastFollow = FollowStyle.last(prefs), onFollow = {
                         follow = it
                         FollowStyle.save(prefs, it)
-                    }, showGestures = { panel = null; showGestureHelp = true })
+                    }, showGestures = { panel = null; showGestureHelp = true }, showTutorial = { panel = null; showTutorial = true })
                 }
             }
         }
 
-        LaunchedEffect(streamGeneration, pictureReady) { overview = null }
+        LaunchedEffect(pictureReady, streamGeneration, isCoreEngine, streamStatus?.activeDisplayId, options.displayMode) {
+        if (!pictureReady || !isCoreEngine || streamGeneration == 0L) {
+            displaySnapshot = null
+            return@LaunchedEffect
+        }
+        val next = withContext(Dispatchers.IO) {
+            runCatching {
+                NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays())
+            }.getOrNull()
+        }
+        if (next?.ok == true) displaySnapshot = next
+    }
+    LaunchedEffect(pictureReady, tutorialCompleted, overview, panel) {
+        if (pictureReady && !tutorialCompleted && overview == null && panel == null) {
+            delay(350)
+            showTutorial = true
+        }
+    }
+    LaunchedEffect(PictureFilter.look, PictureFilter.strength) {
+        if (showTutorial) tutorialFilterToken += 1
+    }
+    LaunchedEffect(systemKeyboardActive) {
+        if (showTutorial && systemKeyboardActive) tutorialKeyboardToken += 1
+    }
+    if (showTutorial) {
+        val showAllForTutorial = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+            (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
+        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = micActive)
+        val orbKey = "${(dockOrbXFraction * 100f).roundToInt()}_${(dockOrbYFraction * 100f).roundToInt()}"
+        Box(Modifier.fillMaxSize().zIndex(250f)) {
+            RemoteTutorialOverlay(
+                liveDock = tutorialDock,
+                landscape = landscape,
+                liveContext = TutorialLiveContext(
+                    panel = panel,
+                    touchMode = options.touchMode,
+                    backdrop = backdrop,
+                    fps = options.fps,
+                    preset = options.preset,
+                    bitrateKbps = options.bitrateKbps,
+                    fitWindow = fitWindow,
+                    dockFolded = dockFolded,
+                    orbFractionKey = orbKey,
+                    showingOverview = overview != null,
+                    zoom = zoom,
+                    leftClickToken = tutorialLeftClickToken,
+                    rightClickToken = tutorialRightClickToken,
+                    scrollToken = tutorialScrollToken,
+                    moveToken = tutorialMoveToken,
+                    dragToken = tutorialDragToken,
+                    filterToken = tutorialFilterToken,
+                    keyboardToken = tutorialKeyboardToken,
+                    threeFingerToken = tutorialThreeFingerToken,
+                    measuredFrames = tutorialFrames.toMap()
+                ),
+                onClosePanel = { panel = null },
+                onRevealFilter = { tutorialScrollToFilterToken += 1 },
+                onRotate = rotate,
+                onSetTouchMode = { mode ->
+                    options = options.copy(touchMode = mode)
+                    prefs.edit().putInt("remote.touch.layout", mode.code).apply()
+                },
+                onFinish = {
+                    tutorialCompleted = true
+                    tutorialScrollToFilterToken = 0
+                    showTutorial = false
+                    prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
+                }
+            )
+        }
+    }
+    LaunchedEffect(streamGeneration, pictureReady) { overview = null }
         LaunchedEffect(streamStatus?.activeDisplayId) { if (overview?.leaving != true) overview = null }
         overview?.let { stage ->
             BackHandler { closeOverview() }
@@ -2885,7 +3186,20 @@ fun StreamScreen(
                 val x = canvas.left + (w - videoW * scale) / 2 + if (same) panX else 0f
                 val y = canvas.top + (h - videoH * scale) / 2 + if (same) panY else 0f
                 Rect(x, y, x + videoW * scale, y + videoH * scale)
-            }, dismiss = { closeOverview() }, select = { selectDisplay(it) })
+            }, dismiss = { closeOverview() }, select = { selectDisplay(it) },
+                landscape = landscape,
+                closeHotspot = if (landscape && controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+                    stage.snapshot.visibleDisplays.size > 1 && panel == null && !keyboardVisible) {
+                    dockFor(
+                        folded = dockFolded,
+                        typing = keyboardVisible,
+                        showAllDisplays = true,
+                        avoidTopTrailing = micActive
+                    ).allDisplays
+                } else {
+                    null
+                }
+            )
         }
 
         // Full-screen embedded persistent terminal overlay (keeps desktop stream alive underneath)
@@ -3104,6 +3418,8 @@ private fun BoxScope.StreamControls(
     rotate: () -> Unit,
     keyboard: () -> Unit,
     fold: () -> Unit,
+    displayScrollToken: Int = 0,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     content: @Composable (StreamPanel) -> Unit
 ) {
     val density = LocalDensity.current
@@ -3122,7 +3438,7 @@ private fun BoxScope.StreamControls(
     })
     if (!landscape) {
         dock.bar?.let { bar ->
-            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, modifier = placed(bar))
+            StreamDock(false, ready, panel, toggle = { choose(if (panel == it) null else it) }, rotate = rotate, keyboard = keyboard, onAnchor = onAnchor, modifier = placed(bar))
         }
     } else {
         val foldArea = expandedDock.fold
@@ -3158,6 +3474,7 @@ private fun BoxScope.StreamControls(
                         toggle = { choose(if (panel == it) null else it) },
                         rotate = rotate,
                         keyboard = keyboard,
+                        onAnchor = onAnchor,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -3210,6 +3527,7 @@ private fun BoxScope.StreamControls(
                         shape = CircleShape
                     }
                     .size(DockLayout.ORB_SIZE.dp)
+                    .onGloballyPositioned { onAnchor("dock.orb", it) }
                     .clip(CircleShape)
                     .remoteSurface(CircleShape)
                     .pointerInput(rootSizePx, bottomDp, folded) {
@@ -3288,11 +3606,22 @@ private fun BoxScope.StreamControls(
     var shown by remember { mutableStateOf(StreamPanel.CONTROLS) }
     SideEffect { panel?.let { shown = it } }
     Box(placed(dock.panel), contentAlignment = if (landscape) AbsoluteAlignment.TopLeft else Alignment.BottomCenter) {
+        val density = LocalDensity.current
         AnimatedVisibility(panel != null,
             enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) {
             val kind = panel ?: shown
+            val rootHeightDp = rootSizePx.height / density.density.coerceAtLeast(0.1f)
+            val displayMaxHeightDp = minOf(
+                dock.panel.height,
+                if (landscape) 440f else minOf(460f, maxOf(320f, rootHeightDp * 0.54f))
+            )
             key(kind) {
-                PanelSurface(kind.title) {
+                PanelSurface(
+                    kind.title,
+                    scrollToEndToken = if (kind == StreamPanel.DISPLAY) displayScrollToken else 0,
+                    modifier = (if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier)
+                        .onGloballyPositioned { onAnchor("panel.open", it) }
+                ) {
                     content(kind)
                 }
             }

@@ -1204,12 +1204,27 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
+    @AppStorage(RemoteTutorial.completedKey) private var tutorialCompleted = false
+    @State private var showingTutorial = false
+    @State private var tutorialLeftClickToken = 0
+    @State private var tutorialRightClickToken = 0
+    @State private var tutorialScrollToken = 0
+    @State private var tutorialMoveToken = 0
+    @State private var tutorialDragToken = 0
+    @State private var tutorialFilterToken = 0
+    @State private var tutorialScrollToFilterToken = 0
+    @State private var tutorialKeyboardToken = 0
+    @State private var tutorialThreeFingerToken = 0
+    @State private var tutorialLeftHeld = false
+    @State private var tutorialFrames: [String: CGRect] = [:]
+    @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
     @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
     @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
     @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
+    @State private var didForceLandscape = false
 
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
@@ -1284,6 +1299,11 @@ struct StreamView: View {
         return mobileRouteLabel(mode: activeLinkMode, rttMs: rtt > 0 ? rtt : nil)
     }
 
+    private var canShowAllDisplays: Bool {
+        streamHasVideo && streamStatus?.isCoreEngine == true && activeLinkMode != "guest"
+            && (displayChoices?.visibleDisplays.count ?? 0) > 1
+    }
+
     /// The window without a keyboard, and the desktop size to ask for, use the unfolded bar,
     /// so that folding it never changes the resolution of the computer.
     private func dock(in size: CGSize, landscape: Bool, edges: EdgeInsets, folded: Bool = false, typing: Bool = false) -> DockLayout {
@@ -1299,7 +1319,10 @@ struct StreamView: View {
             orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
             orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
             folded: folded,
-            typing: typing
+            typing: typing,
+            top: edges.top,
+            showAllDisplays: canShowAllDisplays,
+            avoidTopTrailing: micActive
         )
     }
 
@@ -1336,6 +1359,8 @@ struct StreamView: View {
                 touchMode: options.touchMode,
                 streamSize: videoSize,
                 externalScrollBezelWidth: dock.rightScroll?.width ?? 0,
+                backdrop: backdrop,
+                targetFps: streamHasVideo ? options.fps : 60,
                 remoteMac: peer.isMacOS,
                 focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
@@ -1347,7 +1372,18 @@ struct StreamView: View {
                 onThreeFingerTap: {
                     toggleNativeKeyboard()
                 },
-                onPadLight: { padLight = $0 },
+                onPadLight: { next in
+                    if next.contains(.leftKey) && !padLight.contains(.leftKey) {
+                        tutorialLeftClickToken &+= 1
+                    }
+                    if next.contains(.rightKey) && !padLight.contains(.rightKey) {
+                        tutorialRightClickToken &+= 1
+                    }
+                    if next.contains(.strip) && !padLight.contains(.strip) {
+                        tutorialScrollToken &+= 1
+                    }
+                    padLight = next
+                },
                 onStripY: { stripY = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
@@ -1422,8 +1458,57 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
+            if showingTutorial {
+                let orbKey = "\(Int((dockOrbXFraction * 100).rounded()))_\(Int((dockOrbYFraction * 100).rounded()))"
+                RemoteTutorialOverlay(
+                    liveDock: dock,
+                    liveSize: size,
+                    landscape: landscape,
+                    safeEdges: edges,
+                    liveContext: TutorialLiveContext(
+                        panel: panel,
+                        touchMode: options.touchMode,
+                        backdrop: backdrop,
+                        fps: options.fps,
+                        preset: options.preset,
+                        bitrateKbps: options.bitrateKbps,
+                        fitWindow: fitWindow,
+                        dockFolded: dockFolded,
+                        orbFractionKey: orbKey,
+                        showingOverview: showingOverview,
+                        zoom: currentZoom,
+                        leftClickToken: tutorialLeftClickToken,
+                        rightClickToken: tutorialRightClickToken,
+                        scrollToken: tutorialScrollToken,
+                        moveToken: tutorialMoveToken,
+                        dragToken: tutorialDragToken,
+                        filterToken: tutorialFilterToken,
+                        keyboardToken: tutorialKeyboardToken,
+                        threeFingerToken: tutorialThreeFingerToken,
+                        measuredFrames: tutorialFrames
+                    ),
+                    onClosePanel: { closePanel() },
+                    onRevealFilter: { tutorialScrollToFilterToken &+= 1 },
+                    onRotate: { rotateStream(landscape: landscape) },
+                    onSetTouchMode: { mode in
+                        options.touchMode = mode
+                        savedTouchMode = mode.rawValue
+                    },
+                    onFinish: {
+                        tutorialCompleted = true
+                        tutorialScrollToFilterToken = 0
+                        withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(50)
+            }
         }
         .frame(width: size.width, height: size.height)
+        .coordinateSpace(name: "streamStage")
+        .onPreferenceChange(TutorialAnchorFramesKey.self) { next in
+            if !next.isEmpty { tutorialFrames = next }
+        }
         .overlay(alignment: .center) {
             if reconnecting {
                 reconnectingBar
@@ -1524,7 +1609,9 @@ struct StreamView: View {
         .overlay {
             if showingOverview, let snapshot = displayChoices, let canvas = inputSession.canvas {
                 DisplayOverview(snapshot: snapshot, generation: streamGeneration, canvas: canvas,
-                                edges: edges, stage: overview, dismiss: closeOverview, select: selectDisplay)
+                                size: size, edges: edges, landscape: landscape,
+                                closeHotspot: landscape ? dock.allDisplays : nil,
+                                stage: overview, dismiss: closeOverview, select: selectDisplay)
             }
         }
     }
@@ -1541,21 +1628,55 @@ struct StreamView: View {
                 PanelDismissBackdrop { closePanel() }.ignoresSafeArea()
             }
             if streamHasVideo, let key = dock.leftKey {
-                LeftMouseKey(down: padLight.contains(.leftKey)) { inputSession.canvas }
+                SideMouseKey(button: 1, down: padLight.contains(.leftKey), padPlace: .sideLeftKey, isUpperHalf: true, backdrop: backdrop) { inputSession.canvas }
+                    .tutorialAnchor("bezel.leftKey")
                     .modifier(Placed(key))
+                    .allowsHitTesting(panel == nil)
+            }
+            if streamHasVideo, let rkey = dock.rightKey {
+                SideMouseKey(button: 3, down: padLight.contains(.rightKey), padPlace: .sideRightKey, isUpperHalf: false, backdrop: backdrop) { inputSession.canvas }
+                    .tutorialAnchor("bezel.rightKey")
+                    .modifier(Placed(rkey))
                     .allowsHitTesting(panel == nil)
             }
             if streamHasVideo, let scrollBezel = dock.rightScroll {
                 RightScrollBezel(
                     inUse: padLight.contains(.strip),
                     stripY: stripY,
+                    backdrop: backdrop,
                     canvas: { inputSession.canvas },
                     scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
                     }
                 )
+                .tutorialAnchor("bezel.rightScroll")
                 .modifier(Placed(scrollBezel))
                 .allowsHitTesting(panel == nil)
+            }
+            if streamHasVideo, panel == nil, !showingOverview, let allRect = dock.allDisplays {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    releaseInputState()
+                    if let fresh = RustCoreBridge.coreGetDisplays(), fresh.ok {
+                        displayChoices = fresh
+                    }
+                    if (displayChoices?.visibleDisplays.count ?? 0) > 1 {
+                        showingOverview = true
+                    }
+                } label: {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: allRect.width, height: allRect.height)
+                        .remoteSurface(Circle(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .tutorialAnchor("dock.allDisplays")
+                .modifier(Placed(allRect))
+                .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
+                .accessibilityIdentifier("stream.allDisplays")
             }
             if !landscape {
                 if let bar = dock.bar {
@@ -1582,7 +1703,13 @@ struct StreamView: View {
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
-                PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
+                let displayMaxHeight = min(dock.panel.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
+                PanelSurface(
+                    maxHeight: panel == .display ? displayMaxHeight : nil,
+                    scrollTargetId: panel == .display ? "display.filter" : nil,
+                    scrollTrigger: panel == .display ? tutorialScrollToFilterToken : 0
+                ) { content(of: panel, dock: dock, landscape: landscape) }
+                    .tutorialAnchor("panel.open")
                     .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
                            alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
@@ -1673,6 +1800,7 @@ struct StreamView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .tutorialAnchor("dock.orb")
         .frame(width: orbSize, height: orbSize)
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
@@ -1742,7 +1870,8 @@ struct StreamView: View {
                 disconnect: disconnect, notice: { flash($0) })
         case .input:
             InputPanel(landscape: landscape, mode: $options.touchMode, zoomEnabled: $focusEnabled, zoomScale: $focusScale,
-                       showGestures: { closePanel(); tool = .gestures })
+                       showGestures: { closePanel(); tool = .gestures },
+                       showTutorial: { closePanel(); withAnimation(.easeOut(duration: 0.2)) { showingTutorial = true } })
         }
     }
 
@@ -1762,8 +1891,12 @@ struct StreamView: View {
     private func togglePanel(_ next: StreamPanel) {
         releaseInputState()
         offerCopy(at: nil)
-        if panel != next, next == .display, streamStatus?.isCoreEngine == true {
-            displayChoices = RustCoreBridge.coreGetDisplays()
+        if panel != next {
+            if next == .display, streamStatus?.isCoreEngine == true {
+                displayChoices = RustCoreBridge.coreGetDisplays()
+            } else if next == .controls, let fresh = RustCoreBridge.streamStatus() {
+                streamStatus = fresh.presentation(route: true)
+            }
         }
         panel = panel == next ? nil : next
     }
@@ -1772,6 +1905,7 @@ struct StreamView: View {
     private func closePanel() -> Bool {
         guard panel != nil else { return false }
         panel = nil
+        tutorialScrollToFilterToken = 0
         return true
     }
 
@@ -1851,14 +1985,21 @@ struct StreamView: View {
                     .allowsHitTesting(false)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(backdrop.color.ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in findHousing() }
+        .onReceive(NotificationCenter.default.publisher(for: PictureFilter.changed)) { _ in tutorialFilterToken &+= 1 }
         .onAppear {
             options.touchMode = TouchControlMode(rawValue: savedTouchMode) ?? .directTouch
         }
         .task(id: resizeKey) { await syncDesktopSize() }
+        .task(id: "\(streamHasVideo)-\(streamGeneration)-\(streamStatus?.active_display_id ?? "")-\(options.displayMode.rawValue)") {
+            guard streamHasVideo, streamStatus?.isCoreEngine == true else { return }
+            if let next = RustCoreBridge.coreGetDisplays(), next.ok {
+                displayChoices = next
+            }
+        }
         .task(id: streamRetryToken) {
             await runStream(retryToken: streamRetryToken)
         }
@@ -1867,6 +2008,9 @@ struct StreamView: View {
             streamRequested = false
             stopLiveStream()
             if !isLeaving {
+                let forced = didForceLandscape
+                didForceLandscape = false
+                AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
                 streamStatus = nil
                 reconnecting = false
                 streamStartError = streamStartError ?? mobileActionLabel("画面已停止", "The picture stopped")
@@ -1895,6 +2039,12 @@ struct StreamView: View {
             if locked { lockedMeanwhile = sawDesktop } else { sawDesktop = true; lockedMeanwhile = false }
         }
         .task(id: streamHasVideo && streamStatus?.desktop_state == "lock_screen") { await askForPassword() }
+        .task(id: streamHasVideo && !tutorialCompleted && !showingOverview && panel == nil) {
+            guard streamHasVideo, !tutorialCompleted, !showingOverview, panel == nil else { return }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, streamHasVideo, !tutorialCompleted, !showingOverview, panel == nil else { return }
+            withAnimation(.easeOut(duration: 0.24)) { showingTutorial = true }
+        }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
             if phase != .active { trace.backdrop = nil; showingOverview = false }
@@ -1912,7 +2062,7 @@ struct StreamView: View {
             }
         }
         .onChange(of: options.localAudioMuted) { _ in updateStreamAudioMute() }
-        .onChange(of: options.preset.bitrateKbps(on: link.kind)) { kbps in
+        .onChange(of: options.effectiveBitrateKbps(on: link.kind)) { kbps in
             // Also while it connects: the core keeps the limit for the session that starts.
             Task { try? await RustCoreBridge.coreSetBitrate(bitrateKbps: kbps) }
         }
@@ -1979,6 +2129,7 @@ struct StreamView: View {
         }
         guard let scene = inputSession.canvas?.window?.windowScene else { return }
         let mask: UIInterfaceOrientationMask = landscape ? .portrait : .landscape
+        didForceLandscape = !landscape
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
             // A windowed iPad can deny geometry changes. Rotate just this
             // session, including its input surface, within the same window.
@@ -2000,14 +2151,30 @@ struct StreamView: View {
         guard display.id != displayChoices?.active_display_id else { return closeOverview() }
         Task {
             // The chosen picture grows to full size and stays there until the computer sends
-            // that display as the main picture.
+            // that display as the main picture with the matching aspect ratio.
             let before = inputSession.canvas?.decoder.keyframes ?? 0
+            let oldAspect = videoSize.height > 0 ? videoSize.width / videoSize.height : 0
+            let newAspect = display.height > 0 ? CGFloat(display.width) / CGFloat(display.height) : 0
+            let aspectChanged = oldAspect > 0 && newAspect > 0 && abs(oldAspect - newAspect) / max(oldAspect, newAspect) > 0.03
             async let grown: Void = showingOverview ? overview.close(on: display.id) : ()
             let switched = await switchDisplay(display)
             await grown
             if showingOverview {
-                for _ in 0..<30 where switched && inputSession.canvas?.decoder.keyframes == before {
-                    try? await Task.sleep(nanoseconds: 50_000_000)
+                for step in 0..<90 {
+                    guard switched else { break }
+                    let keyframes = inputSession.canvas?.decoder.keyframes ?? before
+                    if keyframes > before {
+                        if !aspectChanged || step >= 25 {
+                            break
+                        }
+                        if let dim = inputSession.canvas?.decoder.decodedDimensions, dim.height > 0 {
+                            let decodedAspect = dim.width / dim.height
+                            if abs(decodedAspect - newAspect) / max(decodedAspect, newAspect) <= 0.05 {
+                                break
+                            }
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 16_000_000)
                 }
                 await overview.finish()
                 showingOverview = false
@@ -2029,6 +2196,23 @@ struct StreamView: View {
         do {
             try await RustCoreBridge.switchDisplay(generation: generation, id: display.id)
             guard generation == streamGeneration, !isLeaving else { return false }
+            let route = panel == .controls
+            let (freshStatus, freshDisplays) = await Task.detached(priority: .userInitiated) {
+                (RustCoreBridge.streamStatus(), RustCoreBridge.coreGetDisplays())
+            }.value
+            guard generation == streamGeneration, !isLeaving else { return false }
+            if let freshStatus {
+                let next = freshStatus.presentation(route: route)
+                if streamStatus != next { streamStatus = next }
+            }
+            if let freshDisplays, freshDisplays.ok {
+                displayChoices = freshDisplays
+            }
+            let targetW = Int(freshStatus?.width ?? 0) > 0 ? Int(freshStatus!.width!) : Int(display.width)
+            let targetH = Int(freshStatus?.height ?? 0) > 0 ? Int(freshStatus!.height!) : Int(display.height)
+            if targetW > 0 && targetH > 0 {
+                inputSession.canvas?.streamSize = CGSize(width: targetW, height: targetH)
+            }
             options.targetDisplayId = display.id
             resetViewport()
             return true
@@ -2157,6 +2341,7 @@ struct StreamView: View {
 
     private func toggleNativeKeyboard() {
         guard streamHasVideo else { return }
+        tutorialKeyboardToken &+= 1
         closePanel()
         offerCopy(at: nil)
         withAnimation(accessibilityReduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -2302,6 +2487,31 @@ struct StreamView: View {
 
     private func handleCanvasInputEvents(_ events: [DecodedInputEvent]) {
         guard inputSession.acceptsInput else { return }
+        if showingTutorial {
+            for ev in events {
+                switch ev {
+                case .mouseButton(let pressed, let button):
+                    if button == 1 {
+                        tutorialLeftHeld = pressed
+                        if pressed { tutorialLeftClickToken &+= 1 }
+                    } else if button == 3 && pressed {
+                        tutorialRightClickToken &+= 1
+                    }
+                case .mouseMoveRel(let dx, let dy) where dx != 0 || dy != 0:
+                    tutorialMoveToken &+= 1
+                    if tutorialLeftHeld { tutorialDragToken &+= 1 }
+                case .mouseMoveAbs:
+                    tutorialMoveToken &+= 1
+                    if tutorialLeftHeld { tutorialDragToken &+= 1 }
+                case .highResScroll(let dv, let dh) where dv != 0 || dh != 0:
+                    tutorialScrollToken &+= 1
+                case .keyboard(_, let down, _) where down && !systemKeyboardActive:
+                    tutorialThreeFingerToken &+= 1
+                default:
+                    break
+                }
+            }
+        }
         let stickyMask = stickyModifiers.activeMask
         guard stickyMask != 0 || heldMouseStickyMask != 0 else {
             inputSession.send(events)
@@ -2369,6 +2579,9 @@ struct StreamView: View {
         streamRetryToken &+= 1
         stopLiveStream()
         closePanel()
+        let forced = didForceLandscape
+        didForceLandscape = false
+        AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
         onDisconnect()
     }
 
@@ -2681,7 +2894,7 @@ struct StreamView: View {
             width: UInt32(fitting?.width ?? options.resolutionWidth),
             height: UInt32(fitting?.height ?? options.resolutionHeight),
             fps: UInt32(options.fps),
-            bitrate_kbps: options.preset.bitrateKbps(on: link.kind),
+            bitrate_kbps: options.effectiveBitrateKbps(on: link.kind),
             codec: supportsHEVC ? "hevc" : "h264",
             chroma444: options.chroma444,
             ten_bit: options.chroma444,

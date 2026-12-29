@@ -25,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -57,7 +59,9 @@ internal enum class StreamPanel(private val zh: String, private val en: String) 
 @Composable
 internal fun StreamDock(
     landscape: Boolean, ready: Boolean, open: StreamPanel?, toggle: (StreamPanel) -> Unit,
-    rotate: () -> Unit, keyboard: () -> Unit, modifier: Modifier = Modifier
+    rotate: () -> Unit, keyboard: () -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
+    modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val scheme = MaterialTheme.colorScheme
@@ -79,7 +83,9 @@ internal fun StreamDock(
         val active = open == StreamPanel.CONTROLS
         val circleMax = if (landscape) 36.dp else 48.dp
         Box(slot, contentAlignment = Alignment.Center) {
-            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f).clip(CircleShape)
+            Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f)
+                .onGloballyPositioned { onAnchor("dock.controls", it) }
+                .clip(CircleShape)
                 .background(if (active) scheme.primary else scheme.onSurface.copy(alpha = .12f))
                 .clickable(role = Role.Button) { press { toggle(StreamPanel.CONTROLS) } }
                 .semantics { contentDescription = StreamPanel.CONTROLS.title; selected = active },
@@ -89,11 +95,11 @@ internal fun StreamDock(
         }
     }
     val items: @Composable (Modifier) -> Unit = { slot ->
-        item(slot, Icons.Outlined.DesktopWindows, StreamPanel.DISPLAY.title, open == StreamPanel.DISPLAY) { toggle(StreamPanel.DISPLAY) }
-        item(slot, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
+        item(slot.onGloballyPositioned { onAnchor("dock.display", it) }, Icons.Outlined.DesktopWindows, StreamPanel.DISPLAY.title, open == StreamPanel.DISPLAY) { toggle(StreamPanel.DISPLAY) }
+        item(slot.onGloballyPositioned { onAnchor("dock.rotate", it) }, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
         center(slot)
-        item(slot, Icons.Outlined.TouchApp, StreamPanel.INPUT.title, open == StreamPanel.INPUT) { toggle(StreamPanel.INPUT) }
-        item(slot, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
+        item(slot.onGloballyPositioned { onAnchor("dock.input", it) }, Icons.Outlined.TouchApp, StreamPanel.INPUT.title, open == StreamPanel.INPUT) { toggle(StreamPanel.INPUT) }
+        item(slot.onGloballyPositioned { onAnchor("dock.keyboard", it) }, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
     }
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current
@@ -112,10 +118,22 @@ internal fun StreamDock(
 
 /** One layer beside the bar. It is as tall as its content and scrolls only when the window is short. */
 @Composable
-internal fun PanelSurface(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun PanelSurface(
+    title: String,
+    scrollToEndToken: Int = 0,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val scrollState = rememberScrollState()
+    LaunchedEffect(scrollToEndToken) {
+        if (scrollToEndToken > 0) {
+            delay(80)
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(modifier.fillMaxWidth().remoteSurface(Corner.large).semantics { paneTitle = title }
-            .verticalScroll(rememberScrollState()).padding(16.dp),
+            .verticalScroll(scrollState).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
@@ -288,7 +306,7 @@ private fun BottomButton(title: String, modifier: Modifier, red: Boolean = false
 @Composable
 internal fun InputPanel(
     landscape: Boolean, mode: TouchControlMode, choose: (TouchControlMode) -> Unit,
-    onPointerSpeed: (Float) -> Unit, onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit
+    onPointerSpeed: (Float) -> Unit, onScrollSpeed: (Float) -> Unit, follow: FollowStyle?, lastFollow: FollowStyle, onFollow: (FollowStyle?) -> Unit, showGestures: () -> Unit, showTutorial: () -> Unit
 ) {
     val modes = TouchControlMode.entries
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
@@ -312,6 +330,7 @@ internal fun InputPanel(
             }
         }
         PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+        PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
     }
 }
 
@@ -332,8 +351,8 @@ internal fun GestureText(modifier: Modifier = Modifier) {
             words("轻点哪里就点哪里，单指滑动滚页。长按后松手是右键。双指捏合放大，放大后双指移动画面。",
                 "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."),
         words("触控板：像电脑", "Pad: like a laptop") to
-            words("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部，横屏的左键在屏幕左侧。",
-                "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad, in landscape a left key is on the left of the screen."),
+            words("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。左右键也是触控板的一部分，手指可以直接滑过。停在键上不动，震动后就是按下：抬手松开，继续滑动或移动另一根手指就是拖动。竖屏的键在触控板底部；横屏时左上角边缘为左键，左下角边缘为右键。",
+                "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The mouse keys are part of the pad, so a finger can slide across them. Rest it on a key until it vibrates to press the button. Lift to release, or slide on or move another finger to drag. In portrait the keys are at the bottom of the pad; in landscape, upper-left bezel is left click and lower-left bezel is right click."),
         words("全屏触控板", "Full trackpad") to
             words("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",
                 "The whole screen is the pad. Slide along the right edge to scroll. Pinch to zoom, then move the picture with two fingers."),
@@ -370,16 +389,32 @@ internal fun DisplayPanel(
     peer: PeerDevice, core: Boolean, guest: Boolean, activeDisplay: String?, zoom: Float, switching: Boolean,
     baseUrl: String, trustToken: String,
     options: StreamSessionOptions, onOptions: ((StreamSessionOptions) -> StreamSessionOptions) -> Unit,
-    fitWindow: Boolean, onFitWindow: (Boolean) -> Unit, fittedSize: DesktopSize?,
+    fitWindow: Boolean, onFitWindow: (Boolean) -> Unit,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY, onBackdrop: (StreamBackdrop) -> Unit = {},
+    fittedSize: DesktopSize?,
     setZoom: (Float) -> Unit, fill: () -> Unit,
-    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, notice: (String) -> Unit
+    showAll: (CoreDisplaysSnapshotResp) -> Unit, select: (RemoteDisplayInfo) -> Unit, notice: (String) -> Unit,
+    onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> }
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("fastdesk_mobile", android.content.Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf<CoreDisplaysSnapshotResp?>(null) }
     var scales by remember { mutableStateOf(listOf(100, 125, 150, 175, 200)) }
     val supportsVirtual = core && snapshot?.supports_virtual_display != false
     val supportsPrivacy = core && (snapshot?.supports_privacy_screen ?: peer.isWindows())
     val canFit = supportsVirtual && options.displayMode.isVirtualMode()
+
+    fun persist(next: StreamSessionOptions) {
+        prefs.edit()
+            .putString("remote.quality", next.preset.name)
+            .putInt("remote.fps", next.fps)
+            .putInt("remote.bitrateKbps", next.bitrateKbps)
+            .putBoolean("remote.chroma444", next.chroma444)
+            .putInt("remote.resolutionWidth", next.width)
+            .putInt("remote.resolutionHeight", next.height)
+            .apply()
+    }
 
     suspend fun refresh() {
         if (!core) return
@@ -483,7 +518,64 @@ internal fun DisplayPanel(
         }
         val small = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600
         Segments(StreamPreset.entries.map { it.title }, StreamPreset.entries.indexOf(options.preset)) { index ->
-            onOptions { it.withPreset(StreamPreset.entries[index], small) }
+            val picked = StreamPreset.entries[index]
+            if (picked == StreamPreset.CUSTOM) {
+                val next = options.copy(preset = StreamPreset.CUSTOM)
+                persist(next)
+                onOptions { next }
+            } else {
+                val next = options.withPreset(picked, small)
+                persist(next)
+                onOptions { next }
+                if (core && next.width == options.width && next.height == options.height && next.chroma444 == options.chroma444 && next.fps != options.fps) {
+                    val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                    val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                    scope.launch {
+                        call { NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, next.width, next.height, next.fps, dpi) }
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Box(Modifier.weight(1f)) {
+                Segments(
+                    StreamQualityChoices.fpsOptions.map { "$it" },
+                    StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
+                ) { index ->
+                    val nextFps = StreamQualityChoices.fpsOptions[index]
+                    val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
+                    persist(next)
+                    onOptions { next }
+                    if (core) {
+                        val size = if (next.displayMode.isVirtualMode()) {
+                            fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
+                        } else {
+                            DesktopSize(next.width, next.height)
+                        }
+                        val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                        val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                        scope.launch {
+                            val done = call {
+                                NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
+                            }
+                            if (done?.ok != true) {
+                                notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        PanelMenu(
+            words("码率", "Bitrate"),
+            StreamQualityChoices.bitrateOptions.map { StreamQualityChoices.bitrateLabel(it) },
+            StreamQualityChoices.bitrateOptions.indexOf(options.bitrateKbps).coerceAtLeast(0),
+            value = StreamQualityChoices.bitrateLabel(options.bitrateKbps)
+        ) { index ->
+            val next = options.copy(preset = StreamPreset.CUSTOM, bitrateKbps = StreamQualityChoices.bitrateOptions[index])
+            persist(next)
+            onOptions { next }
         }
     }
     ValueSlider(words("缩放", "Zoom"), String.format(java.util.Locale.ROOT, "%.1f×", zoom)) { spoken ->
@@ -516,12 +608,18 @@ internal fun DisplayPanel(
                 value = currentLabel
             ) { index ->
                 val lim = FIT_LIMITS[index].first
-                onOptions { it.copy(width = lim, height = (lim * 9 / 16).coerceAtLeast(480)) }
+                onOptions {
+                    it.copy(preset = StreamPreset.CUSTOM, width = lim, height = (lim * 9 / 16).coerceAtLeast(480))
+                        .also(::persist)
+                }
             }
         } else {
             PanelMenu(words("分辨率", "Resolution"), RESOLUTIONS.map { "${it.first} × ${it.second}" },
                 RESOLUTIONS.indexOf(options.width to options.height), value = "${options.width} × ${options.height}") { index ->
-                onOptions { it.copy(width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second) }
+                onOptions {
+                    it.copy(preset = StreamPreset.CUSTOM, width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second)
+                        .also(::persist)
+                }
             }
         }
         if (peer.isWindows()) {
@@ -543,11 +641,25 @@ internal fun DisplayPanel(
                 }
             }
         }
-        if (PictureFilter.available) FilterRows()
+        if (PictureFilter.available) {
+            Column(Modifier.fillMaxWidth().onGloballyPositioned { onAnchor("display.filter", it) }) {
+                FilterRows()
+            }
+        }
+        PanelMenu(
+            words("边缘背景", "Edge backdrop"),
+            StreamBackdrop.entries.map { it.title },
+            StreamBackdrop.entries.indexOf(backdrop).coerceAtLeast(0),
+            value = backdrop.title
+        ) { index ->
+            onBackdrop(StreamBackdrop.entries[index])
+        }
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             val label = words("彩色文字更清楚", "Sharper colored text")
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Switch(options.chroma444, onCheckedChange = { on -> onOptions { it.copy(chroma444 = on) } },
+            Switch(options.chroma444, onCheckedChange = { on ->
+                onOptions { it.copy(preset = StreamPreset.CUSTOM, chroma444 = on).also(::persist) }
+            },
                 modifier = Modifier.semantics { contentDescription = label })
         }
         TextButton(onClick = {

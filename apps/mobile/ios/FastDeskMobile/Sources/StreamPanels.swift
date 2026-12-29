@@ -45,11 +45,15 @@ struct StreamDock: View {
     @ViewBuilder
     private var dockItems: some View {
         cascaded(0) {
-            panel(.display, "display", mobileActionLabel("显示", "Display")).disabled(!ready)
+            panel(.display, "display", mobileActionLabel("显示", "Display"))
+                .disabled(!ready)
+                .tutorialAnchor("dock.display")
         }
         cascaded(1) {
             item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
-                .disabled(!ready).accessibilityIdentifier("stream.rotate")
+                .disabled(!ready)
+                .tutorialAnchor("dock.rotate")
+                .accessibilityIdentifier("stream.rotate")
         }
         cascaded(2) {
             Button { press { toggle(.controls) } } label: {
@@ -58,6 +62,7 @@ struct StreamDock: View {
                     .font(.system(size: landscape ? 16 : 20, weight: .medium))
                     .frame(width: circleSize, height: circleSize)
                     .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
+                    .tutorialAnchor("dock.controls")
                     .foregroundStyle(open == .controls ? Color.white : Color.primary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
@@ -67,11 +72,15 @@ struct StreamDock: View {
             .accessibilityAddTraits(open == .controls ? .isSelected : [])
         }
         cascaded(3) {
-            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input")).disabled(!ready)
+            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input"))
+                .disabled(!ready)
+                .tutorialAnchor("dock.input")
         }
         cascaded(4) {
             item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
-                .disabled(!ready).accessibilityIdentifier("stream.keyboard")
+                .disabled(!ready)
+                .tutorialAnchor("dock.keyboard")
+                .accessibilityIdentifier("stream.keyboard")
         }
     }
 
@@ -120,16 +129,35 @@ struct StreamDock: View {
     }
 }
 
-/// One layer above the bar. It is as tall as its content and scrolls only when the window is short.
+/// One layer above the bar. It is as tall as its content and scrolls when tall or when capped.
 struct PanelSurface<Content: View>: View {
+    var maxHeight: CGFloat? = nil
+    var scrollTargetId: String? = nil
+    var scrollTrigger: Int = 0
     @ViewBuilder let content: Content
 
     var body: some View {
         ViewThatFits(in: .vertical) {
             content.padding(16)
-            ScrollView { content.padding(16) }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) { content.padding(16) }
+                    .onChange(of: scrollTrigger) { trigger in
+                        guard trigger > 0, let id = scrollTargetId else { return }
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(id, anchor: .center)
+                        }
+                    }
+                    .onAppear {
+                        guard scrollTrigger > 0, let id = scrollTargetId else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                            withAnimation(.easeInOut(duration: 0.35)) {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                    }
+            }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: maxHeight)
         .clipShape(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
         .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
         .accessibilityElement(children: .contain)
@@ -557,6 +585,7 @@ struct InputPanel: View {
     @Binding var zoomEnabled: Bool
     @Binding var zoomScale: Double
     let showGestures: () -> Void
+    let showTutorial: () -> Void
     @AppStorage(TapMagnet.key) private var magnet = true
     @AppStorage(AutoFocus.followKey) private var follow = true
     @AppStorage(AutoFocus.followStyleKey) private var followStyle = FollowStyle.always
@@ -572,21 +601,26 @@ struct InputPanel: View {
             if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
-            HStack(spacing: 8) {
-                PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
-                    .contextMenu {
-                        ForEach(FollowStyle.allCases, id: \.self) { style in
-                            Button {
-                                followStyle = style
-                                follow = true
-                            } label: {
-                                if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
-                                Text(style.detail)
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                        .contextMenu {
+                            ForEach(FollowStyle.allCases, id: \.self) { style in
+                                Button {
+                                    followStyle = style
+                                    follow = true
+                                } label: {
+                                    if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
+                                    Text(style.detail)
+                                }
                             }
                         }
-                    }
-                PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
-                PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                    PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
+                }
+                HStack(spacing: 8) {
+                    PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                    PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                }
             }
         }
     }
@@ -713,6 +747,7 @@ struct DisplayPanel: View {
     @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
     @AppStorage(PictureFilter.lookKey) private var look = PictureFilter.Look.original
     @AppStorage(PictureFilter.strengthKey) private var strength = PictureFilter.standardStrength
+    @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
     /// Fitted virtual-display long-edge presets so users can choose bigger text or more workspace under Fit phone/iPad.
@@ -731,19 +766,48 @@ struct DisplayPanel: View {
     var body: some View {
         VStack(spacing: 14) {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
-            VStack(spacing: 8) {
+            VStack(spacing: 10) {
                 if supportsVirtual {
                     Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
+                    .pickerStyle(.segmented)
                 }
                 Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 .onChange(of: options.preset, perform: apply)
+                HStack(spacing: 12) {
+                    Text(mobileActionLabel("帧率 (fps)", "Frame rate (fps)"))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Picker(mobileActionLabel("帧率", "Frame rate"), selection: Binding(
+                        get: { options.fps },
+                        set: { applyFps($0) }
+                    )) {
+                        ForEach(StreamQualityChoices.fpsOptions, id: \.self) { fps in
+                            Text(verbatim: "\(fps)").tag(fps)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("stream.fps")
+                }
+                PanelMenu(
+                    title: mobileActionLabel("码率", "Bitrate"),
+                    value: StreamQualityChoices.bitrateLabel(options.bitrateKbps),
+                    selection: Binding(
+                        get: { options.bitrateKbps },
+                        set: { next in
+                            options.bitrateKbps = next
+                            options.preset = .custom
+                            options.saveAsDefaults()
+                        }
+                    ),
+                    choices: StreamQualityChoices.bitrateOptions.map { ($0, StreamQualityChoices.bitrateLabel($0)) }
+                )
             }
-            .pickerStyle(.segmented)
             zoomSlider
             Divider()
             details
@@ -942,6 +1006,8 @@ struct DisplayPanel: View {
                         )
                         options.resolutionWidth = fitted?.width ?? nextLimit
                         options.resolutionHeight = fitted?.height ?? (nextLimit * 9 / 16)
+                        options.preset = .custom
+                        options.saveAsDefaults()
                         applySize()
                     }),
                     choices: Self.fitLimits.map { item in
@@ -961,6 +1027,8 @@ struct DisplayPanel: View {
                               let size = raw.split(separator: "x").compactMap { Int($0) }
                               guard size.count == 2 else { return }
                               (options.resolutionWidth, options.resolutionHeight) = (size[0], size[1])
+                              options.preset = .custom
+                              options.saveAsDefaults()
                               applySize()
                           }),
                           choices: Self.resolutions.map { ($0, $0.replacingOccurrences(of: "x", with: " × ")) })
@@ -971,7 +1039,18 @@ struct DisplayPanel: View {
                           choices: scales.map { ($0, "\($0)%") })
             }
             filter
-            Toggle(isOn: Binding(get: { options.chroma444 }, set: { options.chroma444 = $0; restart() })) {
+            PanelMenu(
+                title: mobileActionLabel("边缘背景", "Edge backdrop"),
+                value: backdrop.title,
+                selection: $backdrop,
+                choices: StreamBackdrop.allCases.map { ($0, $0.title) }
+            )
+            Toggle(isOn: Binding(get: { options.chroma444 }, set: {
+                options.chroma444 = $0
+                options.preset = .custom
+                options.saveAsDefaults()
+                restart()
+            })) {
                 Text(mobileActionLabel("彩色文字更清楚", "Sharper colored text")).font(.subheadline)
             }
             .frame(minHeight: 44)
@@ -983,17 +1062,20 @@ struct DisplayPanel: View {
         }
     }
 
-    @ViewBuilder
     private var filter: some View {
-        PanelMenu(title: mobileActionLabel("画面滤镜", "Display filter"), value: look.title,
-                  selection: Binding(get: { look }, set: { look = $0; filterChanged() }),
-                  choices: PictureFilter.Look.allCases.map { ($0, $0.title) })
-        if look != .original {
-            let title = mobileActionLabel("滤镜强度", "Filter intensity")
-            ValueSlider(title: title, text: strength.formatted(.percent.precision(.fractionLength(0)))) {
-                Slider(value: Binding(get: { strength }, set: { strength = $0; filterChanged() }), in: 0.25...1, step: 0.05) { Text(title) }
+        VStack(spacing: 4) {
+            PanelMenu(title: mobileActionLabel("画面滤镜", "Display filter"), value: look.title,
+                      selection: Binding(get: { look }, set: { look = $0; filterChanged() }),
+                      choices: PictureFilter.Look.allCases.map { ($0, $0.title) })
+            if look != .original {
+                let title = mobileActionLabel("滤镜强度", "Filter intensity")
+                ValueSlider(title: title, text: strength.formatted(.percent.precision(.fractionLength(0)))) {
+                    Slider(value: Binding(get: { strength }, set: { strength = $0; filterChanged() }), in: 0.25...1, step: 0.05) { Text(title) }
+                }
             }
         }
+        .id("display.filter")
+        .tutorialAnchor("display.filter")
     }
 
     private func filterChanged() {
@@ -1041,12 +1123,30 @@ struct DisplayPanel: View {
         )
     }
 
+    private func applyFps(_ next: Int) {
+        options.fps = next
+        options.preset = .custom
+        options.saveAsDefaults()
+        guard core else { restart(); return }
+        Task {
+            do { try await sendDisplay() } catch {
+                notice(mobileActionLabel("帧率没有切换：\(error.localizedDescription)", "Could not change the frame rate: \(error.localizedDescription)"))
+            }
+        }
+    }
+
     private func apply(_ preset: StreamPreset) {
+        guard preset != .custom else {
+            options.saveAsDefaults()
+            return
+        }
         let sharpnessChanged = options.chroma444 != preset.defaultChroma444
         options.fps = preset.defaultFps
+        options.bitrateKbps = preset.defaultBitrateKbps
         (options.resolutionWidth, options.resolutionHeight) = preset.resolution
         options.dpiPercent = preset.scaling
         options.chroma444 = preset.defaultChroma444
+        options.saveAsDefaults()
         guard core else { restart(); return }
         Task { try? await sendDisplay() }
         if sharpnessChanged { restart() }

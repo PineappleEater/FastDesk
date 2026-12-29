@@ -21,6 +21,7 @@ internal class MediaCodecVideoDecoder(private val requestIdr: () -> Unit) {
     private val info = MediaCodec.BufferInfo()
     private var submittedOutput = false
 
+    @Volatile var targetFps: Int = 60
     @Volatile var attached = false
         private set
     @Volatile var presented = false
@@ -28,9 +29,28 @@ internal class MediaCodecVideoDecoder(private val requestIdr: () -> Unit) {
     @Volatile var failed = false
         private set
 
+    private fun applySurfaceFrameRate(s: Surface) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                s.setFrameRate(
+                    targetFps.coerceIn(30, 240).toFloat(),
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                )
+            }
+        }
+    }
+
+    @Synchronized fun updateTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(30, 240)
+        if (targetFps == clamped) return
+        targetFps = clamped
+        surface?.takeIf { it.isValid }?.let(::applySurfaceFrameRate)
+    }
+
     @Synchronized fun attachSurface(target: Surface) {
         closeCodec()
         surface = target
+        applySurfaceFrameRate(target)
         attached = true
         failed = false
         if (generation != 0L) requestIdr()

@@ -470,14 +470,18 @@ fn list_win_displays() -> Vec<RemoteDisplayInfo> {
         if id.is_empty() || (enabled && (item.width < 320 || item.height < 240)) {
             continue;
         }
+        let width = if enabled { item.width as u32 } else { 0 };
+        let height = if enabled { item.height as u32 } else { 0 };
         out.push(RemoteDisplayInfo {
             id,
             name,
-            width: if enabled { item.width as u32 } else { 0 },
-            height: if enabled { item.height as u32 } else { 0 },
+            width,
+            height,
             fps: if enabled { item.fps.clamp(30, 240) as u32 } else { 0 },
             left: item.left,
             top: item.top,
+            bounds_width: width,
+            bounds_height: height,
             is_primary: enabled && item.is_primary != 0,
             is_virtual: item.is_virtual != 0,
             enabled,
@@ -1513,7 +1517,7 @@ impl CoreMediaBackend for WinCoreBackend {
                 // Always preserve the secondary monitor's exact native aspect ratio
                 let eff_w = (rw.max(640) as u32) & !1;
                 let eff_h = (rh.max(480) as u32) & !1;
-                let eff_fps = spec.fps.clamp(30, 120);
+                let eff_fps = spec.fps.clamp(30, 240);
                 let c_dev = CString::new(target_id.as_str()).ok();
                 let dev_ptr = c_dev
                     .as_ref()

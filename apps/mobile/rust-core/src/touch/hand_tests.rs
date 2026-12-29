@@ -122,6 +122,26 @@ fn side_left_key_presses_at_once_and_never_slides_pointer() {
 }
 
 #[test]
+fn side_right_key_presses_at_once_and_never_slides_pointer() {
+    let mut hand = Hand::new(TrackpadRelative);
+    hand.0.land(1, Place::SideRightKey);
+    assert_eq!(hand.one(Began, 0, 1, 20., 700.), [RIGHT_DOWN]);
+    assert_eq!(hand.0.state_code(), 2);
+    assert!(hand.one(Moved, 16, 1, 50., 730.).is_empty());
+    assert!(hand.one(Moved, 32, 1, 80., 760.).is_empty());
+    assert_eq!(hand.one(Ended, 120, 1, 80., 760.), [RIGHT_UP]);
+    assert_eq!(hand.0.state_code(), 0);
+
+    // An ultra-fast tap stays pressed for the minimum flash window.
+    hand.0.land(2, Place::SideRightKey);
+    assert_eq!(hand.one(Began, 200, 2, 20., 700.), [RIGHT_DOWN]);
+    assert!(hand.one(Ended, 220, 2, 20., 700.).is_empty());
+    assert_eq!(hand.0.state_code(), 2);
+    assert_eq!(hand.0.tick_long_press(265), [RIGHT_UP]);
+    assert_eq!(hand.0.state_code(), 0);
+}
+
+#[test]
 fn a_finger_that_rests_on_a_key_presses_it_until_it_lifts() {
     for (place, down, up, code) in [(Place::LeftKey, LEFT_DOWN, LEFT_UP, 1), (Place::RightKey, RIGHT_DOWN, RIGHT_UP, 2)] {
         for phase in [Ended, Cancelled] {

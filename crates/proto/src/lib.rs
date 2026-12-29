@@ -756,6 +756,10 @@ pub struct RemoteDisplayInfo {
     pub fps: u32,
     pub left: i32,
     pub top: i32,
+    #[serde(default)]
+    pub bounds_width: u32,
+    #[serde(default)]
+    pub bounds_height: u32,
     pub is_primary: bool,
     pub is_virtual: bool,
     #[serde(default = "default_true")]
@@ -1204,5 +1208,46 @@ mod tests {
         )
         .unwrap();
         assert!(ann.relay_urls.is_empty());
+    }
+
+    #[test]
+    fn remote_display_info_deserializes_with_and_without_bounds() {
+        let legacy: RemoteDisplayInfo = serde_json::from_str(
+            r#"{
+                "id": "cg:1",
+                "name": "主显示器",
+                "width": 3024,
+                "height": 1964,
+                "fps": 120,
+                "left": 0,
+                "top": 0,
+                "is_primary": true,
+                "is_virtual": false
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.bounds_width, 0);
+        assert_eq!(legacy.bounds_height, 0);
+        assert!(legacy.enabled);
+
+        let modern: RemoteDisplayInfo = serde_json::from_str(
+            r#"{
+                "id": "cg:1",
+                "name": "主显示器",
+                "width": 3024,
+                "height": 1964,
+                "fps": 120,
+                "left": 0,
+                "top": 0,
+                "bounds_width": 1512,
+                "bounds_height": 982,
+                "is_primary": true,
+                "is_virtual": false,
+                "enabled": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(modern.bounds_width, 1512);
+        assert_eq!(modern.bounds_height, 982);
     }
 }

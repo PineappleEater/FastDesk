@@ -4,6 +4,29 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-29
+
+### Added
+
+- Added a convenient corner **All displays** button across phones, foldables, and tablets on iOS, iPadOS, and Android (using each platform's existing All Displays icon, automatically avoiding notches/Dynamic Island, the floating orb, expanded controls, and the live microphone badge).
+- Added a leading **Custom** quality preset (`Custom / Smooth / Balanced / Sharp`) with separate **Frame rate (`30 / 60 / 120 / 144 fps`)** and **Bitrate (`Auto / 8–200 Mbps`)** controls on iOS and Android; changing any individual quality setting automatically switches the preset to **Custom** without dropping a live Core session.
+- Added a unified **Edge backdrop** personalization setting (**Gray** default / **Black**) in home settings and the live Display panel on iOS and Android so landscape side bezels and portrait safe-area bars match seamlessly instead of showing mismatched black bars.
+- Added landscape split left-bezel mouse keys across Rust touch core, iOS, and Android: **upper-left bezel = left click**, **lower-left bezel = right click** (both press immediately without sliding the pointer).
+- Added a first-time visual tutorial across phones and tablets (iOS, iPadOS, and Android) with animated curved Bezier arrows, target spotlights, gesture demo cards, a **Skip** button on every step, and a replay entry under **Home Settings → General → Tutorial**.
+- Added a landscape same-position All Displays close hotspot and enlarged the overview `X` close hit area (without moving the icon) on iOS and Android.
+
+### Fixed
+
+- Eliminated the brief "Connecting…" stutter during All Displays switching by caching downscaled display snapshots, capping overview preview streams (`1600×1000`, 8 Mbps LAN), pinning overview dials to the active LAN address, skipping unnecessary virtual-display teardown on physical-to-physical Mac switches, hiding placeholder status during switch transitions, removing redundant client sleep after blocking reads, and tightening keyframe polling.
+- Improved 120 / 144 fps smoothness via an iOS ProMotion 120 Hz `CADisplayLink` pacemaker, Android `Surface.setFrameRate` hints, macOS `SCStream` vsync-jitter headroom and deeper `queueDepth`, lifted 120 fps clamps on physical displays (and fixed macOS virtual displays falling back to 60 Hz instead of capping at 120 Hz when >120 fps is requested).
+
+- Fixed **All displays** arrangement and relative proportions by adding backward-compatible `bounds_width` / `bounds_height` fields to `RemoteDisplayInfo` across protocol and macOS/Windows hosts (eliminating the macOS 2× Retina pixel vs logical origin overlap), with an automatic 2× overlap-resolving fallback for legacy macOS hosts.
+- Restored smooth, laptop-like two-finger scroll inertia on the landscape right scroll bezel and right-edge scroll strip across iOS and Android:
+  - Added a raw 120 Hz coalesced-touch `ScrollVelocityTracker` on iOS so sibling scroll bezels report accurate release velocity (with 65 ms pause damping, mid-stroke direction reversal handling, and consecutive flick velocity carry-over).
+  - Wired Android's `onScrollStrip` into `ScrollMomentum`, adopted native Android scroll friction, and added same-direction consecutive flick velocity carry-over.
+  - Tuned iOS deceleration to native `0.998` and aligned default `fullTrackpad` scroll speed to `1.0×` on both iOS and Android (preserving saved slider values).
+  - Added a sub-pixel scroll remainder accumulator on the macOS host (`mac_input.c`) to eliminate 1-pixel staircase stepping at the tail of inertia scrolls.
+
 ## [0.3.30] - 2026-12-29
 
 ### Added
