@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum RemoteTutorial {
-    static let completedKey = "remote.tutorial.v8.completed"
+    static let completedKey = "remote.tutorial.v9.completed"
 }
 
 /// Collects real rendered view frames in the `"streamStage"` coordinate space so
@@ -94,8 +94,16 @@ private enum TutorialStep: Int, CaseIterable {
         }
     }
 
-    var prefersTop: Bool {
-        self != .welcome
+    func prefersTop(panel: StreamPanel?) -> Bool {
+        switch self {
+        case .modeDirect, .modeTrackpadTry, .landscapeLeftKey, .landscapeRightKey,
+             .landscapeRightScroll, .gestureZoomAndDrag, .gestureThreeFinger:
+            return true
+        case .displayQuality, .displayFilter:
+            return panel == .display
+        default:
+            return false
+        }
     }
 
     var isOpenCanvasStep: Bool {
@@ -560,6 +568,7 @@ struct RemoteTutorialOverlay: View {
             if let bar = dock.bar { avoidRects.append(bar) }
             if let fold = dock.fold { avoidRects.append(fold) }
         }
+        let wantsTop = step.prefersTop(panel: ctx.panel)
         let preferred = preferredLiveCardSize(step: step, ctx: ctx, size: size, landscape: landscape)
         let cardRect = TutorialCardLayout.place(
             in: size,
@@ -570,7 +579,7 @@ struct RemoteTutorialOverlay: View {
             landscape: landscape,
             avoid: avoidRects,
             preferredSize: preferred,
-            preferTop: step.prefersTop
+            preferTop: wantsTop
         )
         let arrowCardRect: CGRect = {
             if let m = measuredCardRect, m.width > 10, m.height > 10,
@@ -675,10 +684,8 @@ struct RemoteTutorialOverlay: View {
                     }
                 }
 
-                topChrome(dock: dock, ctx: ctx, edges: edges, width: size.width, compact: landscape)
-
-                // Content-hugging Apple TipKit popover card tucked at TOP (leaving center desktop clear).
-                let cardAlign: Alignment = step.prefersTop ? .top : .center
+                // Content-hugging Apple TipKit popover card (centered unless step operates/alters the screen).
+                let cardAlign: Alignment = wantsTop ? .top : .center
                 guideCard(ctx: ctx, compact: landscape, isLive: true)
                     .frame(width: cardRect.width)
                     .frame(maxHeight: cardRect.height, alignment: cardAlign)
@@ -720,7 +727,7 @@ struct RemoteTutorialOverlay: View {
                 || step == .displayQuality || step == .displayFilter || step == .controlCenter
         )
         if hasPortraitOpenPanel {
-            return CGSize(width: min(334, size.width - 40), height: min(188, max(150, size.height * 0.22)))
+            return CGSize(width: min(334, size.width - 40), height: min(216, max(168, size.height * 0.26)))
         }
         if landscape {
             switch tier {
@@ -831,52 +838,7 @@ struct RemoteTutorialOverlay: View {
         }
     }
 
-    // MARK: - Top Minimal Chrome
-
-    private func topChrome(dock: DockLayout, ctx: TutorialLiveContext, edges: EdgeInsets, width: CGFloat, compact: Bool) -> some View {
-        let leftClear = compact ? max(edges.leading + 8, dock.leftBezel + 10) : max(14, edges.leading + 8)
-        let baseTrail = compact ? max(edges.trailing + 8, dock.rightBezel + 10) : max(14, edges.trailing + 8)
-        let allBtn = ctx.measuredFrames["dock.allDisplays"] ?? dock.allDisplays
-        let rightClear: CGFloat = {
-            guard let b = allBtn, b.minY < 72 && b.maxX > width - 120 else { return baseTrail }
-            return max(baseTrail, (width - b.minX) + 10)
-        }()
-        return HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                ProgressView(value: Double(stepIndex + 1), total: Double(TutorialStep.total))
-                    .progressViewStyle(.linear)
-                    .tint(Color.accentColor)
-                    .frame(width: compact ? 64 : 84)
-                Text("\(stepIndex + 1)/\(TutorialStep.total)")
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(Color.white.opacity(0.92))
-            }
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(Color.black.opacity(0.38), in: Capsule())
-            .allowsHitTesting(false)
-
-            Spacer()
-
-            Button(action: onFinish) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .frame(width: 30, height: 30)
-                    .background(Color.black.opacity(0.38), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(mobileActionLabel("跳过教程", "Skip"))
-            .accessibilityIdentifier("tutorial.skip")
-        }
-        .frame(width: max(120, width - leftClear - rightClear))
-        .padding(.leading, leftClear)
-        .padding(.top, max(8, edges.top + 4))
-        .frame(width: width, height: 46 + max(8, edges.top + 4), alignment: .topLeading)
-    }
-
-    // MARK: - Content-Hugging Apple TipKit Card
+    // MARK: - Content-Hugging Apple TipKit Card (Integrated Progress Bar)
 
     private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
         let copy = stepCopy(ctx: ctx, isLive: isLive)
@@ -884,6 +846,7 @@ struct RemoteTutorialOverlay: View {
         let tightPanel = isLive && !compact && ctx?.panel != nil
         let pad: CGFloat = tightPanel ? 12 : (compact ? 14 : 16)
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let progress = Double(stepIndex + 1) / Double(TutorialStep.total)
         let bodyStack = VStack(alignment: .leading, spacing: tightPanel ? 6 : 9) {
             Text(copy.detail)
                 .font(tightPanel || compact ? .system(size: 13.5) : .system(size: 14.5))
@@ -896,7 +859,7 @@ struct RemoteTutorialOverlay: View {
         .frame(maxWidth: .infinity, alignment: .leading)
 
         return VStack(alignment: .leading, spacing: tightPanel ? 7 : (compact ? 9 : 11)) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(step.chapterLabel)
                         .font(.system(size: 11, weight: .semibold))
@@ -908,26 +871,38 @@ struct RemoteTutorialOverlay: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
+                            .padding(.vertical, 2)
                             .background(Color.accentColor.opacity(0.12), in: Capsule())
                             .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                    } else if isWaitingAction {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 6, height: 6)
-                                .opacity(pulse ? 1.0 : 0.35)
-                            Text(mobileActionLabel("试一项或点继续", "Try or continue"))
-                                .font(.caption2.weight(.medium))
+                    } else {
+                        HStack(spacing: 5) {
+                            if isWaitingAction {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .opacity(pulse ? 1.0 : 0.35)
+                            }
+                            Text("\(stepIndex + 1)/\(TutorialStep.total)")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
                     }
                 }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(6, geo.size.width * CGFloat(progress)))
+                            .animation(.spring(response: 0.36, dampingFraction: 0.86), value: stepIndex)
+                    }
+                }
+                .frame(height: 3)
                 Text(copy.title)
                     .font(.system(size: compact ? 15.5 : 17, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
+                    .padding(.top, 1)
             }
 
             ViewThatFits(in: .vertical) {
@@ -1165,7 +1140,7 @@ struct RemoteTutorialOverlay: View {
                         .frame(minHeight: 32)
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("tutorial.footerSkip")
+                .accessibilityIdentifier("tutorial.skip")
 
                 let nextLabel: String = {
                     if step == .welcome { return mobileActionLabel("开始体验", "Start") }
@@ -1360,28 +1335,7 @@ struct RemoteTutorialOverlay: View {
         return ZStack {
             Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
             VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    ProgressView(value: Double(stepIndex + 1), total: Double(TutorialStep.total))
-                        .progressViewStyle(.linear)
-                        .tint(Color.accentColor)
-                        .frame(width: wide ? 86 : 100)
-                    Text("\(stepIndex + 1)/\(TutorialStep.total)")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.84))
-                    Spacer()
-                    Button(action: onFinish) {
-                        Text(mobileActionLabel("跳过教程", "Skip"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("tutorial.skip")
-                }
-                .padding(.horizontal, max(16, edges.leading + 10))
-                .padding(.top, max(10, edges.top + 6))
+                Spacer(minLength: max(8, edges.top))
 
                 if step == .welcome || step == .orbDisplaysAndDone {
                     Spacer(minLength: 4)

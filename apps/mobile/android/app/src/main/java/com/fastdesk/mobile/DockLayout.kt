@@ -444,22 +444,16 @@ internal object TutorialCardLayout {
         val h = height.coerceAtLeast(1f)
         val minX = maxOf(12f, safeLeading + 8f)
         val maxX = maxOf(minX + 120f, w - maxOf(12f, safeTrailing + 8f))
-        val minY = maxOf(safeTop, 8f) + 48f
+        val minY = maxOf(safeTop + 10f, 12f)
         val maxY = maxOf(minY + 100f, h - maxOf(safeBottom, 8f) - 8f)
         val safe = Rect(minX, minY, maxOf(minX + 1f, maxX), maxOf(minY + 1f, maxY))
 
         val baseW = minOf(preferredWidth, safe.width)
         val baseH = minOf(preferredHeight, safe.height)
-        val topBandY = maxOf(safeTop, 8f) + 4f
-        val centerBandMinX = safe.left + 125f
-        val centerBandMaxX = safe.right - 115f
-        val canUseTopBand = landscape && preferTop && safe.width >= 520f
-        fun fitsTopBand(cx: Float, cw: Float): Boolean =
-            canUseTopBand && cx >= centerBandMinX && (cx + cw) <= centerBandMaxX
         val validAvoid = avoid.filter { it.width > 0f && it.height > 0f }
         if (validAvoid.isEmpty()) {
             val cx = safe.center.x - baseW * 0.5f
-            val topY = if (preferTop) (if (fitsTopBand(cx, baseW)) topBandY else safe.top) else safe.center.y - baseH * 0.5f
+            val topY = if (preferTop) safe.top else safe.center.y - baseH * 0.5f
             return Rect(cx, topY, cx + baseW, topY + baseH)
         }
 
@@ -550,10 +544,6 @@ internal object TutorialCardLayout {
                     candidates.add(clampRect(safe.left + (safe.width - cw) * fx, safe.top + (safe.height - ch) * fy))
                 }
             }
-            val topBandX = safe.center.x - cw * 0.5f
-            if (fitsTopBand(topBandX, cw)) {
-                candidates.add(Rect(topBandX, topBandY, topBandX + cw, topBandY + ch))
-            }
 
             var passBest: Scored? = null
             for (cand in candidates) {
@@ -567,7 +557,7 @@ internal object TutorialCardLayout {
                 }
                 val hardFlag = if (hardArea > 0.01f) 1 else 0
                 val gapBonus = -minOf(56f, if (minGap == Float.MAX_VALUE) 0f else minGap)
-                val anchorY = if (preferTop) (if (canUseTopBand) topBandY else safe.top) + ch * 0.5f else safe.center.y
+                val anchorY = if (preferTop) safe.top + ch * 0.5f else safe.center.y
                 val dist = kotlin.math.hypot(cand.center.x - safe.center.x, cand.center.y - anchorY)
                 val score = Scored(cand, hardFlag, hardArea, marginArea, gapBonus, dist)
                 if (passBest == null || isBetter(score, passBest)) passBest = score

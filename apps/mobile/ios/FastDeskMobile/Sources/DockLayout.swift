@@ -409,29 +409,22 @@ enum TutorialCardLayout {
         let h = max(1, size.height)
         let minX = max(12, safeLeading + 8)
         let maxX = max(minX + 120, w - max(12, safeTrailing + 8))
-        let minY = max(safeTop, 8) + 48
+        let minY = max(safeTop + 10, 12)
         let maxY = max(minY + 100, h - max(safeBottom, 8) - 8)
         let safe = CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
 
         let baseW = min(preferredSize.width, safe.width)
         let baseH = min(preferredSize.height, safe.height)
-        let topBandY = max(safeTop, 8) + 4
-        let centerBandMinX = safe.minX + 125
-        let centerBandMaxX = safe.maxX - 115
-        let canUseTopBand = landscape && preferTop && safe.width >= 520
-        func fitsTopBand(_ cx: CGFloat, _ cw: CGFloat) -> Bool {
-            canUseTopBand && cx >= centerBandMinX && (cx + cw) <= centerBandMaxX
-        }
         if avoid.isEmpty {
             let cx = safe.midX - baseW * 0.5
-            let cy: CGFloat = preferTop ? (fitsTopBand(cx, baseW) ? topBandY : safe.minY) : (safe.midY - baseH * 0.5)
+            let cy: CGFloat = preferTop ? safe.minY : (safe.midY - baseH * 0.5)
             return CGRect(x: cx, y: cy, width: baseW, height: baseH)
         }
 
         let validAvoid = avoid.filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
         guard !validAvoid.isEmpty else {
             let cx = safe.midX - baseW * 0.5
-            let cy: CGFloat = preferTop ? (fitsTopBand(cx, baseW) ? topBandY : safe.minY) : (safe.midY - baseH * 0.5)
+            let cy: CGFloat = preferTop ? safe.minY : (safe.midY - baseH * 0.5)
             return CGRect(x: cx, y: cy, width: baseW, height: baseH)
         }
 
@@ -525,10 +518,6 @@ enum TutorialCardLayout {
                     ))
                 }
             }
-            let topBandX = safe.midX - cw * 0.5
-            if fitsTopBand(topBandX, cw) {
-                candidates.append(CGRect(x: topBandX, y: topBandY, width: cw, height: ch))
-            }
 
             var passBest: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)?
             for cand in candidates {
@@ -549,7 +538,7 @@ enum TutorialCardLayout {
                 }
                 let hardFlag = hardArea > 0.01 ? 1 : 0
                 let gapBonus = -min(56, minGap == .greatestFiniteMagnitude ? 0 : minGap)
-                let anchorY = preferTop ? ((canUseTopBand ? topBandY : safe.minY) + ch * 0.5) : safe.midY
+                let anchorY = preferTop ? (safe.minY + ch * 0.5) : safe.midY
                 let dist = hypot(cand.midX - safe.midX, cand.midY - anchorY)
                 let score = (cand, hardFlag, hardArea, marginArea, gapBonus, dist)
                 if let b = passBest {

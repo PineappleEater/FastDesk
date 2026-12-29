@@ -60,7 +60,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal object RemoteTutorialPrefs {
-    const val KEY_COMPLETED = "remote.tutorial.v8.completed"
+    const val KEY_COMPLETED = "remote.tutorial.v9.completed"
 }
 
 /** Live observable state & interaction tokens wired from StreamScreen so the 4-chapter,
@@ -118,7 +118,12 @@ private enum class TutorialStep {
                 words("四 · 画质、滤镜与多屏", "4 · Quality, Filters & Displays")
         }
 
-    val prefersTop: Boolean get() = this != WELCOME
+    fun prefersTop(panel: StreamPanel?): Boolean = when (this) {
+        MODE_DIRECT, MODE_TRACKPAD_TRY, LANDSCAPE_LEFT_KEY, LANDSCAPE_RIGHT_KEY,
+        LANDSCAPE_RIGHT_SCROLL, GESTURE_ZOOM_AND_DRAG, GESTURE_THREE_FINGER -> true
+        DISPLAY_QUALITY, DISPLAY_FILTER -> panel == StreamPanel.DISPLAY
+        else -> false
+    }
 
     val isOpenCanvasStep: Boolean
         get() = this == MODE_DIRECT ||
@@ -489,7 +494,7 @@ private fun LiveInteractiveOverlay(
             1 -> minOf(312f, wDp - 48f)
             else -> minOf(334f, wDp - 36f)
         }
-        val prefH = if (hasPortraitOpenPanel) minOf(188f, maxOf(150f, hDp * 0.22f)) else if (landscape) when (tier) {
+        val prefH = if (hasPortraitOpenPanel) minOf(216f, maxOf(168f, hDp * 0.26f)) else if (landscape) when (tier) {
             0 -> minOf(186f, maxOf(136f, hDp * 0.56f))
             1 -> minOf(256f, maxOf(168f, hDp * 0.70f))
             else -> minOf(272f, maxOf(180f, hDp * 0.74f))
@@ -498,7 +503,8 @@ private fun LiveInteractiveOverlay(
             1 -> minOf(266f, maxOf(172f, hDp * 0.38f))
             else -> minOf(298f, maxOf(196f, hDp * 0.42f))
         }
-        val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, avoidRects, prefW, prefH, preferTop = step.prefersTop)
+        val wantsTop = step.prefersTop(ctx.panel)
+        val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, avoidRects, prefW, prefH, preferTop = wantsTop)
         val arrowCardRect = measuredCardRect?.takeIf {
             it.width > 10f && it.height > 10f &&
                 Rect(cardRect.left - 4f, cardRect.top - 4f, cardRect.right + 4f, cardRect.bottom + 4f).contains(it.center)
@@ -584,30 +590,11 @@ private fun LiveInteractiveOverlay(
             }
         }
 
-        val leftClear = if (landscape) maxOf(safeLeft + 8f, dock.leftBezel + 10f) else maxOf(14f, safeLeft + 8f)
-        val baseTrail = if (landscape) maxOf(safeRight + 8f, dock.rightBezel + 10f) else maxOf(14f, safeRight + 8f)
-        val allBtn = ctx.measuredFrames["dock.allDisplays"] ?: dock.allDisplays
-        val rightClear = if (allBtn != null && allBtn.top < 72f && allBtn.right > wDp - 120f) {
-            maxOf(baseTrail, (wDp - allBtn.left) + 10f)
-        } else {
-            baseTrail
-        }
-        TopChrome(
-            stepIndex = stepIndex,
-            total = total,
-            compact = landscape,
-            darkBg = true,
-            onFinish = onFinish,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = leftClear.dp, end = rightClear.dp, top = maxOf(8f, safeTop + 4f).dp)
-        )
-
         Box(
             Modifier
                 .offset(x = cardRect.left.dp, y = cardRect.top.dp)
                 .size(cardRect.width.dp, cardRect.height.dp),
-            contentAlignment = if (step.prefersTop) Alignment.TopCenter else Alignment.Center
+            contentAlignment = if (wantsTop) Alignment.TopCenter else Alignment.Center
         ) {
             GuideCard(
                 step = step,
@@ -733,47 +720,6 @@ private fun liveTargets(
 }
 
 @Composable
-private fun TopChrome(
-    stepIndex: Int,
-    total: Int,
-    compact: Boolean,
-    darkBg: Boolean,
-    onFinish: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .clip(CircleShape)
-                .background(if (darkBg) Color.Black.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.14f))
-                .padding(horizontal = 11.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            LinearProgressIndicator(
-                progress = { (stepIndex + 1).toFloat() / total.toFloat() },
-                modifier = Modifier.width(if (compact) 64.dp else 84.dp).height(4.dp).clip(CircleShape),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = Color.White.copy(alpha = 0.28f)
-            )
-            Text("${stepIndex + 1}/$total", color = Color.White.copy(alpha = 0.92f), fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.weight(1f))
-        Box(
-            Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(if (darkBg) Color.Black.copy(alpha = 0.38f) else Color.White.copy(alpha = 0.14f))
-                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                .clickable(role = Role.Button, onClick = onFinish),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Outlined.Close, words("跳过教程", "Skip"), tint = Color.White.copy(alpha = 0.92f), modifier = Modifier.size(14.dp))
-        }
-    }
-}
-
-@Composable
 private fun GuideCard(
     step: TutorialStep,
     stepIndex: Int,
@@ -812,7 +758,7 @@ private fun GuideCard(
             .padding(if (tightPanel) 12.dp else if (compact) 14.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (tightPanel) 7.dp else if (compact) 9.dp else 11.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (stepCompleted) {
@@ -820,21 +766,29 @@ private fun GuideCard(
                         Modifier
                             .clip(CircleShape)
                             .background(scheme.primary.copy(alpha = 0.12f))
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
                         Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
-                } else if (waiting) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
-                        Text(words("试一项或点继续", "Try or continue"), color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (waiting) {
+                            Box(Modifier.size(5.5.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
+                        }
+                        Text("${stepIndex + 1}/$total", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
-            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.5.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            LinearProgressIndicator(
+                progress = { (stepIndex + 1).toFloat() / total.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = scheme.primary,
+                trackColor = scheme.onSurface.copy(alpha = 0.08f)
+            )
+            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.5.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
         }
 
         Column(
@@ -1130,10 +1084,9 @@ private fun PreviewInteractiveOverlay(
         val maxW = maxWidth
         val maxH = maxHeight
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            TopChrome(stepIndex, total, compact = wide, darkBg = false, onFinish = onFinish)
             when {
                 step == TutorialStep.WELCOME || step == TutorialStep.ORB_DISPLAYS_AND_DONE ->
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
