@@ -82,6 +82,7 @@ struct TrackpadControls: View {
     let typing: Bool
     let light: PadLight
     let stripY: CGFloat?
+    var showInnerScrollHint: Bool = true
     /// Both for VoiceOver only. The canvas below takes every touch.
     let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
@@ -90,7 +91,11 @@ struct TrackpadControls: View {
 
     var body: some View {
         Group {
-            if mode == .fullTrackpad { scrollHint } else { separatePad }
+            if mode == .fullTrackpad {
+                if showInnerScrollHint { scrollHint }
+            } else {
+                separatePad
+            }
         }
         .coordinateSpace(name: "streamCanvas")
     }
@@ -215,18 +220,96 @@ struct TrackpadControls: View {
     }
 }
 
-/// The left mouse key under the column of controls in landscape. It lies outside the canvas and
-/// passes its touches on, so a finger moves the pointer from here as well.
+/// Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
+/// Pure black at rest with no button chrome; lights up with an edge glow only while pressed.
 struct LeftMouseKey: View {
     let down: Bool
     let canvas: () -> VideoCanvasUIView?
+    @State private var touchY: CGFloat?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Corner.medium, style: .continuous)
-        MouseKeyFace(title: mobileActionLabel("左键", "Left"), down: down) { canvas()?.click(1) }
-            .clipShape(shape)
-            .remoteSurface(shape)
-            .overlay(TouchRelay(canvas: canvas))
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let targetY = min(max(32, touchY ?? height * 0.55), max(32, height - 32))
+            ZStack {
+                Color.clear
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.26), Color.accentColor.opacity(0.08), .clear],
+                    center: .center,
+                    startRadius: 4,
+                    endRadius: 68
+                )
+                .frame(width: 136, height: 136)
+                .scaleEffect(x: 0.55, y: 1.0)
+                .position(x: 0, y: targetY)
+                .opacity(down ? 1 : 0)
+
+                RadialGradient(
+                    colors: [Color.white.opacity(0.60), Color.white.opacity(0.18), .clear],
+                    center: .center,
+                    startRadius: 1,
+                    endRadius: 46
+                )
+                .frame(width: 92, height: 92)
+                .scaleEffect(x: 0.55, y: 1.0)
+                .position(x: 0, y: targetY)
+                .opacity(down ? 1 : 0)
+            }
+            .animation(.easeOut(duration: down ? 0.08 : 0.20), value: down)
+            .clipped()
+            .overlay(TouchRelay(padPlace: .sideLeftKey, onTouchY: { touchY = $0 }, canvas: canvas))
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("左键", "Left"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { canvas()?.click(1) }
+        }
+    }
+}
+
+/// Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
+/// Pure black at rest; emits a matching right-edge glow tracking the scrolling finger.
+struct RightScrollBezel: View {
+    let inUse: Bool
+    let stripY: CGFloat?
+    let canvas: () -> VideoCanvasUIView?
+    let scroll: (Int16) -> Void
+    @State private var localY: CGFloat?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let targetY = min(max(36, localY ?? stripY ?? height * 0.5), max(36, height - 36))
+            ZStack {
+                Color.clear
+                RadialGradient(
+                    colors: [Color.accentColor.opacity(0.22), Color.accentColor.opacity(0.06), .clear],
+                    center: .center,
+                    startRadius: 4,
+                    endRadius: 68
+                )
+                .frame(width: 136, height: 136)
+                .scaleEffect(x: 0.55, y: 1.0)
+                .position(x: proxy.size.width, y: targetY)
+                .opacity(inUse ? 1 : 0)
+
+                RadialGradient(
+                    colors: [Color.white.opacity(0.56), Color.white.opacity(0.16), .clear],
+                    center: .center,
+                    startRadius: 1,
+                    endRadius: 46
+                )
+                .frame(width: 92, height: 92)
+                .scaleEffect(x: 0.55, y: 1.0)
+                .position(x: proxy.size.width, y: targetY)
+                .opacity(inUse ? 1 : 0)
+            }
+            .animation(.easeOut(duration: inUse ? 0.08 : 0.20), value: inUse)
+            .clipped()
+            .overlay(TouchRelay(padPlace: .strip, onTouchY: { localY = $0 }, canvas: canvas))
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+        }
     }
 }
 
@@ -250,32 +333,50 @@ private struct MouseKeyFace: View {
 }
 
 private struct TouchRelay: UIViewRepresentable {
+    var padPlace: PadPlace = .sideLeftKey
+    var onTouchY: ((CGFloat?) -> Void)? = nil
     let canvas: () -> VideoCanvasUIView?
 
     func makeUIView(context: Context) -> TouchRelayView { TouchRelayView() }
-    func updateUIView(_ view: TouchRelayView, context: Context) { view.canvas = canvas }
+    func updateUIView(_ view: TouchRelayView, context: Context) {
+        view.padPlace = padPlace
+        view.onTouchY = onTouchY
+        view.canvas = canvas
+    }
 }
 
-private final class TouchRelayView: UIView {
+final class TouchRelayView: UIView {
+    var padPlace: PadPlace = .sideLeftKey
+    var onTouchY: ((CGFloat?) -> Void)?
     var canvas: (() -> VideoCanvasUIView?)?
     private var touched = false
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         touched = true
+        if let first = touches.first { onTouchY?(first.location(in: self).y) }
         canvas?()?.touchesBegan(touches, with: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let first = touches.first { onTouchY?(first.location(in: self).y) }
         canvas?()?.touchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touched = false
+        let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
+        if remaining.isEmpty {
+            touched = false
+            onTouchY?(nil)
+        }
         canvas?()?.touchesEnded(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touched = false
+        let remaining = event?.touches(for: self)?.subtracting(touches) ?? []
+        if remaining.isEmpty {
+            touched = false
+            onTouchY?(nil)
+        }
         canvas?()?.touchesCancelled(touches, with: event)
     }
 
@@ -284,6 +385,7 @@ private final class TouchRelayView: UIView {
         super.willMove(toWindow: newWindow)
         if newWindow == nil, touched {
             touched = false
+            onTouchY?(nil)
             canvas?()?.releaseInput()
         }
     }

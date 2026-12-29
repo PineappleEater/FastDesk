@@ -25,12 +25,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -73,6 +73,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -387,11 +388,12 @@ fun StreamScreen(
 
     var panel by remember { mutableStateOf<StreamPanel?>(null) }
     var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
-    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", 0f).coerceIn(0f, 1f)) }
-    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", 0f).coerceIn(0f, 1f)) }
+    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
     var dockOrbDragX by remember { mutableFloatStateOf(0f) }
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
+    var leftKeyTouchY by remember { mutableFloatStateOf(-1f) }
     var showGestureHelp by remember { mutableStateOf(false) }
     var pendingPower by remember { mutableStateOf<PowerAction?>(null) }
     var accessoryHeightPx by remember { mutableIntStateOf(0) }
@@ -636,7 +638,20 @@ fun StreamScreen(
 
     // The mouse keys and the strip in use, with the bits of [NativeCore.touchState].
     var padLight by remember { mutableIntStateOf(0) }
+    var dragEngaged by remember { mutableStateOf(false) }
     var stripY by remember { mutableFloatStateOf(-1f) }
+
+    fun syncTouchState(): Int {
+        val code = NativeCore.touchState(touchHandle)
+        val nextLight = code and 7
+        if (nextLight != padLight) padLight = nextLight
+        val nextDragging = (code and 8) != 0
+        if (nextDragging && !dragEngaged && options.touchMode != TouchControlMode.DIRECT_TOUCH) {
+            touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+        dragEngaged = nextDragging
+        return code
+    }
 
     fun offerCopyAfter(events: List<MoonlightInputEventDto>) {
         if (!selection.ended(events, android.os.SystemClock.uptimeMillis())) return
@@ -677,7 +692,7 @@ fun StreamScreen(
                 || (it.kind == "keyboard" && it.down) }) {
             touchOverlayView?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
-        padLight = NativeCore.touchState(touchHandle) and 7
+        syncTouchState()
         applyTouch(events)
     }
 
@@ -847,11 +862,43 @@ fun StreamScreen(
         .union(WindowInsets(bottom = navSpace))
     val landscape = rootSizePx.width > rootSizePx.height
     val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
-    val housing = with(density) { WindowInsets.displayCutout.exclude(safeInsets).getLeft(density, LayoutDirection.Ltr).toDp().value }
+    val excludedCutout = WindowInsets.displayCutout.exclude(safeInsets)
+    val housingLeft = with(density) { excludedCutout.getLeft(density, LayoutDirection.Ltr).toDp().value }
+    val housingRight = with(density) { excludedCutout.getRight(density, LayoutDirection.Ltr).toDp().value }
+    val rootView = LocalView.current
+    val (cutoutTopDp, cutoutBottomDp) = remember(rootSizePx, housingLeft, housingRight, rootView) {
+        if (Build.VERSION.SDK_INT >= 28 && (housingLeft > 0f || housingRight > 0f)) {
+            val rects = rootView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
+            val loc = IntArray(2)
+            rootView.getLocationOnScreen(loc)
+            val band = rects.firstOrNull { r ->
+                val relLeft = r.left - loc[0]
+                val relRight = r.right - loc[0]
+                (housingLeft > 0f && relLeft <= (housingLeft * density.density + 4f)) ||
+                    (housingRight > 0f && relRight >= (rootSizePx.width - housingRight * density.density - 4f))
+            }
+            if (band != null) {
+                ((band.top - loc[1]).toFloat() / density.density) to ((band.bottom - loc[1]).toFloat() / density.density)
+            } else null to null
+        } else null to null
+    }
     val indicator = with(density) { (navBottom - navSpace).toDp().value }
-    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(rootSizePx.width / density.density,
-        rootSizePx.height / density.density, landscape, housing, indicator, options.touchMode != TouchControlMode.DIRECT_TOUCH,
-        folded, typing)
+    fun dockFor(folded: Boolean, typing: Boolean = false) = DockLayout(
+        width = rootSizePx.width / density.density,
+        height = rootSizePx.height / density.density,
+        landscape = landscape,
+        housingLeft = housingLeft,
+        bottom = indicator,
+        mouseKey = options.touchMode != TouchControlMode.DIRECT_TOUCH,
+        folded = folded,
+        typing = typing,
+        housingRight = housingRight,
+        cutoutTop = cutoutTopDp,
+        cutoutBottom = cutoutBottomDp,
+        rightScrollBezel = options.touchMode == TouchControlMode.FULL_TRACKPAD,
+        orbXFraction = dockOrbXFraction.takeIf { it >= 0f },
+        orbYFraction = dockOrbYFraction.takeIf { it >= 0f }
+    )
 
     // The size to ask for uses the unfolded bar, so that folding it never changes the resolution of the computer.
     val fittedSize = dockFor(folded = false).canvas.let {
@@ -886,6 +933,7 @@ fun StreamScreen(
             val wasEnabled = inputDispatcher.enabled
             releaseKeyboard(stoppingStream = true)
             padLight = 0
+            dragEngaged = false
             val touchReleases = buildList {
                 val modeRaw = NativeCore.touchSetModeReleasingJson(touchHandle, options.touchMode.code)
                 if (modeRaw != "[]") {
@@ -1176,8 +1224,7 @@ fun StreamScreen(
         while (true) {
             delay(16)
             val jsonStr = NativeCore.touchTickLongPressJson(touchHandle, android.os.SystemClock.uptimeMillis())
-            val nextLight = NativeCore.touchState(touchHandle) and 7
-            if (nextLight != padLight) padLight = nextLight
+            syncTouchState()
             if (jsonStr != "[]") {
                 val evs = runCatching {
                     NativeCore.json.decodeFromString<List<MoonlightInputEventDto>>(jsonStr)
@@ -1799,10 +1846,13 @@ fun StreamScreen(
     val fitTarget = if (autoFit) fittedSize else null
     LaunchedEffect(fitTarget, pictureReady, streamGeneration, streamStatus?.activeDisplayId,
         options.displayMode, usingCompatibleVideo, isCoreEngine) {
-        if (!pictureReady || !isCoreEngine || usingCompatibleVideo || !options.displayMode.isVirtualMode()
-            || (fitTarget == null && requestedFit == null) || streamGeneration == 0L) return@LaunchedEffect
+        if (!fitWindow || !options.displayMode.isVirtualMode() || fitTarget == null) {
+            if (!fitWindow || !options.displayMode.isVirtualMode()) requestedFit = null
+            return@LaunchedEffect
+        }
+        if (!pictureReady || !isCoreEngine || usingCompatibleVideo || streamGeneration == 0L) return@LaunchedEffect
         delay(350)
-        val target = fitTarget ?: DesktopSize(options.width, options.height)
+        val target = fitTarget
         val generation = streamGeneration
         val snapshot = withContext(Dispatchers.IO) {
             runCatching { NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays()) }.getOrNull()
@@ -1882,7 +1932,7 @@ fun StreamScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surface)
+            .background(if (landscape) Color.Black else MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(safeInsets)
             .onSizeChanged { rootSizePx = it }
             .focusRequester(canvasFocusRequester)
@@ -2179,6 +2229,9 @@ fun StreamScreen(
         )
 
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
+        val externalScrollBezelPx by rememberUpdatedState(
+            with(density) { (dock.rightScroll?.width ?: 0f).dp.toPx() }
+        )
         AndroidView(
             factory = { ctx ->
                 TouchSurface(ctx, android.view.View(ctx).apply {
@@ -2445,7 +2498,7 @@ fun StreamScreen(
                             vh,
                             latestStreamSize.first,
                             latestStreamSize.second,
-                            v.width.toFloat(),
+                            v.width.toFloat() + externalScrollBezelPx,
                             (v.height - padEndPx).toFloat()
                         )
 
@@ -2537,23 +2590,46 @@ fun StreamScreen(
                 }).apply {
                     onKey = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    copyAt = null
+                                    leftKeyTouchY = event.y
+                                }
+                                MotionEvent.ACTION_MOVE -> leftKeyTouchY = event.y
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> leftKeyTouchY = -1f
+                            }
                             applyFingers(readFingers(event, dx, dy) { _, _ -> PadPlace.SIDE_LEFT_KEY })
+                        }
+                    }
+                    onScrollStrip = { event, dx, dy ->
+                        if (inputDispatcher.enabled) {
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) copyAt = null
+                            val lifted = event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL
+                            if (!lifted) stripY = event.y
+                            val decoded = readFingers(event, dx, dy) { _, _ -> PadPlace.STRIP }
+                            val light = NativeCore.touchState(touchHandle)
+                            stripInUse = !lifted && (light and 4 != 0 || decoded.any { it.kind == "high_res_scroll" })
+                            applyFingers(decoded)
                         }
                     }
                 }
             },
             update = { surface ->
                 val ready = pictureReady && streamGeneration != 0L
-                surface.place(canvas, dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect())
+                val keyRect = dock.leftKey?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                val scrollRect = dock.rightScroll?.takeIf { controlsReady }?.toPixels(density.density) ?: android.graphics.Rect()
+                surface.place(canvas, keyRect, scrollRect)
             },
             modifier = Modifier.fillMaxSize()
         )
 
         if (controlsReady) {
             TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, placed(canvas))
-            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) ScrollHint(stripInUse, stripY, placed(canvas))
-            dock.leftKey?.let { MouseKeyFace(BUTTON_LEFT, padLight, ::clickKey, placed(it).glass(Corner.medium)) }
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
+                ScrollHint(stripInUse, stripY, placed(canvas))
+            }
+            dock.leftKey?.let { LeftMouseKeyGlow(padLight and 1 != 0, leftKeyTouchY, ::clickKey, placed(it)) }
+            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, stripY, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"
@@ -2678,12 +2754,10 @@ fun StreamScreen(
                 dock = dock,
                 expandedDock = expandedDock,
                 rootSizePx = rootSizePx,
-                housingDp = housing,
+                bottomDp = indicator,
                 landscape = landscape,
                 ready = controlsReady,
                 folded = dockFolded,
-                orbXFraction = dockOrbXFraction,
-                orbYFraction = dockOrbYFraction,
                 orbDragX = dockOrbDragX,
                 orbDragY = dockOrbDragY,
                 orbDragging = dockOrbDragging,
@@ -3006,12 +3080,10 @@ private fun BoxScope.StreamControls(
     dock: DockLayout,
     expandedDock: DockLayout,
     rootSizePx: IntSize,
-    housingDp: Float,
+    bottomDp: Float,
     landscape: Boolean,
     ready: Boolean,
     folded: Boolean,
-    orbXFraction: Float,
-    orbYFraction: Float,
     orbDragX: Float,
     orbDragY: Float,
     orbDragging: Boolean,
@@ -3048,35 +3120,26 @@ private fun BoxScope.StreamControls(
     } else {
         expandedDock.bar?.let { bar ->
             val foldArea = expandedDock.fold
-            val groupLeft = bar.left
-            val groupTop = bar.top
-            val groupRight = foldArea?.right ?: bar.right
+            val groupLeft = minOf(bar.left, foldArea?.left ?: bar.left)
+            val groupTop = minOf(bar.top, foldArea?.top ?: bar.top)
+            val groupRight = maxOf(bar.right, foldArea?.right ?: bar.right)
             val groupBottom = maxOf(bar.bottom, foldArea?.bottom ?: bar.bottom)
             Box(placed(Rect(groupLeft, groupTop, groupRight, groupBottom))) {
                 AnimatedVisibility(
                     visible = !folded,
-                    enter = expandHorizontally(
+                    enter = expandVertically(
                         animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-                        expandFrom = Alignment.Start
+                        expandFrom = Alignment.Top
                     ) + fadeIn(tween(180)),
-                    exit = shrinkHorizontally(
+                    exit = shrinkVertically(
                         animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f),
-                        shrinkTowards = Alignment.Start
+                        shrinkTowards = Alignment.Top
                     ) + fadeOut(tween(140))
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(DockLayout.COLLAPSE_GAP.dp)
                     ) {
-                        StreamDock(
-                            landscape = true,
-                            ready = ready,
-                            open = panel,
-                            toggle = { choose(if (panel == it) null else it) },
-                            rotate = rotate,
-                            keyboard = keyboard,
-                            modifier = Modifier.size(bar.width.dp, bar.height.dp)
-                        )
                         if (foldArea != null) {
                             val label = words("收起控制栏", "Hide the controls")
                             Box(
@@ -3092,41 +3155,58 @@ private fun BoxScope.StreamControls(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                    Icons.Outlined.KeyboardArrowUp,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
+                        StreamDock(
+                            landscape = true,
+                            ready = ready,
+                            open = panel,
+                            toggle = { choose(if (panel == it) null else it) },
+                            rotate = rotate,
+                            keyboard = keyboard,
+                            modifier = Modifier.size(bar.width.dp, bar.height.dp)
+                        )
                     }
                 }
             }
         }
         if (dock.fold != null) {
-            val orbPx = with(density) { DockLayout.ORB_SIZE.dp.toPx() }
-            val minXPx = with(density) { maxOf(DockLayout.GAP, housingDp).dp.toPx() }
-            val maxXPx = (rootSizePx.width - with(density) { DockLayout.GAP.dp.toPx() } - orbPx).coerceAtLeast(minXPx)
-            val minYPx = with(density) { 10.dp.toPx() }
-            val maxYPx = (rootSizePx.height - with(density) { 10.dp.toPx() } - orbPx).coerceAtLeast(minYPx)
-            val spanXPx = (maxXPx - minXPx).coerceAtLeast(1f)
-            val spanYPx = (maxYPx - minYPx).coerceAtLeast(1f)
-            val baseXPx = minXPx + spanXPx * orbXFraction
-            val baseYPx = minYPx + spanYPx * orbYFraction
-            val clampedDx = (baseXPx + orbDragX).coerceIn(minXPx, maxXPx) - baseXPx
-            val clampedDy = (baseYPx + orbDragY).coerceIn(minYPx, maxYPx) - baseYPx
+            val wDp = rootSizePx.width / density.density
+            val hDp = rootSizePx.height / density.density
+            val bounds = DockLayout.orbBounds(wDp, hDp, bottomDp)
+            val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(1f)
+            val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
+            val baseX = dock.fold.left
+            val baseY = dock.fold.top
+            val resolved = DockLayout.resolveOrbOrigin(
+                rawX = baseX + orbDragX / density.density,
+                rawY = baseY + orbDragY / density.density,
+                width = wDp,
+                height = hDp,
+                bottom = bottomDp,
+                cutoutRect = dock.cutoutRect
+            )
             val expandLabel = words("展开控制栏", "Show the controls")
-            val latestOrbX by rememberUpdatedState(orbXFraction)
-            val latestOrbY by rememberUpdatedState(orbYFraction)
+            val latestBaseX by rememberUpdatedState(baseX)
+            val latestBaseY by rememberUpdatedState(baseY)
+            val latestCutout by rememberUpdatedState(dock.cutoutRect)
             AnimatedVisibility(
                 visible = folded,
                 enter = scaleIn(spring(dampingRatio = 0.78f, stiffness = 420f), initialScale = 0.75f) + fadeIn(tween(150)),
                 exit = scaleOut(tween(130), targetScale = 0.75f) + fadeOut(tween(120)),
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
-                    .absoluteOffset { IntOffset(baseXPx.roundToInt(), baseYPx.roundToInt()) }
+                    .absoluteOffset {
+                        IntOffset(
+                            (resolved.x * density.density).roundToInt(),
+                            (resolved.y * density.density).roundToInt()
+                        )
+                    }
                     .graphicsLayer {
-                        translationX = clampedDx
-                        translationY = clampedDy
                         val s = if (orbDragging) 1.08f else 1f
                         scaleX = s
                         scaleY = s
@@ -3137,7 +3217,7 @@ private fun BoxScope.StreamControls(
                         .size(DockLayout.ORB_SIZE.dp)
                         .clip(CircleShape)
                         .remoteSurface(CircleShape)
-                        .pointerInput(rootSizePx, housingDp) {
+                        .pointerInput(rootSizePx, bottomDp) {
                             var accumX = 0f
                             var accumY = 0f
                             detectDragGestures(
@@ -3147,11 +3227,17 @@ private fun BoxScope.StreamControls(
                                     onOrbDragStart()
                                 },
                                 onDragEnd = {
-                                    val finalX = (minXPx + spanXPx * latestOrbX + accumX).coerceIn(minXPx, maxXPx)
-                                    val finalY = (minYPx + spanYPx * latestOrbY + accumY).coerceIn(minYPx, maxYPx)
+                                    val final = DockLayout.resolveOrbOrigin(
+                                        rawX = latestBaseX + accumX / density.density,
+                                        rawY = latestBaseY + accumY / density.density,
+                                        width = wDp,
+                                        height = hDp,
+                                        bottom = bottomDp,
+                                        cutoutRect = latestCutout
+                                    )
                                     onOrbDragEnd(
-                                        ((finalX - minXPx) / spanXPx).coerceIn(0f, 1f),
-                                        ((finalY - minYPx) / spanYPx).coerceIn(0f, 1f)
+                                        ((final.x - bounds.minX) / spanX).coerceIn(0f, 1f),
+                                        ((final.y - bounds.minY) / spanY).coerceIn(0f, 1f)
                                     )
                                 },
                                 onDragCancel = {

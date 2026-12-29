@@ -1,27 +1,46 @@
 package com.fastdesk.mobile
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 
-/** Places the five controls for a running desktop: a bottom row in portrait, and a
- * floating top-left horizontal bar (folding into a draggable orb) in landscape with the
- * left mouse key preserved in the bottom-left area. Everything is in dp from the top left
- * of the stream. The iOS app uses the same numbers.
- *
- * [housing] is the depth of a camera on the left edge, [bottom] the gesture indicator. */
+/** Places the five controls for a running desktop: a horizontal bottom row in portrait, and in
+ * landscape an unfixed top-to-bottom floating bar (folding into a freely draggable orb that can
+ * rest at the screen edge on the camera/island side while dodging the cutout) alongside symmetric
+ * OLED black bezels for curved-screen clearance, invisible left-key click zone, and full-trackpad
+ * right-edge scroll zone. Everything is in dp from the top left of the stream. Matches iOS. */
 internal class DockLayout(
-    width: Float, height: Float, landscape: Boolean, housing: Float = 0f, bottom: Float = 0f,
-    mouseKey: Boolean = false, folded: Boolean = false, typing: Boolean = false
+    width: Float,
+    height: Float,
+    landscape: Boolean,
+    housingLeft: Float = 0f,
+    bottom: Float = 0f,
+    mouseKey: Boolean = false,
+    folded: Boolean = false,
+    typing: Boolean = false,
+    housingRight: Float = 0f,
+    cutoutTop: Float? = null,
+    cutoutBottom: Float? = null,
+    rightScrollBezel: Boolean = false,
+    orbXFraction: Float? = null,
+    orbYFraction: Float? = null
 ) {
-    /** The horizontal row of five buttons. Null while typing or folded into the orb. */
+    /** The five-button strip: horizontal in portrait, vertical (top-to-bottom) in landscape. */
     val bar: Rect?
-    /** The left mouse key in the bottom-left area in landscape. */
+    /** Landscape lower half of the left black bezel acting as an invisible tactile left mouse button. */
     val leftKey: Rect?
-    /** Collapse button next to the top-left bar when expanded, or default top-left orb frame when folded. Landscape only. */
+    /** Landscape full right black bezel acting as an invisible scroll strip in full-trackpad mode. */
+    val rightScroll: Rect?
+    /** Collapse button above [bar] when expanded, or resolved orb frame when folded. Landscape only. */
     val fold: Rect?
-    /** The desktop canvas area (stays constant whether the landscape bar is expanded or folded). */
+    /** Left and right black bezel widths (constant across [folded] and orb positions). */
+    val leftBezel: Float
+    val rightBezel: Float
+    /** The desktop canvas area (stays constant whether folded or wherever the orb rests). */
     val canvas: Rect
-    /** The area a panel may use. Rests above the bar in portrait and below the top-left bar in landscape. */
+    /** The area a panel may use. Above [bar] in portrait; beside the expanded vertical bar in landscape. */
     val panel: Rect
+    /** Camera / Dynamic Island / notch exclusion rect in landscape, if present. */
+    val cutoutRect: Rect?
 
     init {
         val w = width.coerceAtLeast(1f)
@@ -31,65 +50,218 @@ internal class DockLayout(
             typing -> {
                 bar = null
                 leftKey = null
+                rightScroll = null
                 fold = null
+                leftBezel = 0f
+                rightBezel = 0f
                 canvas = all
                 panel = all
+                cutoutRect = null
             }
             !landscape -> {
                 // The buttons may reach into the margin around the gesture indicator, not over it.
                 val y = (h - maxOf(GAP, bottom - 10f) - THICKNESS).coerceAtLeast(1f)
                 val span = minOf(w - 24f, 400f).coerceAtLeast(1f)
                 val wide = minOf(w - 24f, 420f).coerceAtLeast(1f)
-                bar = Rect((w - span) / 2, y, (w + span) / 2, y + THICKNESS)
+                bar = Rect((w - span) / 2f, y, (w + span) / 2f, y + THICKNESS)
                 leftKey = null
+                rightScroll = null
                 fold = null
+                leftBezel = 0f
+                rightBezel = 0f
                 canvas = Rect(0f, 0f, w, (y - GAP).coerceAtLeast(1f))
-                panel = Rect((w - wide) / 2, 12f, (w + wide) / 2, (y - GAP).coerceAtLeast(13f))
+                panel = Rect((w - wide) / 2f, 12f, (w + wide) / 2f, (y - GAP).coerceAtLeast(13f))
+                cutoutRect = null
             }
             else -> {
-                val x = maxOf(GAP, housing)
-                val topY = 10f
-                val barH = LANDSCAPE_BAR_HEIGHT
-                val orb = ORB_SIZE
-                val bottomMargin = maxOf(GAP, bottom - 10f)
-                val availForKey = (h - (topY + barH + GAP) - bottomMargin).coerceAtLeast(0f)
-                val hasKey = mouseKey && availForKey >= 56f
-                val keyHeight = if (hasKey) minOf(120f, availForKey) else 0f
-                leftKey = if (hasKey) {
-                    val keyTop = h - bottomMargin - keyHeight
-                    Rect(x, keyTop, x + THICKNESS, keyTop + keyHeight)
-                } else null
-                val canvasLeft = if (hasKey) minOf(x + THICKNESS + GAP, w - 1f) else 0f
-                canvas = Rect(canvasLeft, 0f, w, h)
+                val cutoutDepth = maxOf(housingLeft, housingRight)
+                val isTablet = minOf(w, h) >= 560f
+                val baseBezel = when {
+                    isTablet -> 44f
+                    w < 700f -> 40f
+                    else -> 48f
+                }
+                val symmetricBezel = minOf(maxOf(cutoutDepth, baseBezel), w * 0.14f)
+                val lb: Float
+                val rb: Float
+                when {
+                    rightScrollBezel -> {
+                        lb = symmetricBezel
+                        rb = symmetricBezel
+                    }
+                    mouseKey -> {
+                        lb = symmetricBezel
+                        rb = housingRight
+                    }
+                    else -> {
+                        lb = housingLeft
+                        rb = housingRight
+                    }
+                }
+                leftBezel = lb
+                rightBezel = rb
+                canvas = Rect(lb, 0f, maxOf(lb + 1f, w - rb), h)
+                leftKey = if (mouseKey && lb >= 1f) Rect(0f, h * 0.5f, lb, h) else null
+                rightScroll = if (rightScrollBezel && rb >= 1f) Rect((w - rb).coerceAtLeast(0f), 0f, w, h) else null
 
-                val panelY = topY + barH + GAP
-                val panelX = maxOf(x, canvasLeft)
-                panel = Rect(
-                    panelX,
-                    panelY,
-                    panelX + minOf(w - panelX - 12f, 420f).coerceAtLeast(1f),
-                    (h - 12f).coerceAtLeast(panelY + 1f)
-                )
+                val cutout = cutoutExclusion(w, h, housingLeft, housingRight, cutoutTop, cutoutBottom)
+                cutoutRect = cutout
+
+                val bottomPad = if (bottom > 0f) 10f else 8f
+                val usableH = (h - TOP_PAD - bottomPad - ORB_SIZE - COLLAPSE_GAP).coerceAtLeast(1f)
+                val preferredBarH = (h * 0.56f).coerceIn(220f, 248f)
+                val barH = if (usableH >= 220f) minOf(preferredBarH, usableH) else maxOf(160f, usableH)
+                val totalH = ORB_SIZE + COLLAPSE_GAP + barH
+
+                val bounds = orbBounds(w, h, bottom)
+                val rawOrbX: Float
+                val rawOrbY: Float
+                if (orbXFraction != null && orbYFraction != null) {
+                    rawOrbX = bounds.minX + (bounds.maxX - bounds.minX) * orbXFraction.coerceIn(0f, 1f)
+                    rawOrbY = bounds.minY + (bounds.maxY - bounds.minY) * orbYFraction.coerceIn(0f, 1f)
+                } else {
+                    rawOrbX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
+                    val centeredTop = maxOf(bounds.minY, (h - totalH) * 0.5f)
+                    rawOrbY = if (cutout != null && cutout.left < w * 0.5f) {
+                        maxOf(bounds.minY, minOf(centeredTop, cutout.top - 8f - ORB_SIZE))
+                    } else {
+                        minOf(centeredTop, maxOf(bounds.minY, h * 0.5f - ORB_SIZE - 10f))
+                    }
+                }
+                val orbOrigin = resolveOrbOrigin(rawOrbX, rawOrbY, w, h, bottom, cutout)
+
+                val maxStackTop = maxOf(bounds.minY, h - bottomPad - totalH)
+                val stackTop = orbOrigin.y.coerceIn(bounds.minY, maxStackTop)
+                val minStackX = EDGE_PAD
+                val maxStackX = maxOf(minStackX, w - EDGE_PAD - LANDSCAPE_BAR_WIDTH)
+                var stackX = (orbOrigin.x + (ORB_SIZE - LANDSCAPE_BAR_WIDTH) * 0.5f).coerceIn(minStackX, maxStackX)
+
+                fun stackRect() = Rect(stackX, stackTop, stackX + LANDSCAPE_BAR_WIDTH, stackTop + totalH)
+                if (cutout != null && stackRect().overlaps(cutout)) {
+                    stackX = if (cutout.left < w * 0.5f) {
+                        maxOf(cutout.right + 8f, stackX).coerceAtMost(maxStackX)
+                    } else {
+                        minOf(cutout.left - 8f - LANDSCAPE_BAR_WIDTH, stackX).coerceAtLeast(minStackX)
+                    }
+                }
+                leftKey?.let { key ->
+                    if (stackRect().overlaps(key)) {
+                        stackX = maxOf(key.right + 8f, stackX).coerceAtMost(maxStackX)
+                    }
+                }
+                rightScroll?.let { scroll ->
+                    if (stackRect().overlaps(scroll)) {
+                        stackX = minOf(scroll.left - 8f - LANDSCAPE_BAR_WIDTH, stackX).coerceAtLeast(minStackX)
+                    }
+                }
+
+                val leftLimit = maxOf(lb, 12f) + 8f
+                val rightLimit = w - maxOf(rb, 12f) - 8f
+                val anchorMidX = stackX + LANDSCAPE_BAR_WIDTH * 0.5f
+                val panelGap = 10f
+                val px: Float
+                val pw: Float
+                if (anchorMidX <= w * 0.5f) {
+                    px = stackX + LANDSCAPE_BAR_WIDTH + panelGap
+                    pw = minOf(rightLimit - px, 400f).coerceAtLeast(1f)
+                } else {
+                    pw = minOf(stackX - panelGap - leftLimit, 400f).coerceAtLeast(1f)
+                    px = maxOf(leftLimit, stackX - panelGap - pw)
+                }
+                panel = Rect(px, 12f, px + pw, (h - 12f).coerceAtLeast(13f))
 
                 if (folded) {
                     bar = null
-                    fold = Rect(x, topY, x + orb, topY + orb)
+                    fold = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + ORB_SIZE)
                 } else {
-                    val collapseGap = 6f
-                    val maxBarW = (w - x - collapseGap - orb - GAP).coerceAtLeast(1f)
-                    val barW = minOf(maxBarW, 268f)
-                    bar = Rect(x, topY, x + barW, topY + barH)
-                    val foldTop = topY + (barH - orb) / 2f
-                    fold = Rect(x + barW + collapseGap, foldTop, x + barW + collapseGap + orb, foldTop + orb)
+                    val foldLeft = stackX + (LANDSCAPE_BAR_WIDTH - ORB_SIZE) * 0.5f
+                    fold = Rect(foldLeft, stackTop, foldLeft + ORB_SIZE, stackTop + ORB_SIZE)
+                    val barTop = stackTop + ORB_SIZE + COLLAPSE_GAP
+                    bar = Rect(stackX, barTop, stackX + LANDSCAPE_BAR_WIDTH, barTop + barH)
                 }
             }
         }
     }
 
+    data class OrbBounds(val minX: Float, val maxX: Float, val minY: Float, val maxY: Float)
+
     companion object {
         const val THICKNESS = 56f
-        const val LANDSCAPE_BAR_HEIGHT = 48f
+        const val LANDSCAPE_BAR_WIDTH = 48f
         const val ORB_SIZE = 44f
+        const val COLLAPSE_GAP = 6f
+        const val EDGE_PAD = 6f
+        const val TOP_PAD = 8f
         const val GAP = 8f
+
+        fun orbBounds(width: Float, height: Float, bottom: Float): OrbBounds {
+            val w = width.coerceAtLeast(1f)
+            val h = height.coerceAtLeast(1f)
+            val bottomPad = if (bottom > 0f) 10f else 8f
+            val minX = EDGE_PAD
+            val maxX = maxOf(minX, w - EDGE_PAD - ORB_SIZE)
+            val minY = TOP_PAD
+            val maxY = maxOf(minY, h - bottomPad - ORB_SIZE)
+            return OrbBounds(minX, maxX, minY, maxY)
+        }
+
+        fun cutoutExclusion(
+            width: Float,
+            height: Float,
+            housingLeft: Float,
+            housingRight: Float,
+            cutoutTop: Float?,
+            cutoutBottom: Float?
+        ): Rect? {
+            val w = width.coerceAtLeast(1f)
+            val h = height.coerceAtLeast(1f)
+            val cutoutDepth = maxOf(housingLeft, housingRight)
+            if (cutoutDepth <= 0f) return null
+            val left = if (housingLeft > 0f) 0f else (w - housingRight).coerceAtLeast(0f)
+            val cw = if (housingLeft > 0f) minOf(housingLeft, w) else minOf(housingRight, w)
+            val minY: Float
+            val maxY: Float
+            if (cutoutTop != null && cutoutBottom != null && cutoutBottom >= cutoutTop) {
+                minY = (cutoutTop - 6f).coerceAtLeast(0f)
+                maxY = (cutoutBottom + 6f).coerceAtMost(h)
+            } else {
+                val half = when {
+                    cutoutDepth >= 54f -> minOf(h * 0.22f, 70f)
+                    cutoutDepth >= 36f -> minOf(h * 0.27f, 106f)
+                    else -> minOf(h * 0.15f, 36f)
+                }
+                minY = (h * 0.5f - half).coerceAtLeast(0f)
+                maxY = (h * 0.5f + half).coerceAtMost(h)
+            }
+            return Rect(left, minY, left + cw, maxOf(minY + 1f, maxY))
+        }
+
+        fun resolveOrbOrigin(
+            rawX: Float,
+            rawY: Float,
+            width: Float,
+            height: Float,
+            bottom: Float,
+            cutoutRect: Rect?
+        ): Offset {
+            val bounds = orbBounds(width, height, bottom)
+            val cx = rawX.coerceIn(bounds.minX, bounds.maxX)
+            val cy = rawY.coerceIn(bounds.minY, bounds.maxY)
+            if (cutoutRect == null) return Offset(cx, cy)
+            val orbRect = Rect(cx, cy, cx + ORB_SIZE, cy + ORB_SIZE)
+            if (!orbRect.overlaps(cutoutRect)) return Offset(cx, cy)
+
+            val candidates = mutableListOf<Offset>()
+            val aboveY = cutoutRect.top - 6f - ORB_SIZE
+            if (aboveY >= bounds.minY) candidates.add(Offset(cx, aboveY))
+            val belowY = cutoutRect.bottom + 6f
+            if (belowY <= bounds.maxY) candidates.add(Offset(cx, belowY))
+            val cutoutOnLeft = cutoutRect.left < width * 0.5f
+            val sideX = if (cutoutOnLeft) cutoutRect.right + 6f else cutoutRect.left - 6f - ORB_SIZE
+            if (sideX in bounds.minX..bounds.maxX) candidates.add(Offset(sideX, cy))
+
+            if (candidates.isEmpty()) return Offset(cx, cy)
+            return candidates.minBy { (it.x - cx) * (it.x - cx) + (it.y - cy) * (it.y - cy) }
+        }
     }
 }

@@ -1204,8 +1204,8 @@ struct StreamView: View {
     @AppStorage(KeyMapping.capsLockKey) private var capsLockAsEsc = true
     @AppStorage(KeyMapping.commandKey) private var swapCmdCtrl = true
     @AppStorage("remote.dock.folded") private var dockFolded = false
-    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = 0.0
-    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = 0.0
+    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
     @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
@@ -1287,8 +1287,20 @@ struct StreamView: View {
     /// The window without a keyboard, and the desktop size to ask for, use the unfolded bar,
     /// so that folding it never changes the resolution of the computer.
     private func dock(in size: CGSize, landscape: Bool, edges: EdgeInsets, folded: Bool = false, typing: Bool = false) -> DockLayout {
-        DockLayout(in: size, landscape: landscape, housing: housingLeft ? edges.leading : 0, bottom: edges.bottom,
-                   mouseKey: options.touchMode != .directTouch, folded: folded, typing: typing)
+        DockLayout(
+            in: size,
+            landscape: landscape,
+            housingLeft: housingLeft ? edges.leading : 0,
+            housingRight: !housingLeft ? edges.trailing : 0,
+            cutoutBand: nil,
+            bottom: edges.bottom,
+            mouseKey: options.touchMode != .directTouch,
+            rightScrollBezel: options.touchMode == .fullTrackpad,
+            orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
+            orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
+            folded: folded,
+            typing: typing
+        )
     }
 
     private func streamLayers(size: CGSize, landscape: Bool, typingWindow: CGSize?, edges: EdgeInsets, above: CGFloat) -> some View {
@@ -1323,6 +1335,7 @@ struct StreamView: View {
                 typingWindow: typingWindow,
                 touchMode: options.touchMode,
                 streamSize: videoSize,
+                externalScrollBezelWidth: dock.rightScroll?.width ?? 0,
                 remoteMac: peer.isMacOS,
                 focusScale: focusEnabled ? focusScale : nil,
                 onInputEvents: { events in
@@ -1377,7 +1390,8 @@ struct StreamView: View {
 
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
-                    landscape: landscape, typing: typing, light: padLight, stripY: stripY, click: { button in
+                    landscape: landscape, typing: typing, light: padLight, stripY: stripY,
+                    showInnerScrollHint: dock.rightScroll == nil, click: { button in
                         inputSession.canvas?.click(button)
                     }, scroll: { delta in
                         handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
@@ -1473,7 +1487,15 @@ struct StreamView: View {
                     let y = min(max(baseY + micDragOffsetY, minY), maxY)
                     let nearRightHousing = !housingLeft && edges.trailing > 16
                         && abs(y - size.height * 0.5) < size.height * 0.24
-                    let rightInset: CGFloat = nearRightHousing ? (edges.trailing + 4) : 6
+                    let rightInset: CGFloat = {
+                        if nearRightHousing {
+                            return edges.trailing + 4
+                        } else if dock.rightBezel >= 40 {
+                            return max(4, (dock.rightBezel - 28) / 2)
+                        } else {
+                            return 6
+                        }
+                    }()
                     liveMicPill
                         .padding(.trailing, rightInset)
                         .offset(y: y - 18)
@@ -1522,29 +1544,43 @@ struct StreamView: View {
                     .modifier(Placed(key))
                     .allowsHitTesting(panel == nil)
             }
+            if streamHasVideo, let scrollBezel = dock.rightScroll {
+                RightScrollBezel(
+                    inUse: padLight.contains(.strip),
+                    stripY: stripY,
+                    canvas: { inputSession.canvas },
+                    scroll: { delta in
+                        handleCanvasInputEvents([.highResScroll(deltaV: delta, deltaH: 0)])
+                    }
+                )
+                .modifier(Placed(scrollBezel))
+                .allowsHitTesting(panel == nil)
+            }
             if let bar = dock.bar {
                 StreamDock(landscape: landscape, ready: streamHasVideo, open: panel, toggle: togglePanel,
                            rotate: { rotateStream(landscape: landscape) }, keyboard: toggleNativeKeyboard)
                     .modifier(Placed(bar))
                     .transition(landscape
                         ? .asymmetric(
-                            insertion: .scale(scale: 0.72, anchor: .leading).combined(with: .opacity),
-                            removal: .scale(scale: 0.72, anchor: .leading).combined(with: .opacity))
+                            insertion: .scale(scale: 0.72, anchor: .top).combined(with: .opacity),
+                            removal: .scale(scale: 0.72, anchor: .top).combined(with: .opacity))
                         : .opacity)
             }
             if let fold = dock.fold {
                 if landscape && dockFolded {
-                    landscapeDockOrb(in: size, edges: edges)
+                    landscapeDockOrb(dock, in: size, edges: edges)
                         .transition(.scale(scale: 0.78).combined(with: .opacity))
                 } else {
                     collapseButton
                         .modifier(Placed(fold))
-                        .transition(.scale(scale: 0.78, anchor: .leading).combined(with: .opacity))
+                        .transition(.scale(scale: 0.78, anchor: .top).combined(with: .opacity))
                 }
             }
             if let panel {
+                let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 PanelSurface { content(of: panel, dock: dock, landscape: landscape) }
-                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height, alignment: landscape ? .topLeading : .bottom)
+                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
+                           alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
                     .id(panel)
                     .modifier(Placed(dock.panel))
@@ -1567,7 +1603,7 @@ struct StreamView: View {
                 dockFolded = true
             }
         } label: {
-            Image(systemName: "chevron.left")
+            Image(systemName: "chevron.up")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.primary)
                 .frame(width: DockLayout.orbSize, height: DockLayout.orbSize)
@@ -1580,18 +1616,19 @@ struct StreamView: View {
     }
 
     @ViewBuilder
-    private func landscapeDockOrb(in size: CGSize, edges: EdgeInsets) -> some View {
+    private func landscapeDockOrb(_ dock: DockLayout, in size: CGSize, edges: EdgeInsets) -> some View {
         let orbSize = DockLayout.orbSize
-        let minX = max(8, housingLeft ? edges.leading : 0)
-        let maxX = max(minX, size.width - max(8, !housingLeft ? edges.trailing : 0) - orbSize)
-        let minY = max(edges.top, 10)
-        let maxY = max(minY, size.height - max(edges.bottom, 10) - orbSize)
-        let spanX = max(1, maxX - minX)
-        let spanY = max(1, maxY - minY)
-        let baseX = minX + spanX * CGFloat(min(max(dockOrbXFraction, 0.0), 1.0))
-        let baseY = minY + spanY * CGFloat(min(max(dockOrbYFraction, 0.0), 1.0))
-        let x = min(max(baseX + dockOrbDragOffset.width, minX), maxX)
-        let y = min(max(baseY + dockOrbDragOffset.height, minY), maxY)
+        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom)
+        let spanX = max(1, bounds.maxX - bounds.minX)
+        let spanY = max(1, bounds.maxY - bounds.minY)
+        let baseOrigin = dock.fold?.origin ?? CGPoint(x: bounds.minX, y: bounds.minY)
+        let resolved = DockLayout.resolveOrbOrigin(
+            rawX: baseOrigin.x + dockOrbDragOffset.width,
+            rawY: baseOrigin.y + dockOrbDragOffset.height,
+            in: size,
+            bottom: edges.bottom,
+            cutoutRect: dock.cutoutRect
+        )
 
         Button {
             guard !dockOrbDragging else { return }
@@ -1612,7 +1649,7 @@ struct StreamView: View {
         }
         .buttonStyle(.plain)
         .frame(width: orbSize, height: orbSize)
-        .offset(x: x, y: y)
+        .offset(x: resolved.x, y: resolved.y)
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
                 .onChanged { value in
@@ -1620,10 +1657,15 @@ struct StreamView: View {
                     dockOrbDragOffset = value.translation
                 }
                 .onEnded { value in
-                    let finalX = min(max(baseX + value.translation.width, minX), maxX)
-                    let finalY = min(max(baseY + value.translation.height, minY), maxY)
-                    dockOrbXFraction = Double((finalX - minX) / spanX)
-                    dockOrbYFraction = Double((finalY - minY) / spanY)
+                    let final = DockLayout.resolveOrbOrigin(
+                        rawX: baseOrigin.x + value.translation.width,
+                        rawY: baseOrigin.y + value.translation.height,
+                        in: size,
+                        bottom: edges.bottom,
+                        cutoutRect: dock.cutoutRect
+                    )
+                    dockOrbXFraction = Double((final.x - bounds.minX) / spanX)
+                    dockOrbYFraction = Double((final.y - bounds.minY) / spanY)
                     dockOrbDragOffset = .zero
                     dockOrbDragging = false
                 }
@@ -1770,7 +1812,7 @@ struct StreamView: View {
                     .allowsHitTesting(false)
             }
         }
-        .background(Color(uiColor: .systemGray6).ignoresSafeArea())
+        .background(Color.black.ignoresSafeArea())
         .ignoresSafeArea(.keyboard)
         .statusBarHidden()
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in findHousing() }
@@ -2546,13 +2588,14 @@ struct StreamView: View {
 
     private func syncDesktopSize() async {
         let key = resizeKey
-        guard key.generation != 0, key.mode.usesVirtualDisplay,
-              key.size != nil || requestedFit != nil else { return }
+        guard key.generation != 0, fitWindow, key.mode.usesVirtualDisplay, let target = key.size else {
+            if !fitWindow || !key.mode.usesVirtualDisplay { requestedFit = nil }
+            return
+        }
         // Coalesce intermediate rotation and window-resize layouts. Keyboard
         // insets, pinch zoom and the floating toolbar never participate.
         do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
         guard key == resizeKey, !isLeaving, !switchingDisplay else { return }
-        let target = key.size ?? DesktopSize(width: options.resolutionWidth, height: options.resolutionHeight)
         guard let snapshot = RustCoreBridge.coreGetDisplays(), snapshot.active == true else { return }
         if snapshot.displays?.first(where: { $0.id == snapshot.active_display_id })?.is_virtual == false { return }
         if snapshot.width == UInt32(target.width), snapshot.height == UInt32(target.height) {

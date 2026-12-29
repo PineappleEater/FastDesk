@@ -186,32 +186,155 @@ internal fun MouseKeyFace(button: Int, light: Int, click: (Int) -> Unit, modifie
     }
 }
 
-/** The picture with its pad, and in landscape the left key beside it. They are sibling views, so the
- * framework gives each finger to the one it landed on. */
+/** Invisible tactile left mouse click zone in the lower half of the landscape left black bezel.
+ * Pure black at rest with no button chrome; emits a left-edge glow only while pressed. */
+@Composable
+internal fun LeftMouseKeyGlow(down: Boolean, touchY: Float, click: (Int) -> Unit, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (down) 1f else 0f, tween(if (down) 80 else 200), label = "left bezel glow")
+    val accent = MaterialTheme.colorScheme.primary
+    val label = stringResource(R.string.mobile_key_left)
+    Box(
+        modifier
+            .clip(androidx.compose.ui.graphics.RectangleShape)
+            .drawWithContent {
+                if (glowAlpha > 0.01f) {
+                    val edge = 32.dp.toPx()
+                    val cy = (if (touchY >= 0f) touchY else size.height * 0.55f)
+                        .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
+                    val pivot = Offset(0f, cy)
+                    val outerRadius = 68.dp.toPx()
+                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.26f * glowAlpha),
+                                    accent.copy(alpha = 0.08f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = outerRadius
+                            ),
+                            radius = outerRadius,
+                            center = pivot
+                        )
+                    }
+                    val innerRadius = 46.dp.toPx()
+                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.60f * glowAlpha),
+                                    Color.White.copy(alpha = 0.18f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = innerRadius
+                            ),
+                            radius = innerRadius,
+                            center = pivot
+                        )
+                    }
+                }
+            }
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Button
+                onClick { click(BUTTON_LEFT); true }
+            }
+    )
+}
+
+/** Invisible vertical scroll strip occupying the landscape right black bezel in full-trackpad mode.
+ * Pure black at rest; emits a matching right-edge glow tracking the scrolling finger. */
+@Composable
+internal fun RightScrollBezelGlow(inUse: Boolean, stripY: Float, modifier: Modifier) {
+    val glowAlpha by animateFloatAsState(if (inUse) 1f else 0f, tween(if (inUse) 80 else 200), label = "right bezel glow")
+    val accent = MaterialTheme.colorScheme.primary
+    val label = stringResource(R.string.mobile_pad_scroll)
+    Box(
+        modifier
+            .clip(androidx.compose.ui.graphics.RectangleShape)
+            .drawWithContent {
+                if (glowAlpha > 0.01f) {
+                    val edge = 36.dp.toPx()
+                    val cy = (if (stripY >= 0f) stripY else size.height * 0.5f)
+                        .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
+                    val pivot = Offset(size.width, cy)
+                    val outerRadius = 68.dp.toPx()
+                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.22f * glowAlpha),
+                                    accent.copy(alpha = 0.06f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = outerRadius
+                            ),
+                            radius = outerRadius,
+                            center = pivot
+                        )
+                    }
+                    val innerRadius = 46.dp.toPx()
+                    withTransform({ scale(scaleX = 0.55f, scaleY = 1f, pivot = pivot) }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.56f * glowAlpha),
+                                    Color.White.copy(alpha = 0.16f * glowAlpha),
+                                    Color.Transparent
+                                ),
+                                center = pivot,
+                                radius = innerRadius
+                            ),
+                            radius = innerRadius,
+                            center = pivot
+                        )
+                    }
+                }
+            }
+            .clearAndSetSemantics { contentDescription = label }
+    )
+}
+
+/** The picture with its pad, and in landscape the invisible left click zone and optional right scroll bezel.
+ * They are sibling views, so the framework gives each finger to the one it landed on. */
 @SuppressLint("ViewConstructor")
 internal class TouchSurface(context: Context, private val pad: View) : ViewGroup(context) {
-    /** Takes the fingers on the key, with the distance from the pad's origin to the key's. */
+    /** Takes the fingers on the left key, with the distance from the pad's origin to the key's. */
     var onKey: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
+    /** Takes the fingers on the right scroll bezel, with the distance from the pad's origin to the strip's. */
+    var onScrollStrip: (MotionEvent, Float, Float) -> Unit = { _, _, _ -> }
     private val key = View(context)
+    private val scrollStrip = View(context)
     private var area = Rect()
     private var keyArea = Rect()
+    private var scrollArea = Rect()
 
     init {
         isMotionEventSplittingEnabled = true
         addView(pad)
         addView(key)
+        addView(scrollStrip)
         @SuppressLint("ClickableViewAccessibility")
         key.setOnTouchListener { _, event ->
             onKey(event, (keyArea.left - area.left).toFloat(), (keyArea.top - area.top).toFloat())
             true
         }
+        @SuppressLint("ClickableViewAccessibility")
+        scrollStrip.setOnTouchListener { _, event ->
+            onScrollStrip(event, (scrollArea.left - area.left).toFloat(), (scrollArea.top - area.top).toFloat())
+            true
+        }
     }
 
     /** In pixels of the stream. */
-    fun place(area: Rect, key: Rect) {
-        if (area == this.area && key == keyArea) return
+    fun place(area: Rect, key: Rect, scrollStrip: Rect = Rect()) {
+        if (area == this.area && key == keyArea && scrollStrip == scrollArea) return
         this.area = area
         keyArea = key
+        scrollArea = scrollStrip
         requestLayout()
     }
 
@@ -222,5 +345,7 @@ internal class TouchSurface(context: Context, private val pad: View) : ViewGroup
         pad.layout(area.left, area.top, area.right, area.bottom)
         key.visibility = if (keyArea.isEmpty) GONE else VISIBLE
         key.layout(keyArea.left, keyArea.top, keyArea.right, keyArea.bottom)
+        scrollStrip.visibility = if (scrollArea.isEmpty) GONE else VISIBLE
+        scrollStrip.layout(scrollArea.left, scrollArea.top, scrollArea.right, scrollArea.bottom)
     }
 }

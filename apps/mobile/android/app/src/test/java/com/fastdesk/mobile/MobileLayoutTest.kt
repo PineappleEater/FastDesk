@@ -127,48 +127,111 @@ class MobileLayoutTest {
         }
     }
 
-    /** The controls stay on screen, apart from each other and off the panel. */
+    /** Multi-device invariant check matching LayoutTests.swift. */
     @Test fun dockNeverCoversThePicture() {
-        fun Rect.holds(other: Rect) = left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom
-        for ((w, h) in listOf(320f to 548f, 360f to 740f, 411f to 860f, 800f to 1180f,
-            640f to 336f, 780f to 360f, 891f to 411f, 1280f to 760f)) {
-            val wide = w > h
+        fun Rect.holds(other: Rect) = left <= other.left + 0.01f && top <= other.top + 0.01f &&
+            right >= other.right - 0.01f && bottom >= other.bottom - 0.01f
+        // Portrait
+        for ((w, h) in listOf(320f to 548f, 360f to 740f, 411f to 860f, 800f to 1180f)) {
             val screen = Rect(0f, 0f, w, h)
-            for (housing in if (wide) listOf(0f, 48f) else listOf(0f)) for (mouseKey in listOf(false, true)) {
-                val dock = DockLayout(w, h, wide, housing, 24f, mouseKey)
+            for (mouseKey in listOf(false, true)) {
+                val dock = DockLayout(w, h, false, 0f, 24f, mouseKey)
                 val bar = dock.bar!!
-                val parts = listOfNotNull(bar, dock.leftKey, dock.fold)
-                assertEquals(wide, dock.fold != null)
-                assertEquals(mouseKey && wide, dock.leftKey != null)
-                parts.forEachIndexed { index, part ->
-                    assertTrue("$w x $h $part", screen.holds(part) && part.width >= 44f && part.height >= 44f)
-                    assertFalse("$w x $h $part", part.overlaps(dock.panel))
-                    if (!wide) assertFalse("$w x $h $part", part.overlaps(dock.canvas))
-                    parts.drop(index + 1).forEach { assertFalse("$w x $h", part.overlaps(it)) }
-                }
-                // Both portrait and landscape bars are horizontal five-button strips.
-                assertTrue(((bar.width - 8f) / 5f) >= 44f)
-                if (!wide) {
-                    assertEquals(w / 2, bar.center.x, 0.01f)
-                } else {
-                    assertTrue(bar.left >= housing && bar.top <= 16f)
-                    assertTrue(dock.fold!!.left > bar.right)
-                    dock.leftKey?.let { key ->
-                        assertFalse(key.overlaps(dock.canvas))
-                        assertTrue(key.bottom > h * 0.6f)
+                assertNull(dock.fold)
+                assertNull(dock.leftKey)
+                assertNull(dock.rightScroll)
+                assertTrue(screen.holds(bar) && ((bar.width - 8f) / 5f) >= 44f && bar.height >= 44f)
+                assertEquals(w / 2f, bar.center.x, 0.01f)
+                assertFalse(bar.overlaps(dock.panel) || bar.overlaps(dock.canvas))
+                assertTrue(screen.holds(dock.panel) && screen.holds(dock.canvas))
+            }
+        }
+        // Landscape multi-device matrix
+        val devices = listOf(
+            Triple(852f, 393f, 59f),
+            Triple(874f, 402f, 62f),
+            Triple(956f, 440f, 62f),
+            Triple(844f, 390f, 47f),
+            Triple(667f, 375f, 0f),
+            Triple(891f, 411f, 28f),
+            Triple(780f, 360f, 36f),
+            Triple(640f, 336f, 48f),
+            Triple(840f, 700f, 0f),
+            Triple(744f, 660f, 0f),
+            Triple(1133f, 744f, 0f),
+            Triple(1194f, 834f, 0f),
+            Triple(1366f, 1024f, 0f),
+            Triple(1280f, 760f, 0f),
+            Triple(560f, 380f, 0f)
+        )
+        val orbGrid = listOf(
+            null to null,
+            0f to 0f, 0f to 0.5f, 0f to 1f,
+            0.5f to 0f, 0.5f to 0.5f, 0.5f to 1f,
+            1f to 0f, 1f to 0.5f, 1f to 1f
+        )
+        for ((w, h, depth) in devices) {
+            val screen = Rect(0f, 0f, w, h)
+            val sides = if (depth > 0f) listOf(depth to 0f, 0f to depth) else listOf(0f to 0f)
+            for ((hl, hr) in sides) for (mouseKey in listOf(false, true)) {
+                val scrollChoices = if (mouseKey) listOf(false, true) else listOf(false)
+                for (rightScrollBezel in scrollChoices) {
+                    val base = DockLayout(
+                        w, h, true, hl, 21f, mouseKey,
+                        housingRight = hr, rightScrollBezel = rightScrollBezel
+                    )
+                    if (rightScrollBezel) {
+                        assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
+                        assertTrue(base.rightScroll != null && base.rightScroll!!.left >= base.canvas.right - 0.01f)
+                    } else {
+                        assertNull(base.rightScroll)
+                    }
+                    if (mouseKey) {
+                        val key = base.leftKey!!
+                        assertTrue("$w x $h key too high", key.top >= h * 0.5f - 0.5f)
+                        assertTrue("$w x $h key overlaps canvas", key.right <= base.canvas.left + 0.01f)
+                    } else {
+                        assertNull(base.leftKey)
+                    }
+                    for ((fx, fy) in orbGrid) for (folded in listOf(false, true)) {
+                        val d = DockLayout(
+                            w, h, true, hl, 21f, mouseKey, folded = folded,
+                            housingRight = hr, rightScrollBezel = rightScrollBezel,
+                            orbXFraction = fx, orbYFraction = fy
+                        )
+                        assertEquals("$w x $h canvas invariant", base.canvas, d.canvas)
+                        assertTrue(screen.holds(d.canvas) && screen.holds(d.panel))
+                        val nonCutout = listOfNotNull(d.bar, d.fold, d.leftKey, d.rightScroll)
+                        for (p in nonCutout + listOfNotNull(d.cutoutRect)) {
+                            assertTrue("$w x $h out of bounds: $p", screen.holds(p))
+                        }
+                        nonCutout.forEachIndexed { i, a ->
+                            assertFalse("$w x $h overlaps panel: $a vs ${d.panel}", a.overlaps(d.panel))
+                            if (!folded) {
+                                nonCutout.drop(i + 1).forEach { b ->
+                                    assertFalse("$w x $h parts overlap: $a vs $b", a.overlaps(b))
+                                }
+                            }
+                        }
+                        if (folded && d.leftKey != null && d.rightScroll != null) {
+                            assertFalse("$w x $h bezels overlap", d.leftKey.overlaps(d.rightScroll))
+                        }
+                        d.cutoutRect?.let { cutout ->
+                            listOfNotNull(d.bar, d.fold, d.panel).forEach { a ->
+                                assertFalse("$w x $h overlaps cutout: $a vs $cutout", a.overlaps(cutout))
+                            }
+                        }
+                        if (folded) {
+                            assertNull(d.bar)
+                            assertTrue(d.fold != null && d.fold!!.width == 44f && d.fold!!.height == 44f)
+                        } else {
+                            val bar = d.bar!!
+                            val fold = d.fold!!
+                            assertTrue("$w x $h bar=$bar", bar.height > bar.width && bar.width >= 44f && bar.height / 5f >= 44f)
+                            assertTrue("$w x $h fold not above bar", fold.bottom <= bar.top + 0.01f)
+                        }
                     }
                 }
-                assertTrue(screen.holds(dock.panel) && screen.holds(dock.canvas))
-
-                val folded = DockLayout(w, h, wide, housing, 24f, mouseKey, folded = true)
-                assertEquals(dock.canvas, folded.canvas)
-                if (wide) {
-                    assertNull(folded.bar)
-                    assertTrue(folded.fold != null && screen.holds(folded.fold!!))
-                    assertEquals(mouseKey, folded.leftKey != null)
-                }
-                val typing = DockLayout(w, h, wide, housing, 24f, mouseKey, typing = true)
-                assertTrue(typing.bar == null && typing.fold == null && typing.canvas == screen)
             }
         }
     }

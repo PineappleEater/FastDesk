@@ -53,7 +53,7 @@ internal enum class StreamPanel(private val zh: String, private val en: String) 
 }
 
 /** The five controls of a running desktop: horizontal at the bottom in portrait and
- * horizontal at the top-left in landscape, in the same order. */
+ * vertical (top-to-bottom) floating beside the orb in landscape, in the same order. */
 @Composable
 internal fun StreamDock(
     landscape: Boolean, ready: Boolean, open: StreamPanel?, toggle: (StreamPanel) -> Unit,
@@ -77,14 +77,14 @@ internal fun StreamDock(
     }
     val center: @Composable (Modifier) -> Unit = { slot ->
         val active = open == StreamPanel.CONTROLS
-        val circleMax = if (landscape) 38.dp else 48.dp
+        val circleMax = if (landscape) 36.dp else 48.dp
         Box(slot, contentAlignment = Alignment.Center) {
             Box(Modifier.sizeIn(maxWidth = circleMax, maxHeight = circleMax).aspectRatio(1f).clip(CircleShape)
                 .background(if (active) scheme.primary else scheme.onSurface.copy(alpha = .12f))
                 .clickable(role = Role.Button) { press { toggle(StreamPanel.CONTROLS) } }
                 .semantics { contentDescription = StreamPanel.CONTROLS.title; selected = active },
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Tune, null, Modifier.size(if (landscape) 19.dp else 22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
+                Icon(Icons.Outlined.Tune, null, Modifier.size(if (landscape) 18.dp else 22.dp), tint = if (active) scheme.onPrimary else scheme.onSurface)
             }
         }
     }
@@ -98,7 +98,15 @@ internal fun StreamDock(
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1f))) {
-        Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) { items(Modifier.weight(1f).fillMaxHeight()) }
+        if (landscape) {
+            Column(modifier.glass(CircleShape).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                items(Modifier.fillMaxWidth().weight(1f))
+            }
+        } else {
+            Row(modifier.glass(CircleShape).padding(horizontal = 4.dp)) {
+                items(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
     }
 }
 
@@ -418,7 +426,6 @@ internal fun DisplayPanel(
                 NativeCore.coreSetDisplay(mode.wireValue, safeTarget, size.width, size.height, before.fps, dpi)
             }
             if (done?.ok == true) {
-                delay(350)
                 refresh()
                 then()
             } else {

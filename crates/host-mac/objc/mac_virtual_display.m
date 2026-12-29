@@ -135,6 +135,8 @@ static void fd_snapshot_baseline_locked(CGDirectDisplayID ignore_id) {
     for (uint32_t i = 0; i < count && g_baseline_count < 16; i++) {
         CGDirectDisplayID did = ids[i];
         if (did == ignore_id) continue;
+        // Never snapshot our own virtual display as a physical baseline.
+        if (CGDisplayVendorNumber(did) == 0x4644 && CGDisplayModelNumber(did) == 0x5644) continue;
         if (!CGDisplayIsActive(did) && CGDisplayMirrorsDisplay(did) == kCGNullDirectDisplay) continue;
         CGRect b = CGDisplayBounds(did);
         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
@@ -330,6 +332,26 @@ static void fd_teardown_locked(void) {
         fd_restore_physical_locked();
         [NSThread sleepForTimeInterval:0.12];
         fd_restore_physical_locked();
+    } else {
+        // Recovery path when tearing down after a stale virtual display left a built-in display mirrored.
+        CGDirectDisplayID ids[16];
+        uint32_t count = 0;
+        if (CGGetOnlineDisplayList(16, ids, &count) == kCGErrorSuccess) {
+            CGDisplayConfigRef cfg = NULL;
+            bool need_commit = false;
+            for (uint32_t i = 0; i < count; i++) {
+                CGDirectDisplayID did = ids[i];
+                if (CGDisplayIsBuiltin(did) && CGDisplayMirrorsDisplay(did) != kCGNullDirectDisplay) {
+                    if (!cfg && CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess) break;
+                    CGConfigureDisplayMirrorOfDisplay(cfg, did, kCGNullDirectDisplay);
+                    need_commit = true;
+                }
+            }
+            if (cfg) {
+                if (need_commit) CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+                else CGCancelDisplayConfiguration(cfg);
+            }
+        }
     }
     g_baseline_count = 0;
 }

@@ -373,3 +373,60 @@ fn losing_the_input_lets_go_of_alt() {
     assert_eq!(hand.0.set_mode_releasing(FullTrackpad), [Keyboard { vk: 0xA4, down: false, modifiers: 0 }]);
     assert!(hand.lift(3, 300).is_empty());
 }
+
+#[test]
+fn full_trackpad_external_right_bezel_scrolls_strip_and_frees_canvas_edge() {
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 756., 393., 1920, 1080);
+    pad.input_width = 756. + 60.;
+    pad.input_height = 393.;
+    // Touch landing on the external right scroll bezel scrolls immediately.
+    pad.land(1, Place::Strip);
+    assert!(pad.process_touches(&[TouchPoint { id: 1, x: 780., y: 200., phase: Began }], 0).is_empty());
+    assert_eq!(pad.state_code() & 4, 4);
+    let scrolled = pad.process_touches(&[TouchPoint { id: 1, x: 780., y: 210., phase: Moved }], 16);
+    assert!(scrolled.iter().any(|e| matches!(e, HighResScroll { delta_v: 1.., .. })));
+    pad.process_touches(&[TouchPoint { id: 1, x: 780., y: 210., phase: Ended }], 32);
+
+    // Touch near the right edge of the desktop canvas (without Place::Strip) moves the cursor instead of scrolling.
+    assert!(pad.process_touches(&[TouchPoint { id: 2, x: 746., y: 200., phase: Began }], 100).is_empty());
+    assert_eq!(pad.state_code() & 4, 0);
+    let moved = pad.process_touches(&[TouchPoint { id: 2, x: 726., y: 200., phase: Moved }], 116);
+    assert!(moved.iter().any(|e| matches!(e, MouseMoveRel { dx: ..-1, .. })));
+    pad.process_touches(&[TouchPoint { id: 2, x: 726., y: 200., phase: Ended }], 132);
+
+    // Portrait / no external bezel keeps the right 48pt inner strip active.
+    let mut portrait = TouchInputTranslator::new(FullTrackpad, 393., 800., 1920, 1080);
+    portrait.input_width = 393.;
+    portrait.input_height = 800.;
+    assert!(portrait.process_touches(&[TouchPoint { id: 3, x: 380., y: 400., phase: Began }], 200).is_empty());
+    assert_eq!(portrait.state_code() & 4, 4);
+}
+
+#[test]
+fn double_tap_hold_sets_drag_state_bit_for_haptic_in_full_trackpad() {
+    // 1. Stationary double-tap-and-hold engages bit 3 once double_tap_ms elapses.
+    let mut pad = TouchInputTranslator::new(FullTrackpad, 756., 393., 1920, 1080);
+    pad.process_touches(&[TouchPoint { id: 1, x: 200., y: 200., phase: Began }], 0);
+    assert!(pad.process_touches(&[TouchPoint { id: 1, x: 200., y: 200., phase: Ended }], 40).contains(&LEFT_DOWN));
+    assert_eq!(pad.state_code() & 8, 0);
+    pad.process_touches(&[TouchPoint { id: 2, x: 204., y: 202., phase: Began }], 110);
+    assert!(pad.needs_release_tick());
+    assert_eq!(pad.state_code() & 8, 0);
+    pad.tick_long_press(409);
+    assert_eq!(pad.state_code() & 8, 0);
+    pad.tick_long_press(410);
+    assert_eq!(pad.state_code() & 8, 8);
+    assert_eq!(pad.process_touches(&[TouchPoint { id: 2, x: 204., y: 202., phase: Ended }], 500), [LEFT_UP]);
+    assert_eq!(pad.state_code() & 8, 0);
+
+    // 2. Slide immediately after double-tap engages bit 3 on movement past slop and clears on lift.
+    pad.process_touches(&[TouchPoint { id: 3, x: 200., y: 200., phase: Began }], 1000);
+    assert!(pad.process_touches(&[TouchPoint { id: 3, x: 200., y: 200., phase: Ended }], 1040).contains(&LEFT_DOWN));
+    pad.process_touches(&[TouchPoint { id: 4, x: 202., y: 200., phase: Began }], 1100);
+    assert_eq!(pad.state_code() & 8, 0);
+    let moved = pad.process_touches(&[TouchPoint { id: 4, x: 230., y: 200., phase: Moved }], 1120);
+    assert!(moved.iter().any(|e| matches!(e, MouseMoveRel { dx: 1.., .. })));
+    assert_eq!(pad.state_code() & 8, 8);
+    assert!(pad.process_touches(&[TouchPoint { id: 4, x: 230., y: 200., phase: Ended }], 1200).contains(&LEFT_UP));
+    assert_eq!(pad.state_code() & 8, 0);
+}

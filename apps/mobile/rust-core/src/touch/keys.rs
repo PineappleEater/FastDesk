@@ -84,11 +84,13 @@ impl TouchInputTranslator {
     }
 
     /// Bits 0 and 1: the left and right key are down. Bit 2: a finger scrolls on the strip.
+    /// Bit 3: left-button drag is engaged (for double-tap-hold haptic feedback).
     /// From bit 8: how many fingers move the pointer, the page or the picture.
     pub fn state_code(&self) -> u32 {
         u32::from(self.holds_key(BUTTON_LEFT))
             | u32::from(self.holds_key(BUTTON_RIGHT)) << 1
             | u32::from(self.in_scroll_strip && self.fingers.len() == 1 && self.max_fingers_in_gesture == 1) << 2
+            | u32::from(self.direct_dragging) << 3
             | (self.fingers.len() as u32) << 8
     }
 

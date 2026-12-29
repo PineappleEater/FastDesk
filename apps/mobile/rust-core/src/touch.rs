@@ -600,7 +600,7 @@ impl TouchInputTranslator {
     pub fn needs_release_tick(&self) -> bool {
         self.edge_deadline.is_some() || self.tap_release.is_some() || self.key_tap_release.is_some()
             || self.swipe.is_some() || self.holds_key(BUTTON_LEFT) || self.holds_key(BUTTON_RIGHT)
-            || self.has_resting_key()
+            || self.has_resting_key() || self.second_touch
     }
 
     fn expire_hold(&mut self, now_ms: u64) -> Vec<MoonlightInputEvent> {
@@ -619,9 +619,10 @@ impl TouchInputTranslator {
         let mut out = self.expire_hold(now_ms);
         out.extend(self.press_rested(now_ms));
         self.note_clicks(&out);
-        // After a pause on the second touch the first movement already drags.
+        // After a pause on the second touch past the double-tap window, drag lock engages right away.
+        let second_hold_ms = self.double_tap_ms.min(self.hold_ms);
         if self.second_touch && self.fingers.len() == 1
-            && self.fingers.values().all(|f| now_ms.saturating_sub(f.down_ms) >= self.hold_ms)
+            && self.fingers.values().all(|f| now_ms.saturating_sub(f.down_ms) >= second_hold_ms)
         {
             self.second_touch = false;
             self.direct_dragging = true;
@@ -787,6 +788,7 @@ impl TouchInputTranslator {
                         self.accum_scroll_h = 0.0;
                         self.in_scroll_strip = strip || (self.mode == TouchMode::FullTrackpad
                             && !self.second_touch
+                            && self.input_width <= self.view_w + 1.0
                             && pt.x >= self.view_w - SCROLL_STRIP * units);
                     }
                     self.fingers.insert(
@@ -962,15 +964,21 @@ impl TouchInputTranslator {
                                     let margin = self.edge_slop * units;
                                     let on_side = f.start_x >= self.view_w && self.input_width > self.view_w;
                                     let on_bottom = f.start_y >= self.view_h && self.input_height > self.view_h;
-                                    if !self.on_picture && f.moved_beyond_tap
-                                        && (pt.x <= margin || pt.x >= self.input_width.max(self.view_w) - margin
+                                    if !self.on_picture && f.moved_beyond_tap {
+                                        let right_bound = if self.mode == TouchMode::FullTrackpad {
+                                            self.view_w
+                                        } else {
+                                            self.input_width.max(self.view_w)
+                                        };
+                                        if pt.x <= margin || pt.x >= right_bound - margin
                                             || pt.y <= margin || pt.y >= self.input_height.max(self.view_h) - margin
                                             || (on_side && pt.x <= self.view_w + margin)
-                                            || (on_bottom && pt.y <= self.view_h + margin))
-                                    {
-                                        self.edge_deadline = Some(now_ms.saturating_add(self.double_tap_ms));
-                                        self.max_fingers_in_gesture = 0;
-                                        continue;
+                                            || (on_bottom && pt.y <= self.view_h + margin)
+                                        {
+                                            self.edge_deadline = Some(now_ms.saturating_add(self.double_tap_ms));
+                                            self.max_fingers_in_gesture = 0;
+                                            continue;
+                                        }
                                     }
                                     self.direct_dragging = false;
                                     if self.on_picture {

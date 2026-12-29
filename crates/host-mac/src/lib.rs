@@ -552,6 +552,19 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         let cur_cg = self.active_cg_id.lock().map(|g| *g).unwrap_or(0);
         let enc_fps = fps.clamp(30, 120);
 
+        let mut old_ptr_stopped = false;
+        let stop_old_capture = |this: &Self| {
+            let old_ptr = {
+                let mut g = this.raw.lock().unwrap_or_else(|e| e.into_inner());
+                let ptr = *g;
+                *g = std::ptr::null_mut();
+                ptr
+            };
+            if !old_ptr.is_null() {
+                unsafe { fd_host_mac_capture_stop(old_ptr) };
+            }
+        };
+
         let (eff_mode, vid) = if display_mode.uses_virtual_display() && unsafe { fd_host_mac_vdisplay_supported() } {
             let mirror = display_mode == DisplayMode::SuperScreen;
             let v = unsafe { fd_host_mac_vdisplay_ensure(width as i32, height as i32, enc_fps as i32, mirror) };
@@ -561,6 +574,10 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                 (DisplayMode::Physical, 0)
             }
         } else {
+            // Stop SCStream before tearing down CGVirtualDisplay so ScreenCaptureKit releases
+            // its capture reference before WindowServer destroys the virtual display.
+            stop_old_capture(self);
+            old_ptr_stopped = true;
             unsafe { fd_host_mac_vdisplay_teardown() };
             (DisplayMode::Physical, 0)
         };
@@ -622,14 +639,8 @@ impl CoreEncoderSession for MacCoreEncoderSession {
 
         // Take old capture pointer and DROP `self.raw` guard BEFORE stopping SCStream/VT so
         // in-flight VT callbacks calling `force_idr()` can never AB-BA deadlock on `self.raw`.
-        let old_ptr = {
-            let mut g = self.raw.lock().unwrap_or_else(|e| e.into_inner());
-            let ptr = *g;
-            *g = std::ptr::null_mut();
-            ptr
-        };
-        if !old_ptr.is_null() {
-            unsafe { fd_host_mac_capture_stop(old_ptr) };
+        if !old_ptr_stopped {
+            stop_old_capture(self);
         }
 
         let next = unsafe {
@@ -652,6 +663,12 @@ impl CoreEncoderSession for MacCoreEncoderSession {
         };
         if next.is_null() {
             // Roll back cleanly to the previously active display so the session stays alive.
+            // If we just tore down a virtual display, fall back to the primary physical display (0).
+            let rb_cg = if old_ptr_stopped && prev_mode.uses_virtual_display() {
+                0
+            } else {
+                cur_cg
+            };
             let rb = unsafe {
                 fd_host_mac_capture_start_ex(
                     prev_w as i32,
@@ -659,7 +676,7 @@ impl CoreEncoderSession for MacCoreEncoderSession {
                     prev_fps as i32,
                     br as i32,
                     self.codec_mode,
-                    cur_cg,
+                    rb_cg,
                     self.capture_audio,
                     on_core_video_frame,
                     if self.capture_audio {

@@ -159,50 +159,112 @@ enum LayoutTests {
         print("Verified \(cases.count) layouts and six host names")
     }
 
-    /// The controls stay on screen, apart from each other and off the panel.
+    /// Multi-device invariant check: controls stay on screen, symmetric OLED bezels in full-trackpad,
+    /// vertical top-to-bottom landscape bar below collapse button, cutout avoidance for orb and stack,
+    /// and constant canvas across folded/unfolded and every orb position.
     static func checkDock() {
         var checks = 0
-        for size in [CGSize(width: 320, height: 548), CGSize(width: 375, height: 647), CGSize(width: 440, height: 897),
-                     CGSize(width: 834, height: 1170), CGSize(width: 667, height: 375), CGSize(width: 844, height: 390),
-                     CGSize(width: 956, height: 440), CGSize(width: 1194, height: 814)] {
-            let wide = size.width > size.height
-            let screen = CGRect(origin: CGPoint(x: 0, y: 0), size: size)
-            for housing in wide ? [CGFloat(0), 62] : [0] {
+        // Portrait devices
+        for size in [CGSize(width: 320, height: 548), CGSize(width: 375, height: 647),
+                     CGSize(width: 440, height: 897), CGSize(width: 834, height: 1170)] {
+            let screen = CGRect(origin: .zero, size: size)
+            for mouseKey in [false, true] {
+                let dock = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0,
+                                      bottom: 34, mouseKey: mouseKey, rightScrollBezel: false)
+                let bar = dock.bar!
+                precondition(dock.fold == nil && dock.leftKey == nil && dock.rightScroll == nil)
+                precondition(screen.contains(bar) && bar.width / 5 >= 44 && bar.height >= 44)
+                precondition(abs(bar.midX - size.width / 2) < 0.01)
+                precondition(!bar.intersects(dock.panel) && !bar.intersects(dock.canvas))
+                precondition(screen.contains(dock.panel) && screen.contains(dock.canvas))
+                checks += 1
+            }
+        }
+        // Landscape devices spanning Dynamic Island, Notch, SE, Android flagship/compact, foldables, tablets, split view
+        let devices: [(CGSize, CGFloat)] = [
+            (CGSize(width: 852, height: 393), 59),   // iPhone 15/16 Pro
+            (CGSize(width: 874, height: 402), 62),   // iPhone 16 Pro
+            (CGSize(width: 956, height: 440), 62),   // iPhone 16 Pro Max
+            (CGSize(width: 844, height: 390), 47),   // Notch iPhone
+            (CGSize(width: 667, height: 375), 0),    // iPhone SE
+            (CGSize(width: 891, height: 411), 28),   // Android flagship punch-hole
+            (CGSize(width: 780, height: 360), 36),   // Android mid punch-hole
+            (CGSize(width: 640, height: 336), 48),   // Android compact wide cutout
+            (CGSize(width: 840, height: 700), 0),    // Unfolded foldable
+            (CGSize(width: 744, height: 660), 0),    // Compact foldable
+            (CGSize(width: 1133, height: 744), 0),   // iPad mini
+            (CGSize(width: 1194, height: 834), 0),   // iPad Pro 11
+            (CGSize(width: 1366, height: 1024), 0),  // iPad Pro 12.9
+            (CGSize(width: 1280, height: 760), 0),   // Android tablet
+            (CGSize(width: 560, height: 380), 0),    // Split-view small landscape window
+        ]
+        let orbGrid: [(CGFloat?, CGFloat?)] = [
+            (nil, nil),
+            (0.0, 0.0), (0.0, 0.5), (0.0, 1.0),
+            (0.5, 0.0), (0.5, 0.5), (0.5, 1.0),
+            (1.0, 0.0), (1.0, 0.5), (1.0, 1.0),
+        ]
+        for (size, depth) in devices {
+            let screen = CGRect(origin: .zero, size: size)
+            let sides: [(CGFloat, CGFloat)] = depth > 0 ? [(depth, 0), (0, depth)] : [(0, 0)]
+            for (hl, hr) in sides {
                 for mouseKey in [false, true] {
-                    let dock = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, mouseKey: mouseKey)
-                    let parts = [dock.bar, dock.leftKey, dock.fold].compactMap { $0 }
-                    precondition(dock.bar != nil && (dock.fold != nil) == wide)
-                    for (index, part) in parts.enumerated() {
-                        precondition(screen.contains(part), "\(size) \(part)")
-                        precondition(part.width >= 44 && part.height >= 44)
-                        precondition(!part.intersects(dock.panel), "\(size) \(part)")
-                        if !wide { precondition(!part.intersects(dock.canvas), "\(size) \(part)") }
-                        for other in parts.dropFirst(index + 1) { precondition(!part.intersects(other), "\(size)") }
-                    }
-                    let bar = dock.bar!
-                    // Both portrait and landscape bars are horizontal five-button strips.
-                    precondition(bar.width / 5 >= 44)
-                    if !wide {
-                        precondition(abs(bar.midX - size.width / 2) < 0.01)
-                    } else {
-                        precondition(bar.minX >= housing && bar.minY <= 16)
-                        precondition(dock.fold!.minX > bar.maxX)
-                        if let key = dock.leftKey {
-                            precondition(!key.intersects(dock.canvas) && key.maxY > size.height * 0.6)
+                    for rightScrollBezel in (mouseKey ? [false, true] : [false]) {
+                        let baseDock = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                                  bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel)
+                        if rightScrollBezel {
+                            precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
+                            precondition(baseDock.rightScroll != nil && baseDock.rightScroll!.minX >= baseDock.canvas.maxX - 0.01)
+                        } else {
+                            precondition(baseDock.rightScroll == nil)
+                        }
+                        if mouseKey {
+                            let key = baseDock.leftKey!
+                            precondition(key.minY >= size.height * 0.5 - 0.5, "\(size) key too high")
+                            precondition(key.maxX <= baseDock.canvas.minX + 0.01, "\(size) key overlaps canvas")
+                        } else {
+                            precondition(baseDock.leftKey == nil)
+                        }
+                        for (fx, fy) in orbGrid {
+                            for folded in [false, true] {
+                                let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
+                                                   bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
+                                                   orbXFraction: fx, orbYFraction: fy, folded: folded)
+                                precondition(d.canvas == baseDock.canvas, "\(size) canvas shifted for folded=\(folded) orb=\(String(describing: fx))")
+                                precondition(screen.contains(d.canvas) && screen.contains(d.panel), "\(size)")
+                                let parts = [d.bar, d.fold, d.leftKey, d.rightScroll, d.cutoutRect].compactMap { $0 }
+                                for p in parts {
+                                    precondition(screen.contains(p), "\(size) out of bounds: \(p)")
+                                }
+                                let nonCutout = [d.bar, d.fold, d.leftKey, d.rightScroll].compactMap { $0 }
+                                for (i, a) in nonCutout.enumerated() {
+                                    precondition(!a.intersects(d.panel), "\(size) overlaps panel: \(a) vs \(d.panel)")
+                                    if !folded {
+                                        for b in nonCutout.dropFirst(i + 1) {
+                                            precondition(!a.intersects(b), "\(size) parts overlap: \(a) vs \(b)")
+                                        }
+                                    }
+                                }
+                                if folded, let key = d.leftKey, let scroll = d.rightScroll {
+                                    precondition(!key.intersects(scroll), "\(size) bezels overlap")
+                                }
+                                if let cutout = d.cutoutRect {
+                                    for a in [d.bar, d.fold, Optional(d.panel)].compactMap({ $0 }) {
+                                        precondition(!a.intersects(cutout), "\(size) hl=\(hl) hr=\(hr) overlaps cutout: \(a) vs \(cutout)")
+                                    }
+                                }
+                                if folded {
+                                    precondition(d.bar == nil && d.fold != nil)
+                                    precondition(d.fold!.width == 44 && d.fold!.height == 44)
+                                } else {
+                                    let bar = d.bar!, fold = d.fold!
+                                    precondition(bar.height > bar.width && bar.width >= 44 && bar.height / 5 >= 44, "\(size) bar=\(bar)")
+                                    precondition(fold.maxY <= bar.minY, "\(size) fold not above bar")
+                                }
+                                checks += 1
+                            }
                         }
                     }
-                    precondition(screen.contains(dock.panel) && screen.contains(dock.canvas))
-                    if mouseKey && wide { precondition(dock.leftKey!.height >= 56, "\(size)") }
-
-                    let folded = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, mouseKey: mouseKey, folded: true)
-                    precondition(folded.canvas == dock.canvas)
-                    if wide {
-                        precondition(folded.bar == nil && folded.fold != nil && screen.contains(folded.fold!))
-                        precondition((folded.leftKey != nil) == mouseKey)
-                    }
-                    let typing = DockLayout(in: size, landscape: wide, housing: housing, bottom: 34, typing: true)
-                    precondition(typing.bar == nil && typing.fold == nil && typing.canvas == screen)
-                    checks += 1
                 }
             }
         }
