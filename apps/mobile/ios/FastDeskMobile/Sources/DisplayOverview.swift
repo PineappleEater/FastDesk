@@ -274,6 +274,9 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
     private var lastSize: CGSize = .zero
     private var active = ""
     private var tiles: [String: UIButton] = [:]
+    private var inners: [String: UIView] = [:]
+    private var innerCornerRadii: [String: CGFloat] = [:]
+    private var displayPixelSizes: [String: CGSize] = [:]
     /// Names and outlines, which only belong to the board.
     private var labels: [String: [UIView]] = [:]
 
@@ -326,12 +329,15 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
             tile.accessibilityLabel = name
             tile.addAction(UIAction { _ in select(display) }, for: .primaryActionTriggered)
             board.addSubview(tile)
-            let innerRect = tile.bounds.insetBy(dx: visualGap, dy: visualGap)
+            let insetX = visualGap
+            let insetY = visualGap * (tile.bounds.height / max(1, tile.bounds.width))
+            let innerRect = tile.bounds.insetBy(dx: insetX, dy: insetY)
             let inner = UIView(frame: innerRect.width > 8 && innerRect.height > 8 ? innerRect : tile.bounds)
             inner.isUserInteractionEnabled = false
             inner.backgroundColor = .secondarySystemBackground
             inner.clipsToBounds = true
-            inner.layer.cornerRadius = min(inner.bounds.width, inner.bounds.height) * 0.015
+            let radius = min(inner.bounds.width, inner.bounds.height) * 0.015
+            inner.layer.cornerRadius = radius
             tile.addSubview(inner)
             if active {
                 original = canvas
@@ -350,12 +356,15 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
             caption.frame.origin.y = inner.bounds.height - caption.bounds.height
             let outline = UIView(frame: inner.bounds)
             outline.isUserInteractionEnabled = false
-            outline.layer.cornerRadius = inner.layer.cornerRadius
+            outline.layer.cornerRadius = radius
             outline.layer.borderWidth = max(2, min(inner.bounds.width, inner.bounds.height) / (active ? 110 : 300))
             outline.layer.borderColor = (active ? UIColor.systemBlue : UIColor.separator).cgColor
             inner.addSubview(caption)
             inner.addSubview(outline)
             tiles[display.id] = tile
+            inners[display.id] = inner
+            innerCornerRadii[display.id] = radius
+            displayPixelSizes[display.id] = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
             labels[display.id] = [caption, outline]
             if active { self.active = display.id }
         }
@@ -391,16 +400,27 @@ private final class BoardScrollView: UIScrollView, UIScrollViewDelegate {
         let kept = display ?? active
         for (id, tile) in tiles where id != kept { tile.alpha = away ? 0 : 1 }
         labels.values.joined().forEach { $0.alpha = away ? 0 : 1 }
-        feeds.forEach { $0.setStatusHidden(away) }
+        for (id, inner) in inners {
+            let flat = away && id == kept
+            inner.layer.cornerRadius = flat ? 0 : (innerCornerRadii[id] ?? 0)
+            inner.backgroundColor = flat ? .clear : .secondarySystemBackground
+        }
         if let tile = tiles[kept] { board.bringSubviewToFront(tile) }
     }
 
-    func size(of display: String) -> CGSize? { tiles[display]?.bounds.size }
+    func size(of display: String) -> CGSize? {
+        displayPixelSizes[display] ?? inners[display]?.bounds.size ?? tiles[display]?.bounds.size
+    }
 
-    /// Where a tile lies without the running animation.
+    /// Where a tile's actual video surface lies without the running animation.
     func frame(of display: String?, in view: UIView) -> CGRect? {
-        guard let tile = tiles[display ?? active] else { return nil }
-        let inside = board.convert(tile.frame, to: self)
+        let key = display ?? active
+        guard let tile = tiles[key] else { return nil }
+        let inside = if let inner = inners[key] {
+            tile.convert(inner.frame, to: self)
+        } else {
+            board.convert(tile.frame, to: self)
+        }
         return CGRect(x: inside.minX - bounds.minX + center.x - bounds.width / 2,
                       y: inside.minY - bounds.minY + center.y - bounds.height / 2,
                       width: inside.width, height: inside.height)
@@ -436,12 +456,13 @@ private final class MonitorVideo {
     private let decoder: HardwareSampleVideoDecoder
     private let lock = NSLock()
     private var stopped = false
-    private weak var statusLabel: UILabel?
+    private let hadCache: Bool
     private weak var placeholderView: UIImageView?
 
     init(generation: UInt64, id: String, tile: UIView, cachedImage: UIImage?) {
         self.generation = generation
         self.id = id
+        hadCache = cachedImage != nil
         let handle = fastdesk_mobile_monitor_open(generation, id)
         token = handle
         if let cachedImage {
@@ -455,19 +476,9 @@ private final class MonitorVideo {
         }
         layer.videoGravity = .resizeAspect
         layer.frame = tile.bounds
+        layer.opacity = 0
         tile.layer.addSublayer(layer)
         decoder = HardwareSampleVideoDecoder(layer: layer) { fastdesk_mobile_monitor_refresh(handle) }
-        if cachedImage == nil {
-            let status = UILabel(frame: tile.bounds)
-            status.textAlignment = .center
-            status.font = .systemFont(ofSize: min(tile.bounds.width, tile.bounds.height) / 14)
-            status.text = mobileActionLabel("正在连接…", "Connecting…")
-            tile.addSubview(status)
-            statusLabel = status
-            DispatchQueue.main.asyncAfter(deadline: .now() + (handle == 0 ? 0 : 8)) { [weak status] in
-                status?.text = mobileActionLabel("轻点切换", "Tap to switch")
-            }
-        }
         guard handle != 0 else { return }
         DispatchQueue(label: "fastdesk.monitor", qos: .userInitiated).async { [weak self] in
             var waiting = true
@@ -475,22 +486,32 @@ private final class MonitorVideo {
                 if monitor.read() && waiting {
                     waiting = false
                     DispatchQueue.main.async { [weak self] in
-                        self?.statusLabel?.removeFromSuperview()
-                        self?.statusLabel = nil
-                        self?.placeholderView?.removeFromSuperview()
-                        self?.placeholderView = nil
+                        guard let self, !self.isStopped else { return }
+                        let duration = self.hadCache ? 0.14 : 0.18
+                        let fade = CABasicAnimation(keyPath: "opacity")
+                        fade.fromValue = 0
+                        fade.toValue = 1
+                        fade.duration = duration
+                        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        self.layer.opacity = 1
+                        CATransaction.commit()
+                        self.layer.add(fade, forKey: "fadeIn")
+                        if self.placeholderView != nil {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { [weak self] in
+                                self?.placeholderView?.removeFromSuperview()
+                                self?.placeholderView = nil
+                            }
+                        }
                     }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                         guard let self, !self.isStopped else { return }
                         OverviewSnapshotCache.captureAsync(layer: self.layer, generation: self.generation, id: self.id)
                     }
                 }
             }
         }
-    }
-
-    func setStatusHidden(_ hidden: Bool) {
-        statusLabel?.isHidden = hidden
     }
 
     private var isStopped: Bool {

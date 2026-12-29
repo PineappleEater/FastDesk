@@ -7,6 +7,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.widget.ImageView
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -375,15 +376,16 @@ internal fun DisplayOverview(
                         val tileHeight = with(density) { (screenRect.height * fit).toDp() }
                         val shown = stage.shown == screen.id
                         val tileShape = RoundedCornerShape(4.dp)
+                        val activeShape = if (moving && shown) androidx.compose.ui.graphics.RectangleShape else tileShape
                         Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
                             .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
                             .size(tileWidth, tileHeight)
                             .padding(if (moving && shown) 0.dp else 2.dp)
-                            .clip(tileShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clip(activeShape)
+                            .background(if (moving && shown) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant)
                             .clickable(enabled = !stage.leaving) { select(screen) }) {
                             if (active) PrimaryMonitor(primary, moving && shown)
-                            else SecondaryMonitor(generation, screen.id, stage.leaving || moving)
+                            else SecondaryMonitor(generation, screen.id)
                             // The outline and the name only belong to the board.
                             Box(Modifier.matchParentSize().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }
                                 .border(if (active) 2.dp else 1.dp,
@@ -478,7 +480,7 @@ private fun PrimaryMonitor(source: TextureView?, large: Boolean) {
 }
 
 @Composable
-private fun SecondaryMonitor(generation: Long, id: String, hideStatus: Boolean) {
+private fun SecondaryMonitor(generation: Long, id: String) {
     val cached = remember(generation, id) { OverviewSnapshotCache.get(generation, id) }
     var handle by remember(generation, id) { mutableStateOf<Long?>(null) }
     var viewRef by remember(generation, id) { mutableStateOf<TextureView?>(null) }
@@ -495,7 +497,11 @@ private fun SecondaryMonitor(generation: Long, id: String, hideStatus: Boolean) 
     val token = handle ?: return
     val decoder = remember(token) { MediaCodecVideoDecoder { NativeCore.monitorRefresh(token) } }
     var ready by remember(token) { mutableStateOf(false) }
-    var unavailable by remember(token) { mutableStateOf(token == 0L) }
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (ready) 1f else 0f,
+        animationSpec = tween(durationMillis = if (cached != null) 140 else 180),
+        label = "monitor fade"
+    )
     DisposableEffect(decoder) { onDispose { decoder.release() } }
     LaunchedEffect(token) {
         if (token == 0L) return@LaunchedEffect
@@ -511,9 +517,8 @@ private fun SecondaryMonitor(generation: Long, id: String, hideStatus: Boolean) 
             }
         }
     }
-    LaunchedEffect(token) { delay(8000); unavailable = true }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        if (cached != null && !ready) {
+        if (cached != null && videoAlpha < 0.99f) {
             Image(
                 bitmap = cached.asImageBitmap(),
                 contentDescription = null,
@@ -549,10 +554,6 @@ private fun SecondaryMonitor(generation: Long, id: String, hideStatus: Boolean) 
                     return true
                 }
             }
-        } }, modifier = Modifier.fillMaxSize().pictureFilter())
-        if (!ready && cached == null && !hideStatus) Text(
-            stringResource(if (unavailable) R.string.mobile_tap_display else R.string.mobile_device_connecting),
-            style = MaterialTheme.typography.labelMedium
-        )
+        } }, modifier = Modifier.fillMaxSize().graphicsLayer { alpha = videoAlpha }.pictureFilter())
     }
 }

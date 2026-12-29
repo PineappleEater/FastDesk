@@ -1683,6 +1683,18 @@ fun StreamScreen(
                 runCatching { NativeCore.json.decodeFromString(GenericOkResp.serializer(), raw) }.getOrNull()
             }
             if (streamGeneration != generation || result?.ok != true) return false
+            val (freshStatus, freshDisplays) = withContext(Dispatchers.IO) {
+                val st = runCatching {
+                    NativeCore.json.decodeFromString(StreamStatusResp.serializer(), NativeCore.streamStatusJson())
+                }.getOrNull()
+                val ds = runCatching {
+                    NativeCore.json.decodeFromString(CoreDisplaysSnapshotResp.serializer(), NativeCore.coreGetDisplays())
+                }.getOrNull()?.takeIf { it.ok }
+                st to ds
+            }
+            if (streamGeneration != generation) return false
+            if (freshStatus != null) streamStatus = freshStatus
+            if (freshDisplays != null) displaySnapshot = freshDisplays
             options = options.copy(activeDisplayId = display.id)
             resetViewportZoom()
             return true

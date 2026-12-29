@@ -2044,13 +2044,29 @@ struct StreamView: View {
         guard display.id != displayChoices?.active_display_id else { return closeOverview() }
         Task {
             // The chosen picture grows to full size and stays there until the computer sends
-            // that display as the main picture.
+            // that display as the main picture with the matching aspect ratio.
             let before = inputSession.canvas?.decoder.keyframes ?? 0
+            let oldAspect = videoSize.height > 0 ? videoSize.width / videoSize.height : 0
+            let newAspect = display.height > 0 ? CGFloat(display.width) / CGFloat(display.height) : 0
+            let aspectChanged = oldAspect > 0 && newAspect > 0 && abs(oldAspect - newAspect) / max(oldAspect, newAspect) > 0.03
             async let grown: Void = showingOverview ? overview.close(on: display.id) : ()
             let switched = await switchDisplay(display)
             await grown
             if showingOverview {
-                for _ in 0..<90 where switched && inputSession.canvas?.decoder.keyframes == before {
+                for step in 0..<90 {
+                    guard switched else { break }
+                    let keyframes = inputSession.canvas?.decoder.keyframes ?? before
+                    if keyframes > before {
+                        if !aspectChanged || step >= 25 {
+                            break
+                        }
+                        if let dim = inputSession.canvas?.decoder.decodedDimensions, dim.height > 0 {
+                            let decodedAspect = dim.width / dim.height
+                            if abs(decodedAspect - newAspect) / max(decodedAspect, newAspect) <= 0.05 {
+                                break
+                            }
+                        }
+                    }
                     try? await Task.sleep(nanoseconds: 16_000_000)
                 }
                 await overview.finish()
@@ -2073,6 +2089,23 @@ struct StreamView: View {
         do {
             try await RustCoreBridge.switchDisplay(generation: generation, id: display.id)
             guard generation == streamGeneration, !isLeaving else { return false }
+            let route = panel == .controls
+            let (freshStatus, freshDisplays) = await Task.detached(priority: .userInitiated) {
+                (RustCoreBridge.streamStatus(), RustCoreBridge.coreGetDisplays())
+            }.value
+            guard generation == streamGeneration, !isLeaving else { return false }
+            if let freshStatus {
+                let next = freshStatus.presentation(route: route)
+                if streamStatus != next { streamStatus = next }
+            }
+            if let freshDisplays, freshDisplays.ok {
+                displayChoices = freshDisplays
+            }
+            let targetW = Int(freshStatus?.width ?? 0) > 0 ? Int(freshStatus!.width!) : Int(display.width)
+            let targetH = Int(freshStatus?.height ?? 0) > 0 ? Int(freshStatus!.height!) : Int(display.height)
+            if targetW > 0 && targetH > 0 {
+                inputSession.canvas?.streamSize = CGSize(width: targetW, height: targetH)
+            }
             options.targetDisplayId = display.id
             resetViewport()
             return true

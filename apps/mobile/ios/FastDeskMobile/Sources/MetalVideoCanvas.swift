@@ -106,6 +106,16 @@ final class HardwareSampleVideoDecoder {
         return _formatDescription
     }
 
+    var decodedDimensions: CGSize? {
+        stateLock.lock()
+        let fmt = _formatDescription
+        stateLock.unlock()
+        guard let fmt else { return nil }
+        let d = CMVideoFormatDescriptionGetDimensions(fmt)
+        guard d.width > 0, d.height > 0 else { return nil }
+        return CGSize(width: CGFloat(d.width), height: CGFloat(d.height))
+    }
+
     func reset() {
         stateLock.lock()
         _formatDescription = nil
