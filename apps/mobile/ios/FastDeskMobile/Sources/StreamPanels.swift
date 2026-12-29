@@ -705,6 +705,14 @@ struct DisplayPanel: View {
     @AppStorage(PictureFilter.strengthKey) private var strength = PictureFilter.standardStrength
 
     private static let resolutions = ["3024x1890", "2560x1600", "1920x1200", "1920x1080", "1280x720"]
+    /// Fitted virtual-display long-edge presets so users can choose bigger text or more workspace under Fit phone/iPad.
+    private static let fitLimits: [(limit: Int, zh: String, en: String)] = [
+        (1120, "超大字", "Largest text"),
+        (1440, "大字", "Large text"),
+        (2400, "标准 Retina", "Standard Retina"),
+        (2560, "清晰 Retina", "Sharp Retina"),
+        (3024, "超清 Retina", "Ultra Retina")
+    ]
 
     private var supportsVirtual: Bool { core && snapshot?.supports_virtual_display != false }
     private var supportsPrivacy: Bool { core && (snapshot?.supports_privacy_screen ?? peer.isWindows) }
@@ -755,7 +763,7 @@ struct DisplayPanel: View {
         fitWindow = on
         if on {
             if options.displayMode != .superScreen { apply(.superScreen) }
-        } else if options.displayMode == .superScreen {
+        } else if options.displayMode.usesVirtualDisplay {
             options.targetDisplayId = physicalDisplay?.id
             apply(.physical)
         }
@@ -902,7 +910,41 @@ struct DisplayPanel: View {
                           selection: Binding(get: { options.displayMode }, set: apply),
                           choices: modes.map { ($0, $0.title) })
             }
-            if !(canFit && fitWindow) {
+            if canFit && fitWindow {
+                let currentLimit = max(options.resolutionWidth, options.resolutionHeight)
+                let currentFitted = DesktopSize.matching(
+                    canvas: canvas,
+                    landscape: landscape,
+                    separate: options.touchMode == .trackpadRelative,
+                    limit: currentLimit
+                )
+                let selectedLimit = Self.fitLimits.min(by: { abs($0.limit - currentLimit) < abs($1.limit - currentLimit) })?.limit ?? 2400
+                let valueLabel = currentFitted.map { "\($0.width) × \($0.height)" } ?? "\(currentLimit)p"
+                PanelMenu(
+                    title: mobileActionLabel("分辨率 / 文字大小", "Resolution & text size"),
+                    value: valueLabel,
+                    selection: Binding(get: { selectedLimit }, set: { nextLimit in
+                        let fitted = DesktopSize.matching(
+                            canvas: canvas,
+                            landscape: landscape,
+                            separate: options.touchMode == .trackpadRelative,
+                            limit: nextLimit
+                        )
+                        options.resolutionWidth = fitted?.width ?? nextLimit
+                        options.resolutionHeight = fitted?.height ?? (nextLimit * 9 / 16)
+                        applySize()
+                    }),
+                    choices: Self.fitLimits.map { item in
+                        let dim = DesktopSize.matching(
+                            canvas: canvas,
+                            landscape: landscape,
+                            separate: options.touchMode == .trackpadRelative,
+                            limit: item.limit
+                        ).map { " · \($0.width) × \($0.height)" } ?? ""
+                        return (item.limit, mobileActionLabel(item.zh, item.en) + dim)
+                    }
+                )
+            } else {
                 PanelMenu(title: mobileActionLabel("分辨率", "Resolution"),
                           value: "\(options.resolutionWidth) × \(options.resolutionHeight)",
                           selection: Binding(get: { "\(options.resolutionWidth)x\(options.resolutionHeight)" }, set: { raw in

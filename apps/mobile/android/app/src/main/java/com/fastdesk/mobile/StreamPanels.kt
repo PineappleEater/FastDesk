@@ -349,6 +349,13 @@ internal fun GestureText(modifier: Modifier = Modifier) {
 // Display
 
 private val RESOLUTIONS = listOf(3024 to 1890, 2560 to 1600, 1920 to 1200, 1920 to 1080, 1280 to 720)
+private val FIT_LIMITS = listOf(
+    Triple(1120, "超大字", "Largest text"),
+    Triple(1440, "大字", "Large text"),
+    Triple(2400, "标准 Retina", "Standard Retina"),
+    Triple(2560, "清晰 Retina", "Sharp Retina"),
+    Triple(3024, "超清 Retina", "Ultra Retina")
+)
 
 @Composable
 internal fun DisplayPanel(
@@ -463,7 +470,7 @@ internal fun DisplayPanel(
             onFitWindow(wantFit)
             if (wantFit) {
                 if (options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
-            } else if (options.displayMode == DisplayModeOption.SUPER_SCREEN) {
+            } else if (options.displayMode.isVirtualMode()) {
                 use(DisplayModeOption.PHYSICAL, target = physicalDisplay()?.id.orEmpty(), fit = false)
             }
         }
@@ -491,7 +498,20 @@ internal fun DisplayPanel(
                 }
             }
         }
-        if (!(canFit && fitWindow)) {
+        if (canFit && fitWindow) {
+            val currentLimit = maxOf(options.width, options.height)
+            val selectedIdx = FIT_LIMITS.indices.minByOrNull { kotlin.math.abs(FIT_LIMITS[it].first - currentLimit) } ?: 2
+            val currentLabel = fittedSize?.let { "${it.width} × ${it.height}" } ?: "${currentLimit}p"
+            PanelMenu(
+                words("分辨率 / 文字大小", "Resolution & text size"),
+                FIT_LIMITS.map { (lim, zh, en) -> "${words(zh, en)} · ${lim}p" },
+                selectedIdx,
+                value = currentLabel
+            ) { index ->
+                val lim = FIT_LIMITS[index].first
+                onOptions { it.copy(width = lim, height = (lim * 9 / 16).coerceAtLeast(480)) }
+            }
+        } else {
             PanelMenu(words("分辨率", "Resolution"), RESOLUTIONS.map { "${it.first} × ${it.second}" },
                 RESOLUTIONS.indexOf(options.width to options.height), value = "${options.width} × ${options.height}") { index ->
                 onOptions { it.copy(width = RESOLUTIONS[index].first, height = RESOLUTIONS[index].second) }
