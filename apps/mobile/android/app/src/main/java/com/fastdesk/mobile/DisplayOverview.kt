@@ -398,6 +398,7 @@ internal fun DisplayOverview(
                 }
             }
         }
+        }
         if (!stage.leaving) {
             val fit = fitBoundsDp
             val cc = closeCenterDp

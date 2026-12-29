@@ -3001,7 +3001,8 @@ fun StreamScreen(
                 Rect(x, y, x + videoW * scale, y + videoH * scale)
             }, dismiss = { closeOverview() }, select = { selectDisplay(it) },
                 landscape = landscape,
-                closeHotspot = if (landscape && canShowAllDisplays && panel == null && !keyboardVisible) {
+                closeHotspot = if (landscape && controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+                    stage.snapshot.visibleDisplays.size > 1 && panel == null && !keyboardVisible) {
                     dockFor(
                         folded = dockFolded,
                         typing = keyboardVisible,
