@@ -48,25 +48,60 @@ import kotlin.math.roundToInt
 @Composable
 internal fun TrackpadControls(
     pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY,
     onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    val glowAlpha by animateFloatAsState(if (light and 4 != 0) 1f else 0f, tween(180), label = "strip glow")
+    val stripActive = light and 4 != 0
+    val onLightGray = backdrop == StreamBackdrop.GRAY && scheme.surface.luminance() > 0.5f
+    val accent = scheme.primary
+    val glowAlpha by animateFloatAsState(
+        if (stripActive) 1f else 0f,
+        tween(if (stripActive) 80 else 220),
+        label = "card strip glow"
+    )
+    val dividerAlpha by animateFloatAsState(
+        if (stripActive) (if (onLightGray) 0.72f else 0.88f)
+        else (if (onLightGray) 0.16f else 0.22f),
+        tween(if (stripActive) 80 else 220),
+        label = "card divider alpha"
+    )
+    val scrollLabel = stringResource(R.string.mobile_pad_scroll)
     BoxWithConstraints(modifier) {
-        val slot = if (landscape) Modifier.align(AbsoluteAlignment.BottomRight).width(pad.right.dp).fillMaxHeight()
+        val keys = if (landscape) 0f else pad.keys
+        val slot = if (landscape) {
+            Modifier.align(AbsoluteAlignment.BottomRight).width(pad.right.dp).fillMaxHeight()
                 .padding(horizontal = 8.dp, vertical = 8.dp)
-            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.surface.dp).padding(horizontal = 12.dp)
-        val inset = if (landscape) TrackpadLayout.stripInset(maxHeight.value).dp else 0.dp
-        val stripTopPx = with(density) { ((if (landscape) 8f else maxHeight.value - pad.surface) + inset.value).dp.toPx() }
-        Row(slot, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val keys = if (landscape) 0f else pad.keys
-            Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }.glass(Corner.large)) {
+        } else {
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.surface.dp)
+                .padding(horizontal = 12.dp)
+        }
+        val stripTopPx = with(density) { (if (landscape) 8f else maxHeight.value - pad.surface).dp.toPx() }
+        val dividerColor = when {
+            stripActive && onLightGray -> accent.copy(alpha = dividerAlpha)
+            stripActive -> Color(0xFFBAE6FD).copy(alpha = dividerAlpha)
+            onLightGray -> scheme.onSurface.copy(alpha = dividerAlpha)
+            else -> Color.White.copy(alpha = dividerAlpha)
+        }
+        val washLeft = if (onLightGray) accent.copy(alpha = 0.05f * glowAlpha) else Color(0xFF5AB8FF).copy(alpha = 0.14f * glowAlpha)
+        val washMid = if (onLightGray) accent.copy(alpha = 0.09f * glowAlpha) else Color(0xFF93D3FF).copy(alpha = 0.20f * glowAlpha)
+        val washRight = if (onLightGray) scheme.onSurface.copy(alpha = 0.08f * glowAlpha) else Color.White.copy(alpha = 0.22f * glowAlpha)
+        val bloomMid = if (onLightGray) scheme.onSurface.copy(alpha = 0.08f * glowAlpha) else Color.White.copy(alpha = 0.20f * glowAlpha)
+        val bloomCore = if (onLightGray) accent.copy(alpha = 0.32f * glowAlpha) else Color.White.copy(alpha = 0.70f * glowAlpha)
+        val bloomInner = if (onLightGray) accent.copy(alpha = 0.12f * glowAlpha) else Color(0xFFADE0FF).copy(alpha = 0.28f * glowAlpha)
+        Row(slot.glass(Corner.large).clip(Corner.large)) {
+            Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (pad.surface - keys > 100f || landscape)
-                        Icon(Icons.Outlined.SwipeVertical, null, tint = scheme.onSurfaceVariant.copy(alpha = .6f))
+                    if (landscape || pad.surface - keys > 100f) {
+                        Icon(
+                            Icons.Outlined.SwipeVertical,
+                            null,
+                            tint = scheme.onSurfaceVariant.copy(alpha = if (stripActive) 0.40f else 0.60f)
+                        )
+                    }
                 }
                 if (keys > 0f) {
                     HorizontalDivider()
@@ -77,48 +112,66 @@ internal fun TrackpadControls(
                     }
                 }
             }
-            val glowColor = scheme.onSurface
-            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset)
-                .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
-                .glass(CircleShape)
-                .clip(CircleShape)
-                .drawWithContent {
-                    drawContent()
-                    if (glowAlpha > 0.01f) {
-                        val edge = 12.dp.toPx()
-                        val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
-                            .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
-                        val outerRadius = 56.dp.toPx()
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    glowColor.copy(alpha = 0.14f * glowAlpha),
-                                    glowColor.copy(alpha = 0.04f * glowAlpha),
-                                    Color.Transparent
+            Box(
+                Modifier
+                    .width((if (stripActive) 1.25f else 1f).dp)
+                    .fillMaxHeight()
+                    .background(dividerColor)
+            )
+            Box(
+                Modifier
+                    .width(TrackpadLayout.STRIP.dp)
+                    .fillMaxHeight()
+                    .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        if (glowAlpha > 0.01f) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(listOf(washLeft, washMid, washRight))
+                            )
+                            val edge = 12.dp.toPx()
+                            val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
+                                .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
+                            val outerRadius = 56.dp.toPx()
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accent.copy(alpha = 0.45f * glowAlpha),
+                                        bloomMid,
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width / 2f, localY),
+                                    radius = outerRadius
                                 ),
-                                center = Offset(size.width / 2f, localY),
-                                radius = outerRadius
-                            ),
-                            radius = outerRadius,
-                            center = Offset(size.width / 2f, localY)
-                        )
-                        val innerRadius = 44.dp.toPx()
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.42f * glowAlpha),
-                                    Color.White.copy(alpha = 0.12f * glowAlpha),
-                                    Color.Transparent
+                                radius = outerRadius,
+                                center = Offset(size.width / 2f, localY)
+                            )
+                            val innerRadius = 30.dp.toPx()
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        bloomCore,
+                                        bloomInner,
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width / 2f, localY),
+                                    radius = innerRadius
                                 ),
-                                center = Offset(size.width / 2f, localY),
-                                radius = innerRadius
-                            ),
-                            radius = innerRadius,
-                            center = Offset(size.width / 2f, localY)
-                        )
+                                radius = innerRadius,
+                                center = Offset(size.width / 2f, localY)
+                            )
+                        }
+                        drawContent()
                     }
-                }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.SwapVert, stringResource(R.string.mobile_pad_scroll), tint = scheme.onSurfaceVariant)
+                    .clearAndSetSemantics { contentDescription = scrollLabel },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.SwapVert,
+                    scrollLabel,
+                    modifier = Modifier.size(16.dp),
+                    tint = scheme.onSurfaceVariant.copy(alpha = if (stripActive) 0.35f else 0.80f)
+                )
             }
         }
     }

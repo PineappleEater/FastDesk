@@ -128,10 +128,12 @@ struct TrackpadControls: View {
     let typing: Bool
     let light: PadLight
     let stripY: CGFloat?
+    var backdrop: StreamBackdrop = .gray
     var showInnerScrollHint: Bool = true
     /// Both for VoiceOver only. The canvas below takes every touch.
     let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     private var stripInUse: Bool { light.contains(.strip) }
 
@@ -200,16 +202,37 @@ struct TrackpadControls: View {
     private func padSurface(_ pad: TrackpadLayout, height: CGFloat) -> some View {
         let keys = landscape ? 0 : pad.keys
         let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-        return HStack(spacing: TrackpadLayout.gap) {
+        let onLightGray = backdrop == .gray && colorScheme == .light
+        let dividerColor: Color = stripInUse
+            ? (onLightGray ? Color.accentColor.opacity(0.72) : Color(red: 0.73, green: 0.90, blue: 1.0).opacity(0.88))
+            : (onLightGray ? Color.primary.opacity(0.16) : Color.white.opacity(0.22))
+        let washLeft = onLightGray
+            ? Color.accentColor.opacity(0.05)
+            : Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.14)
+        let washMid = onLightGray
+            ? Color.accentColor.opacity(0.09)
+            : Color(red: 0.58, green: 0.83, blue: 1.0).opacity(0.20)
+        let washRight = onLightGray
+            ? Color.primary.opacity(0.08)
+            : Color.white.opacity(0.22)
+        let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.20)
+        let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.70)
+        let bloomInner = onLightGray
+            ? Color.accentColor.opacity(0.12)
+            : Color(red: 0.68, green: 0.88, blue: 1.0).opacity(0.28)
+        return HStack(spacing: 0) {
             ZStack {
                 if height - keys > 100 {
-                    Image(systemName: "hand.draw").font(.title3).foregroundStyle(.secondary)
+                    Image(systemName: "hand.draw")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .opacity(stripInUse ? 0.65 : 1.0)
+                        .animation(.easeOut(duration: stripInUse ? 0.08 : 0.22), value: stripInUse)
                         .accessibilityHidden(true)
                 }
             }
             .padding(.bottom, keys)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .remoteSurface(shape)
             .overlay(alignment: .bottom) {
                 if keys > 0 {
                     HStack(spacing: 0) {
@@ -219,48 +242,84 @@ struct TrackpadControls: View {
                     }
                     .frame(height: keys)
                     .overlay(alignment: .top) { Divider() }
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .clipShape(shape)
                 }
             }
             .tutorialAnchor("pad.surface")
 
-            Image(systemName: "arrow.up.arrow.down")
-                .frame(width: TrackpadLayout.strip)
+            Rectangle()
+                .fill(dividerColor)
+                .frame(width: stripInUse ? 1.25 : 1.0)
                 .frame(maxHeight: .infinity)
-                .overlay {
-                    GeometryReader { geo in
-                        let frame = geo.frame(in: .named("streamCanvas"))
-                        let rawY = (stripY ?? frame.midY) - frame.minY
-                        let clampedY = min(max(12, rawY), max(12, geo.size.height - 12))
-                        ZStack {
-                            RadialGradient(
-                                colors: [.primary.opacity(0.14), .primary.opacity(0.04), .clear],
-                                center: .center,
-                                startRadius: 2,
-                                endRadius: 56
-                            )
-                            RadialGradient(
-                                colors: [Color.white.opacity(0.42), Color.white.opacity(0.12), .clear],
-                                center: .center,
-                                startRadius: 1,
-                                endRadius: 44
-                            )
-                        }
+                .shadow(color: stripInUse ? Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.55) : .clear,
+                        radius: stripInUse ? 4 : 0)
+                .animation(.easeOut(duration: stripInUse ? 0.08 : 0.22), value: stripInUse)
+
+            ZStack {
+                // Layer 1: full-height wash gradient (also lights when scrolling the landscape right bezel).
+                LinearGradient(
+                    colors: [washLeft, washMid, washRight],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.65), location: 0.0),
+                            .init(color: .white, location: 0.10),
+                            .init(color: .white, location: 0.90),
+                            .init(color: .white.opacity(0.65), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .opacity(stripInUse ? 1.0 : 0.0)
+                .animation(.easeOut(duration: stripInUse ? 0.08 : 0.22), value: stripInUse)
+
+                // Layer 2: finger-height optical bloom tracking stripY (including touches on the landscape right bezel).
+                GeometryReader { geo in
+                    let frame = geo.frame(in: .named("streamCanvas"))
+                    let rawY = (stripY ?? frame.midY) - frame.minY
+                    let clampedY = min(max(12, rawY), max(12, geo.size.height - 12))
+                    ZStack {
+                        RadialGradient(
+                            colors: [Color.accentColor.opacity(0.45), bloomMid, .clear],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: 56
+                        )
                         .frame(width: 112, height: 112)
                         .position(x: geo.size.width / 2, y: clampedY)
-                        .opacity(stripInUse ? 1 : 0)
-                        .animation(.easeOut(duration: 0.18), value: stripInUse)
+
+                        RadialGradient(
+                            colors: [bloomCore, bloomInner, .clear],
+                            center: .center,
+                            startRadius: 1,
+                            endRadius: 30
+                        )
+                        .frame(width: 60, height: 60)
+                        .position(x: geo.size.width / 2, y: clampedY)
                     }
-                    .clipShape(Capsule())
-                    .allowsHitTesting(false)
+                    .opacity(stripInUse ? 1 : 0)
+                    .animation(.easeOut(duration: stripInUse ? 0.08 : 0.22), value: stripInUse)
                 }
-                .remoteSurface(Capsule())
-                .tutorialAnchor("pad.scrollStrip")
-                .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
-                .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
+
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .opacity(stripInUse ? 0.35 : 0.80)
+                    .animation(.easeOut(duration: stripInUse ? 0.08 : 0.22), value: stripInUse)
+            }
+            .frame(width: TrackpadLayout.strip)
+            .frame(maxHeight: .infinity)
+            .clipped()
+            .tutorialAnchor("pad.scrollStrip")
+            .accessibilityElement()
+            .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+            .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
         }
+        .clipShape(shape)
+        .remoteSurface(shape)
         .allowsHitTesting(false)
         .padding(.horizontal, pad.margin)
         .frame(height: landscape ? max(0, height - 16) : height)
@@ -515,8 +574,8 @@ struct GestureGuide: View {
                                        "Tap to click there and slide one finger to scroll. Hold and lift to right-click. Pinch to zoom, then move the enlarged picture with two fingers."))
             }
             Section(mobileActionLabel("触控板：像电脑", "Pad: like a laptop")) {
-                Text(mobileActionLabel("单指在触控板移动鼠标，轻点单击，双指滑动滚页；在画面区单指只滚页，双指缩放和挪动放大的画面。竖屏左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏时左上角边缘为左键、左下角边缘为右键，按下即触发。",
-                                       "Slide on the pad to move the pointer, tap to click, and slide two fingers to scroll. On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. The portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the upper-left bezel is left click and the lower-left bezel is right click, firing immediately on press."))
+                Text(mobileActionLabel("单指在竖线左侧移动鼠标、轻点单击、双指滑动滚页；竖线右侧整列可全高上下滑滚页（横屏最右黑边也可滚动，并同步点亮滚动区对应高度）。在画面区单指只滚页，双指缩放和挪动放大的画面。竖屏左右键也是触控板的一部分，手指可以直接滑过移动指针；轻点抬手即可点击，停在键上约 0.19 秒震动后按住，继续滑动或移动另一根手指即可拖动。横屏时左上角边缘为左键、左下角边缘为右键，按下即触发。",
+                                       "Slide left of the divider to move the pointer, tap to click, and slide two fingers to scroll; slide full-height right of the divider to scroll (in landscape, the rightmost bezel also scrolls and lights the matching height inside the card). On the picture, one finger only scrolls and two fingers zoom and pan when enlarged. Portrait mouse keys are part of the pad, so a finger can slide across them to move the pointer; a quick tap clicks on lift, and resting briefly vibrates and holds for dragging. In landscape, the upper-left bezel is left click and the lower-left bezel is right click, firing immediately on press."))
             }
             Section(mobileActionLabel("全屏触控板", "Full trackpad")) {
                 Text(mobileActionLabel("整个屏幕都是触控板。沿屏幕右侧边缘上下滑动滚页，双指捏合放大，放大后双指移动画面。",

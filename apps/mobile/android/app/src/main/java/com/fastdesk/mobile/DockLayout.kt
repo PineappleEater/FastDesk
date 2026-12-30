@@ -102,27 +102,13 @@ internal class DockLayout(
                 val cutoutDepth = maxOf(housingLeft, housingRight)
                 val isTablet = minOf(w, h) >= 560f
                 val baseBezel = when {
-                    isTablet -> 44f
-                    w < 700f -> 40f
-                    else -> 48f
+                    isTablet -> 56f
+                    w < 700f -> 54f
+                    else -> 56f
                 }
                 val symmetricBezel = minOf(maxOf(cutoutDepth, baseBezel), w * 0.14f)
-                val lb: Float
-                val rb: Float
-                when {
-                    rightScrollBezel -> {
-                        lb = symmetricBezel
-                        rb = symmetricBezel
-                    }
-                    mouseKey -> {
-                        lb = symmetricBezel
-                        rb = housingRight
-                    }
-                    else -> {
-                        lb = housingLeft
-                        rb = housingRight
-                    }
-                }
+                val lb: Float = if (mouseKey) symmetricBezel else housingLeft
+                val rb: Float = symmetricBezel
                 leftBezel = lb
                 rightBezel = rb
                 canvas = Rect(lb, 0f, maxOf(lb + 1f, w - rb), h)

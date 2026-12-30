@@ -17,13 +17,19 @@ enum LayoutTests {
         // The keys divide the pad beside its strip. Everything else is the pad or the picture.
         let upright = TrackpadLayout(in: phone, video: video, zoom: 1, landscape: false)
         precondition(upright.keys > 44)
-        for (x, y, place) in [(20, 859, PadPlace.leftKey), (190, 859, .leftKey), (210, 859, .rightKey), (370, 859, .rightKey),
-                              (390, 859, .strip), (390, 640, .strip), (20, 780, nil), (20, 100, nil), (430, 100, nil)] {
+        for (x, y, place) in [(20, 859, PadPlace.leftKey), (190, 859, .leftKey), (195, 859, .leftKey), (196, 859, .rightKey),
+                              (210, 859, .rightKey), (370, 859, .rightKey), (379, 859, .rightKey),
+                              (380, 859, .strip), (380, 640, .strip), (390, 859, .strip), (390, 640, .strip),
+                              (20, 780, nil), (20, 100, nil), (430, 100, nil)] {
             precondition(upright.place(at: CGPoint(x: x, y: y), in: phone) == place, "\(x) \(y)")
         }
         let wide = TrackpadLayout(in: landscape, video: video, zoom: 1, landscape: true)
         for (x, y) in [(800, 40), (800, 200), (800, 400)] {
             precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "\(x) \(y)")
+        }
+        precondition(wide.place(at: CGPoint(x: 775, y: 200), in: landscape) == nil)
+        for (x, y) in [(776, 8), (776, 200), (776, 412), (831, 412)] {
+            precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "divider \(x) \(y)")
         }
         for (x, y) in [(740, 419), (100, 419)] {
             precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == nil)
@@ -209,11 +215,16 @@ enum LayoutTests {
             let sides: [(CGFloat, CGFloat)] = depth > 0 ? [(depth, 0), (0, depth)] : [(0, 0)]
             for (hl, hr) in sides {
                 for mouseKey in [false, true] {
-                    for rightScrollBezel in (mouseKey ? [false, true] : [false]) {
+                    for rightScrollBezel in [false, true] {
                         let baseDock = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
                                                   bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel)
                         if rightScrollBezel {
-                            precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
+                            if mouseKey {
+                                precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
+                            } else {
+                                precondition(abs(baseDock.leftBezel - hl) < 0.01, "\(size) directTouch leftBezel != housingLeft")
+                                precondition(baseDock.rightBezel >= min(max(max(hl, hr), 54), size.width * 0.14) - 0.01, "\(size) directTouch rightBezel too small")
+                            }
                             precondition(baseDock.rightScroll != nil && baseDock.rightScroll!.minX >= baseDock.canvas.maxX - 0.01)
                         } else {
                             precondition(baseDock.rightScroll == nil)
@@ -288,25 +299,40 @@ enum LayoutTests {
             }
         }
         // Default right-edge column guarantees: mirror tall tabs (All Displays top-right & Control bottom-right),
-        // crisp 10pt gap to Rotate, 0.0pt shared centerline across touch modes, and Keyboard directly above control window.
+        // crisp 10pt gap to Rotate, 0.0pt shared centerline across all 3 touch modes, Keyboard directly above control window,
+        // and canvas right edge strictly clear of every right-column button (including expanded 48pt bar).
         let rightColumnDevices: [(CGSize, CGFloat, CGFloat)] = [
             (CGSize(width: 956, height: 440), 62, 0),
             (CGSize(width: 956, height: 440), 0, 62),
             (CGSize(width: 852, height: 393), 59, 0),
             (CGSize(width: 852, height: 393), 0, 59),
+            (CGSize(width: 667, height: 375), 0, 0),
             (CGSize(width: 1194, height: 834), 0, 0),
         ]
+        let allTouchModes: [(Bool, Bool)] = [(true, true), (true, false), (false, false)]
         for (devSize, hl, hr) in rightColumnDevices {
             let expectedTabH = DockLayout.landscapeTabHeight(for: devSize.height)
-            for rightScrollBezel in [true, false] {
+            for (mouseKey, rightScrollBezel) in allTouchModes {
                 for folded in [true, false] {
                     let d = DockLayout(in: devSize, landscape: true, housingLeft: hl, housingRight: hr,
-                                       bottom: 21, mouseKey: rightScrollBezel, rightScrollBezel: rightScrollBezel,
-                                       folded: folded, showAllDisplays: true)
+                                       bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
+                                       folded: folded, showAllDisplays: true, avoidTopTrailing: false)
                     let allBtn = d.allDisplays!, rot = d.rotateKey!, kb = d.keyboardKey!, fold = d.fold!
                     precondition(allBtn.width == 44 && allBtn.height == expectedTabH)
                     precondition(fold.width == 44 && fold.height == expectedTabH)
+                    precondition(allBtn.minY <= DockLayout.topPad + 0.5,
+                                 "\(devSize) hl=\(hl) hr=\(hr) allDisplays not top-right: \(allBtn)")
                     let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
+                    let minRightX = rightControls.map(\.minX).min()!
+                    if hr == 0 || folded {
+                        precondition(d.canvas.maxX <= minRightX + 0.01,
+                                     "\(devSize) hl=\(hl) hr=\(hr) mk=\(mouseKey) scroll=\(rightScrollBezel) folded=\(folded) canvas overlaps right controls: canvas.maxX=\(d.canvas.maxX) minRightX=\(minRightX)")
+                    } else {
+                        let bezelControls = [allBtn, rot, fold]
+                        let minBezelX = bezelControls.map(\.minX).min()!
+                        precondition(d.canvas.maxX <= minBezelX + 0.01,
+                                     "\(devSize) hl=\(hl) hr=\(hr) folded=false bezel controls overlap canvas: canvas.maxX=\(d.canvas.maxX) minBezelX=\(minBezelX)")
+                    }
                     for r in rightControls {
                         precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
                         if let lk = d.leftKey, let rk = d.rightKey {
@@ -314,7 +340,7 @@ enum LayoutTests {
                         }
                     }
                     precondition(abs(allBtn.midX - rot.midX) < 0.01 && abs(allBtn.midX - kb.midX) < 0.01 && abs(allBtn.midX - fold.midX) < 0.01,
-                                 "\(devSize) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
+                                 "\(devSize) mk=\(mouseKey) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
                     precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
                                  "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
                     let controlTopY: CGFloat
@@ -769,7 +795,7 @@ enum LayoutTests {
             let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: false, typing: false)
             precondition(padLayout.visible, "portrait pad must be visible on \(size)")
             let py = d.canvas.maxY - padLayout.surface
-            let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.strip)
             let pf = CGRect(x: d.canvas.minX + padLayout.margin, y: py + 8, width: pw, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
             let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: py + 8, width: TrackpadLayout.strip, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
             let pref = CGSize(width: min(334, size.width - 36), height: min(298, max(196, size.height * 0.42)))
@@ -791,10 +817,9 @@ enum LayoutTests {
             let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: true, typing: false)
             precondition(padLayout.visible, "landscape pad must be visible on \(size)")
             let rx = d.canvas.maxX - padLayout.right + padLayout.margin
-            let rw = max(44, padLayout.right - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let rw = max(44, padLayout.right - padLayout.margin * 2 - TrackpadLayout.strip)
             let pf = CGRect(x: rx, y: d.canvas.minY + 8, width: rw, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
-            let inset = TrackpadLayout.stripInset(d.canvas.height)
-            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16 - inset * 2)).insetBy(dx: -2, dy: -2)
+            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
             let pref = CGSize(width: min(326, max(254, size.width * 0.38)), height: min(272, max(180, size.height * 0.74)))
             let avoid = d.bar.map { [pf, sf, $0] } ?? [pf, sf]
             let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: avoid, preferredSize: pref, preferTop: true)

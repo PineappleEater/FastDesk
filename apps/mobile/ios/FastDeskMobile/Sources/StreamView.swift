@@ -1222,6 +1222,7 @@ struct StreamView: View {
     @AppStorage("remote.dock.orb.v2.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
     @State private var dockOrbDragging = false
+    @GestureState private var dockOrbGestureActive = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
     @State private var didForceLandscape = false
@@ -1234,7 +1235,7 @@ struct StreamView: View {
     @State private var micResumeOnActive = false
     @State private var micDevice = ""
     @State private var micLevel: Float = 0
-    @AppStorage("stream.mic.landscapeY") private var micLandscapeYFraction: Double = 0.78
+    @AppStorage("stream.mic.landscape.v2.y") private var micLandscapeYFraction: Double = 0.04
     @State private var micDragOffsetY: CGFloat = 0
     @State private var askingPassword = false
     /// Asked once per visit. After that the button on the lock screen does it.
@@ -1316,14 +1317,14 @@ struct StreamView: View {
             cutoutBand: nil,
             bottom: edges.bottom,
             mouseKey: options.touchMode != .directTouch,
-            rightScrollBezel: options.touchMode == .fullTrackpad,
+            rightScrollBezel: true,
             orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
             orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
             folded: folded,
             typing: typing,
             top: edges.top,
             showAllDisplays: canShowAllDisplays,
-            avoidTopTrailing: micActive
+            avoidTopTrailing: !landscape && micActive
         )
     }
 
@@ -1428,6 +1429,7 @@ struct StreamView: View {
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
                     landscape: landscape, typing: typing, light: padLight, stripY: stripY,
+                    backdrop: backdrop,
                     showInnerScrollHint: dock.rightScroll == nil, click: { button in
                         inputSession.canvas?.click(button)
                     }, scroll: { delta in
@@ -1563,7 +1565,7 @@ struct StreamView: View {
             .padding(.horizontal, 24)
             .allowsHitTesting(false)
         }
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: landscape ? .topLeading : .topTrailing) {
             if micActive && panel == nil && !showingOverview {
                 if landscape {
                     let minY = max(edges.top, 8) + 22
@@ -1571,19 +1573,19 @@ struct StreamView: View {
                     let span = max(1, maxY - minY)
                     let baseY = minY + span * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
                     let y = min(max(baseY + micDragOffsetY, minY), maxY)
-                    let nearRightHousing = !housingLeft && edges.trailing > 16
+                    let nearLeftHousing = housingLeft && edges.leading > 16
                         && abs(y - size.height * 0.5) < size.height * 0.24
-                    let rightInset: CGFloat = {
-                        if nearRightHousing {
-                            return edges.trailing + 4
-                        } else if dock.rightBezel >= 40 {
-                            return max(4, (dock.rightBezel - 28) / 2)
+                    let leftInset: CGFloat = {
+                        if nearLeftHousing {
+                            return edges.leading + 4
+                        } else if dock.leftBezel >= 40 {
+                            return max(4, (dock.leftBezel - 36) / 2)
                         } else {
                             return 6
                         }
                     }()
                     liveMicPill
-                        .padding(.trailing, rightInset)
+                        .padding(.leading, leftInset)
                         .offset(y: y - 18)
                         .highPriorityGesture(
                             DragGesture(minimumDistance: 6, coordinateSpace: .global)
@@ -1642,7 +1644,7 @@ struct StreamView: View {
             }
             if streamHasVideo, let scrollBezel = dock.rightScroll {
                 RightScrollBezel(
-                    inUse: padLight.contains(.strip),
+                    inUse: padLight.contains(.strip) && options.touchMode != .trackpadRelative,
                     stripY: stripY,
                     backdrop: backdrop,
                     canvas: { inputSession.canvas },
@@ -1687,7 +1689,7 @@ struct StreamView: View {
                 } label: {
                     Image(systemName: "rotate.right")
                         .font(.system(size: 17, weight: .medium))
-                        .offset(x: 1.0, y: -1.0)
+                        .offset(x: -0.5, y: -0.5)
                         .foregroundStyle(Color.primary)
                         .frame(width: rotateRect.width, height: rotateRect.height)
                         .remoteSurface(Circle(), interactive: true)
@@ -1808,7 +1810,7 @@ struct StreamView: View {
         let spanX = max(1, bounds.maxX - bounds.minX)
         let spanY = max(1, bounds.maxY - bounds.minY)
         let baseOrigin = fold.origin
-        let isDragging = dockFolded && dockOrbDragging
+        let isDragging = dockFolded && dockOrbGestureActive && dockOrbDragging
         let clampedDrag = CGPoint(
             x: min(max(baseOrigin.x + dockOrbDragOffset.width, bounds.minX), bounds.maxX),
             y: min(max(baseOrigin.y + dockOrbDragOffset.height, bounds.minY), bounds.maxY)
@@ -1823,7 +1825,7 @@ struct StreamView: View {
 
         Button {
             if dockFolded {
-                guard !dockOrbDragging else { return }
+                guard !dockOrbGestureActive, !dockOrbDragging else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 releaseInputState()
                 withAnimation(accessibilityReduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
@@ -1856,6 +1858,9 @@ struct StreamView: View {
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .updating($dockOrbGestureActive) { _, state, _ in
+                    state = true
+                }
                 .onChanged { value in
                     guard dockFolded else { return }
                     dockOrbDragging = true
@@ -1890,6 +1895,12 @@ struct StreamView: View {
                     }
                 }
         )
+        .onChange(of: dockOrbGestureActive) { active in
+            if !active && dockOrbDragging {
+                dockOrbDragging = false
+                dockOrbDragOffset = .zero
+            }
+        }
         .accessibilityLabel(label)
         .accessibilityIdentifier("stream.fold")
     }
@@ -2101,7 +2112,12 @@ struct StreamView: View {
         }
         .onChange(of: scenePhase) { phase in
             updateStreamAudioMute()
-            if phase != .active { trace.backdrop = nil; showingOverview = false }
+            if phase != .active {
+                trace.backdrop = nil
+                showingOverview = false
+                dockOrbDragging = false
+                dockOrbDragOffset = .zero
+            }
             if phase == .active {
                 focusTriggerToken &+= 1
                 if !isLeaving && (didForceLandscape || rememberLandscapeInBackground) {

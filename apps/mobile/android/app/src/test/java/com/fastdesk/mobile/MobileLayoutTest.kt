@@ -22,13 +22,20 @@ class MobileLayoutTest {
         assertTrue(upright.keys > 44f)
         for ((x, y, place) in listOf(
             Triple(20f, 859f, PadPlace.LEFT_KEY), Triple(190f, 859f, PadPlace.LEFT_KEY),
+            Triple(195f, 859f, PadPlace.LEFT_KEY), Triple(196f, 859f, PadPlace.RIGHT_KEY),
             Triple(210f, 859f, PadPlace.RIGHT_KEY), Triple(370f, 859f, PadPlace.RIGHT_KEY),
+            Triple(379f, 859f, PadPlace.RIGHT_KEY),
+            Triple(380f, 859f, PadPlace.STRIP), Triple(380f, 640f, PadPlace.STRIP),
             Triple(390f, 859f, PadPlace.STRIP), Triple(390f, 640f, PadPlace.STRIP),
             Triple(20f, 780f, null), Triple(20f, 100f, null), Triple(430f, 100f, null)
         )) assertEquals("$x $y", place, upright.place(x, y, 440f, 860f))
         val wide = TrackpadLayout(832f, 420f, 1920, 1080, 1f, true, true)
         for ((x, y) in listOf(800f to 40f, 800f to 200f, 800f to 400f)) {
             assertEquals("$x $y", PadPlace.STRIP, wide.place(x, y, 832f, 420f))
+        }
+        assertNull("775 200", wide.place(775f, 200f, 832f, 420f))
+        for ((x, y) in listOf(776f to 8f, 776f to 200f, 776f to 412f, 831f to 412f)) {
+            assertEquals("divider $x $y", PadPlace.STRIP, wide.place(x, y, 832f, 420f))
         }
         for ((x, y) in listOf(740f to 419f, 100f to 419f)) assertNull(wide.place(x, y, 832f, 420f))
         assertEquals(0f, TrackpadLayout(440f, 860f, 1920, 1080, 1f, true, false, typing = true).keys, 0f)
@@ -174,14 +181,18 @@ class MobileLayoutTest {
             val screen = Rect(0f, 0f, w, h)
             val sides = if (depth > 0f) listOf(depth to 0f, 0f to depth) else listOf(0f to 0f)
             for ((hl, hr) in sides) for (mouseKey in listOf(false, true)) {
-                val scrollChoices = if (mouseKey) listOf(false, true) else listOf(false)
-                for (rightScrollBezel in scrollChoices) {
+                for (rightScrollBezel in listOf(false, true)) {
                     val base = DockLayout(
                         w, h, true, hl, 21f, mouseKey,
                         housingRight = hr, rightScrollBezel = rightScrollBezel
                     )
                     if (rightScrollBezel) {
-                        assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
+                        if (mouseKey) {
+                            assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
+                        } else {
+                            assertEquals("$w x $h directTouch leftBezel", hl, base.leftBezel, 0.01f)
+                            assertTrue("$w x $h directTouch rightBezel", base.rightBezel >= minOf(maxOf(maxOf(hl, hr), 54f), w * 0.14f) - 0.01f)
+                        }
                         assertTrue(base.rightScroll != null && base.rightScroll!!.left >= base.canvas.right - 0.01f)
                     } else {
                         assertNull(base.rightScroll)
@@ -265,22 +276,25 @@ class MobileLayoutTest {
                 }
             }
         }
-        // Default right-edge column guarantees matching LayoutTests.swift
+        // Default right-edge column guarantees matching LayoutTests.swift (all 3 touch modes + canvas clearance)
         val rightColumnDevices = listOf(
             listOf(956f, 440f, 62f, 0f),
             listOf(956f, 440f, 0f, 62f),
             listOf(852f, 393f, 59f, 0f),
             listOf(852f, 393f, 0f, 59f),
+            listOf(667f, 375f, 0f, 0f),
             listOf(1194f, 834f, 0f, 0f)
         )
+        val allTouchModes = listOf(true to true, true to false, false to false)
         for (spec in rightColumnDevices) {
             val (w, h, hl, hr) = spec
             val expectedTabH = DockLayout.landscapeTabHeight(h)
-            for (rightScrollBezel in listOf(true, false)) {
+            for ((mouseKey, rightScrollBezel) in allTouchModes) {
                 for (folded in listOf(true, false)) {
                     val d = DockLayout(
-                        w, h, true, hl, 21f, mouseKey = rightScrollBezel, folded = folded,
-                        housingRight = hr, rightScrollBezel = rightScrollBezel, showAllDisplays = true
+                        w, h, true, hl, 21f, mouseKey = mouseKey, folded = folded,
+                        housingRight = hr, rightScrollBezel = rightScrollBezel,
+                        showAllDisplays = true, avoidTopTrailing = false
                     )
                     val allBtn = d.allDisplays!!
                     val rot = d.rotateKey!!
@@ -288,7 +302,24 @@ class MobileLayoutTest {
                     val fold = d.fold!!
                     assertEquals(expectedTabH, allBtn.height, 0.01f)
                     assertEquals(expectedTabH, fold.height, 0.01f)
+                    assertTrue(
+                        "$w x $h hl=$hl hr=$hr allDisplays not top-right: $allBtn",
+                        allBtn.top <= DockLayout.TOP_PAD + 0.5f
+                    )
                     val rightControls = listOfNotNull(allBtn, rot, kb, fold, d.bar)
+                    val minRightX = rightControls.minOf { it.left }
+                    if (hr == 0f || folded) {
+                        assertTrue(
+                            "$w x $h hl=$hl hr=$hr mk=$mouseKey scroll=$rightScrollBezel folded=$folded canvas overlaps right controls: ${d.canvas.right} > $minRightX",
+                            d.canvas.right <= minRightX + 0.01f
+                        )
+                    } else {
+                        val minBezelX = listOf(allBtn, rot, fold).minOf { it.left }
+                        assertTrue(
+                            "$w x $h hl=$hl hr=$hr folded=false bezel controls overlap canvas: ${d.canvas.right} > $minBezelX",
+                            d.canvas.right <= minBezelX + 0.01f
+                        )
+                    }
                     for (r in rightControls) {
                         assertTrue("$w x $h hl=$hl hr=$hr control not on right: $r", r.center.x > w * 0.5f)
                         if (d.leftKey != null && d.rightKey != null) {

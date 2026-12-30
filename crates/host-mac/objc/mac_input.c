@@ -101,7 +101,7 @@ static void ensure_cursor_visible_for_remote_motion(void) {
     if (sl->is_visible()) return;
     uint64_t t = now_ms();
     uint64_t prev = atomic_load_explicit(&g_last_force_show_ms, memory_order_relaxed);
-    if (prev != 0 && t >= prev && (t - prev) < 16) return;
+    if (prev != 0 && t >= prev && (t - prev) < 4) return;
     atomic_store_explicit(&g_last_force_show_ms, t, memory_order_relaxed);
     sl->force_show(sl->cid);
 }
@@ -216,6 +216,7 @@ static void post_mouse_motion(double x, double y) {
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, delta_y);
         CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
+        ensure_cursor_visible_for_remote_motion();
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
@@ -351,6 +352,7 @@ void fd_host_mac_mouse_move_rel_for_display(
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, delta_y);
         CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
+        ensure_cursor_visible_for_remote_motion();
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
@@ -439,6 +441,9 @@ void fd_host_mac_mouse_button(uint8_t ml_button, bool down) {
         }
         CGEventSetTimestamp(ev, mach_absolute_time());
         CGEventSetFlags(ev, mods);
+        if (down) {
+            ensure_cursor_visible_for_remote_motion();
+        }
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }

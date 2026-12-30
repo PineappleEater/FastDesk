@@ -75,17 +75,15 @@ internal class TrackpadLayout(
     fun place(x: Float, y: Float, width: Float, height: Float): PadPlace? {
         if (!visible || (x < width - right && y < height - bottom)) return null
         val end = width - margin - STRIP
-        if (x >= end - DockLayout.GAP / 2) {
+        if (x >= end) {
             return PadPlace.STRIP
         }
         if (keys == 0f || y < height - keys) return null
-        return if (x < (margin + end - DockLayout.GAP) / 2) PadPlace.LEFT_KEY else PadPlace.RIGHT_KEY
+        return if (x < (margin + end) / 2) PadPlace.LEFT_KEY else PadPlace.RIGHT_KEY
     }
 
     companion object {
         const val STRIP = 48f
-        /** The strip in landscape ends this far from the pad's upper and lower end. */
-        fun stripInset(height: Float) = minOf(68f, (height - 64f).coerceAtLeast(0f) / 2)
     }
 }
 
