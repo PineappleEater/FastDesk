@@ -43,9 +43,55 @@ private struct RemoteSurface<Shape: InsettableShape>: ViewModifier {
     }
 }
 
+/// Glacier light-blue Liquid Glass surface for the landscape control handle tab.
+private struct RemoteAccentSurface<Shape: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    let shape: Shape
+    let interactive: Bool
+
+    private let glacierTint = Color(red: 0.353, green: 0.722, blue: 1.0) // #5AB8FF
+    private let rimColor = Color(red: 0.678, green: 0.878, blue: 1.0)    // #ADE0FF
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if reduceTransparency || contrast == .increased {
+            content
+                .foregroundStyle(.white)
+                .background(Color(red: 0.22, green: 0.56, blue: 0.90), in: shape)
+                .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 1).allowsHitTesting(false))
+        } else if #available(iOS 26.0, *) {
+            content
+                .foregroundStyle(.white)
+                .glassEffect(.regular.tint(glacierTint.opacity(0.42)).interactive(interactive), in: shape)
+                .overlay(shape.strokeBorder(rimColor.opacity(0.62), lineWidth: 0.85).allowsHitTesting(false))
+        } else {
+            content
+                .foregroundStyle(.white)
+                .background(.ultraThinMaterial, in: shape)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.447, green: 0.776, blue: 1.0).opacity(0.50),
+                            Color(red: 0.282, green: 0.659, blue: 0.973).opacity(0.36),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    in: shape
+                )
+                .overlay(shape.strokeBorder(rimColor.opacity(0.76), lineWidth: 0.9).allowsHitTesting(false))
+        }
+    }
+}
+
 extension View {
     func remoteSurface<S: InsettableShape>(_ shape: S, interactive: Bool = false) -> some View {
         modifier(RemoteSurface(shape: shape, interactive: interactive))
+    }
+
+    func remoteAccentSurface<S: InsettableShape>(_ shape: S, interactive: Bool = false) -> some View {
+        modifier(RemoteAccentSurface(shape: shape, interactive: interactive))
     }
 }
 

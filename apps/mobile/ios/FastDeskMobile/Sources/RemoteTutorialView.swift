@@ -151,7 +151,7 @@ private struct EvenOddCutoutShape: Shape {
         path.addRect(rect)
         for (target, radius) in rects {
             let maxR = min(target.width, target.height) * 0.5
-            if radius >= maxR - 0.5 {
+            if radius >= maxR - 0.5 && abs(target.width - target.height) < 1 {
                 path.addEllipse(in: target)
             } else {
                 let clamped = min(radius, maxR)

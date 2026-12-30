@@ -1669,9 +1669,9 @@ struct StreamView: View {
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(Color.primary)
                         .frame(width: allRect.width, height: allRect.height)
-                        .remoteSurface(Circle(), interactive: true)
+                        .remoteSurface(Capsule(), interactive: true)
                         .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
-                        .contentShape(Circle())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .tutorialAnchor("dock.allDisplays")
@@ -1687,6 +1687,7 @@ struct StreamView: View {
                 } label: {
                     Image(systemName: "rotate.right")
                         .font(.system(size: 17, weight: .medium))
+                        .offset(x: 1.0, y: -1.0)
                         .foregroundStyle(Color.primary)
                         .frame(width: rotateRect.width, height: rotateRect.height)
                         .remoteSurface(Circle(), interactive: true)
@@ -1741,7 +1742,13 @@ struct StreamView: View {
                 .offset(x: bar.minX, y: bar.minY)
                 .animation(dockSpring, value: dockFolded)
 
-                landscapeDockHandle(expandedDock, fold: fold, in: size, edges: edges)
+                landscapeDockHandle(
+                    expandedDock,
+                    fold: fold,
+                    avoidRects: [dock.allDisplays, dock.rotateKey].compactMap { $0 },
+                    in: size,
+                    edges: edges
+                )
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
@@ -1790,12 +1797,14 @@ struct StreamView: View {
         return "chevron.right"
     }
 
-    /// Single persistent 44×44 control that serves as both the draggable orb (when folded) and
-    /// the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
+    /// Single persistent tall tab control that serves as both the draggable Glacier light-blue handle
+    /// (when folded) and the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
     @ViewBuilder
-    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, in size: CGSize, edges: EdgeInsets) -> some View {
-        let orbSize = DockLayout.orbSize
-        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom)
+    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, avoidRects: [CGRect],
+                                     in size: CGSize, edges: EdgeInsets) -> some View {
+        let orbW = fold.width
+        let orbH = fold.height
+        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom, orbHeight: orbH)
         let spanX = max(1, bounds.maxX - bounds.minX)
         let spanY = max(1, bounds.maxY - bounds.minY)
         let baseOrigin = fold.origin
@@ -1805,7 +1814,7 @@ struct StreamView: View {
             y: min(max(baseOrigin.y + dockOrbDragOffset.height, bounds.minY), bounds.maxY)
         )
         // Follow the finger 1:1 while dragging (no jarring mid-drag jump across the Dynamic Island);
-        // snap smoothly into the nearest bezel pocket or edge on release.
+        // snap smoothly into the nearest bezel pocket or clear of fixed right-column buttons on release.
         let position = isDragging ? clampedDrag : baseOrigin
         let symbol = dockFolded ? "switch.2" : collapseChevron(bar: expandedDock.bar, fold: fold)
         let label = dockFolded
@@ -1831,19 +1840,19 @@ struct StreamView: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: dockFolded ? 17 : 15, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: orbSize, height: orbSize)
-                .remoteSurface(Circle(), interactive: true)
-                .scaleEffect(isDragging ? 1.10 : 1.0)
-                .shadow(color: .black.opacity(isDragging ? 0.35 : 0.16),
-                        radius: isDragging ? 10 : 4, y: 2)
+                .foregroundStyle(.white)
+                .frame(width: orbW, height: orbH)
+                .remoteAccentSurface(Capsule(), interactive: true)
+                .scaleEffect(isDragging ? 1.08 : 1.0)
+                .shadow(color: Color(red: 0.22, green: 0.64, blue: 1.0).opacity(isDragging ? 0.48 : 0.30),
+                        radius: isDragging ? 12 : 6, y: 2)
                 .animation(.easeOut(duration: 0.16), value: dockFolded)
                 .animation(.easeOut(duration: 0.14), value: isDragging)
-                .contentShape(Circle())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .tutorialAnchor("dock.orb")
-        .frame(width: orbSize, height: orbSize)
+        .frame(width: orbW, height: orbH)
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
@@ -1865,7 +1874,9 @@ struct StreamView: View {
                         bottom: edges.bottom,
                         leftBezel: expandedDock.leftBezel,
                         rightBezel: expandedDock.rightBezel,
-                        cutoutRect: expandedDock.cutoutRect
+                        cutoutRect: expandedDock.cutoutRect,
+                        orbHeight: orbH,
+                        avoidRects: avoidRects
                     )
                     UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                     let snapSpring: Animation? = accessibilityReduceMotion

@@ -265,9 +265,10 @@ enum LayoutTests {
                                         precondition(!a.intersects(cutout), "\(size) hl=\(hl) hr=\(hr) overlaps cutout: \(a) vs \(cutout)")
                                     }
                                 }
+                                let expectedTabH = DockLayout.landscapeTabHeight(for: size.height)
                                 if folded {
                                     precondition(d.bar == nil && d.fold != nil)
-                                    precondition(d.fold!.width == 44 && d.fold!.height == 44)
+                                    precondition(d.fold!.width == 44 && d.fold!.height == expectedTabH)
                                 } else {
                                     let bar = d.bar!, fold = d.fold!
                                     let foldedMatch = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
@@ -278,6 +279,7 @@ enum LayoutTests {
                                     precondition(!bar.intersects(fold), "\(size) bar overlaps fold: \(bar) vs \(fold)")
                                     precondition(bar.height > bar.width && bar.width >= 44 && bar.height <= 165 && bar.height / 3 >= 38, "\(size) bar=\(bar)")
                                 }
+                                precondition(allBtn.width == 44 && allBtn.height == expectedTabH, "\(size) allDisplays size=\(allBtn.size)")
                                 checks += 1
                             }
                         }
@@ -285,39 +287,81 @@ enum LayoutTests {
                 }
             }
         }
-        // Default right-edge column guarantees: All Displays (top-right), Rotate below with anti-misclick gap,
-        // Control Orb (bottom-right) expanding above when unobstructed, and Keyboard directly above control window.
-        let rightColumnDevices: [(CGSize, CGFloat, CGFloat, CGFloat)] = [
-            (CGSize(width: 956, height: 440), 62, 0, 28),
-            (CGSize(width: 956, height: 440), 0, 62, 28),
-            (CGSize(width: 852, height: 393), 59, 0, 24),
-            (CGSize(width: 852, height: 393), 0, 59, 24),
-            (CGSize(width: 1194, height: 834), 0, 0, 28),
+        // Default right-edge column guarantees: mirror tall tabs (All Displays top-right & Control bottom-right),
+        // crisp 10pt gap to Rotate, 0.0pt shared centerline across touch modes, and Keyboard directly above control window.
+        let rightColumnDevices: [(CGSize, CGFloat, CGFloat)] = [
+            (CGSize(width: 956, height: 440), 62, 0),
+            (CGSize(width: 956, height: 440), 0, 62),
+            (CGSize(width: 852, height: 393), 59, 0),
+            (CGSize(width: 852, height: 393), 0, 59),
+            (CGSize(width: 1194, height: 834), 0, 0),
         ]
-        for (devSize, hl, hr, minGap) in rightColumnDevices {
-            for folded in [true, false] {
-                let d = DockLayout(in: devSize, landscape: true, housingLeft: hl, housingRight: hr,
-                                   bottom: 21, mouseKey: true, rightScrollBezel: true,
-                                   folded: folded, showAllDisplays: true)
-                let allBtn = d.allDisplays!, rot = d.rotateKey!, kb = d.keyboardKey!, fold = d.fold!
-                let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
-                for r in rightControls {
-                    precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
-                    precondition(!r.intersects(d.leftKey!) && !r.intersects(d.rightKey!), "\(devSize) left bezel obstructed by \(r)")
+        for (devSize, hl, hr) in rightColumnDevices {
+            let expectedTabH = DockLayout.landscapeTabHeight(for: devSize.height)
+            for rightScrollBezel in [true, false] {
+                for folded in [true, false] {
+                    let d = DockLayout(in: devSize, landscape: true, housingLeft: hl, housingRight: hr,
+                                       bottom: 21, mouseKey: rightScrollBezel, rightScrollBezel: rightScrollBezel,
+                                       folded: folded, showAllDisplays: true)
+                    let allBtn = d.allDisplays!, rot = d.rotateKey!, kb = d.keyboardKey!, fold = d.fold!
+                    precondition(allBtn.width == 44 && allBtn.height == expectedTabH)
+                    precondition(fold.width == 44 && fold.height == expectedTabH)
+                    let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
+                    for r in rightControls {
+                        precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
+                        if let lk = d.leftKey, let rk = d.rightKey {
+                            precondition(!r.intersects(lk) && !r.intersects(rk), "\(devSize) left bezel obstructed by \(r)")
+                        }
+                    }
+                    precondition(abs(allBtn.midX - rot.midX) < 0.01 && abs(allBtn.midX - kb.midX) < 0.01 && abs(allBtn.midX - fold.midX) < 0.01,
+                                 "\(devSize) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
+                    precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
+                                 "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
+                    let controlTopY: CGFloat
+                    if let bar = d.bar, abs(bar.midX - fold.midX) <= 8 {
+                        precondition(abs(bar.midX - fold.midX) < 0.01, "\(devSize) bar centerline drift: bar=\(bar.midX) fold=\(fold.midX)")
+                        precondition(bar.maxY <= fold.minY + 0.1, "\(devSize) hl=\(hl) hr=\(hr) bar should expand above fold: \(bar) vs \(fold)")
+                        controlTopY = min(fold.minY, bar.minY)
+                    } else {
+                        controlTopY = fold.minY
+                    }
+                    precondition(kb.maxY <= controlTopY + 0.1 && controlTopY - kb.maxY <= 14.1,
+                                 "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) keyboard not directly above control: kb=\(kb) top=\(controlTopY)")
                 }
-                precondition(rot.minY - allBtn.maxY >= minGap - 0.1,
-                             "\(devSize) hl=\(hl) hr=\(hr) rotate too close to allDisplays: gap=\(rot.minY - allBtn.maxY) expected>=\(minGap)")
-                let controlTopY: CGFloat
-                if let bar = d.bar, abs(bar.midX - fold.midX) <= 8 {
-                    precondition(bar.maxY <= fold.minY + 0.1, "\(devSize) hl=\(hl) hr=\(hr) bar should expand above fold: \(bar) vs \(fold)")
-                    controlTopY = min(fold.minY, bar.minY)
-                } else {
-                    controlTopY = fold.minY
-                }
-                precondition(kb.maxY <= controlTopY + 0.1 && controlTopY - kb.maxY <= 14.1,
-                             "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) keyboard not directly above control: kb=\(kb) top=\(controlTopY)")
             }
         }
+
+        // Tall-tab drag & anti-collision checks on Pro Max (956×440, tabH=68).
+        let proMax = CGSize(width: 956, height: 440)
+        let proMaxTabH = DockLayout.landscapeTabHeight(for: proMax.height)
+        let pmDock = DockLayout(in: proMax, landscape: true, housingLeft: 62, housingRight: 0,
+                                bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                folded: true, showAllDisplays: true)
+        let fixedAvoid = [pmDock.allDisplays!, pmDock.rotateKey!]
+        let snappedClear = DockLayout.snapOrbOrigin(
+            projectedX: pmDock.allDisplays!.minX, projectedY: 40,
+            in: proMax, bottom: 21, leftBezel: 62, rightBezel: 62,
+            cutoutRect: pmDock.cutoutRect, orbHeight: proMaxTabH, avoidRects: fixedAvoid
+        )
+        let snappedRect = CGRect(x: snappedClear.x, y: snappedClear.y, width: 44, height: proMaxTabH)
+        precondition(snappedRect.minY >= pmDock.rotateKey!.maxY + 6, "tall tab should bounce below rotateKey: \(snappedRect) vs \(pmDock.rotateKey!)")
+        for r in fixedAvoid { precondition(!snappedRect.intersects(r), "tall tab collided with fixed control: \(snappedRect) vs \(r)") }
+
+        let pmIslandSnap = DockLayout.snapOrbOrigin(
+            projectedX: 9, projectedY: 190,
+            in: proMax, bottom: 21, leftBezel: 62, rightBezel: 62,
+            cutoutRect: pmDock.cutoutRect, orbHeight: proMaxTabH, avoidRects: fixedAvoid
+        )
+        let pmIslandRect = CGRect(x: pmIslandSnap.x, y: pmIslandSnap.y, width: 44, height: proMaxTabH)
+        precondition(!pmIslandRect.intersects(pmDock.cutoutRect!), "tall tab overlapped cutout: \(pmIslandRect) vs \(pmDock.cutoutRect!)")
+
+        let pmBottomSnap = DockLayout.snapOrbOrigin(
+            projectedX: 480, projectedY: 430,
+            in: proMax, bottom: 21, leftBezel: 62, rightBezel: 62,
+            cutoutRect: pmDock.cutoutRect, orbHeight: proMaxTabH, avoidRects: fixedAvoid
+        )
+        precondition(abs(pmBottomSnap.y - DockLayout.orbBounds(in: proMax, bottom: 21, orbHeight: proMaxTabH).maxY) < 0.01,
+                     "tall tab bottom clamp wrong: \(pmBottomSnap)")
 
         // Explicit placement guarantees: right non-cutout edge expands straight below in-place;
         // left Dynamic Island upper pocket keeps fold pinned and clears the island cleanly.
@@ -337,9 +381,9 @@ enum LayoutTests {
         precondition(leftPocketOpen.fold == leftPocketFolded.fold)
         precondition(!leftPocketOpen.bar!.intersects(leftPocketOpen.cutoutRect!))
 
-        // Magnetic edge snapping checks on Dynamic Island iPhone (852×393, symmetric bezels 59pt).
-        let snapLeftDock = (59.0 - 44.0) * 0.5
-        let snapRightDock = 852.0 - 59.0 + (59.0 - 44.0) * 0.5
+        // Magnetic edge snapping checks on Dynamic Island iPhone (852×393, symmetric bezels 59pt, shared 48pt bar centerline).
+        let snapLeftDock = max(DockLayout.edgePad + DockLayout.landscapeBarWidth * 0.5, 59.0 * 0.5) - DockLayout.orbSize * 0.5
+        let snapRightDock = min(852.0 - DockLayout.edgePad - DockLayout.landscapeBarWidth * 0.5, 852.0 - 59.0 * 0.5) - DockLayout.orbSize * 0.5
         let sLeft = DockLayout.snapOrbOrigin(projectedX: 220, projectedY: 180, in: islandSize, bottom: 21,
                                              leftBezel: 59, rightBezel: 59, cutoutRect: leftPocketOpen.cutoutRect)
         precondition(abs(sLeft.x - snapLeftDock) < 0.01 && !CGRect(x: sLeft.x, y: sLeft.y, width: 44, height: 44).intersects(leftPocketOpen.cutoutRect!), "snap left: \(sLeft)")
