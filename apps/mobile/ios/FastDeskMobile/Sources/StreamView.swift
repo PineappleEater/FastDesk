@@ -1225,6 +1225,7 @@ struct StreamView: View {
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
     @State private var didForceLandscape = false
+    @State private var rememberLandscapeInBackground = false
 
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
@@ -1678,6 +1679,44 @@ struct StreamView: View {
                 .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
                 .accessibilityIdentifier("stream.allDisplays")
             }
+            if landscape, streamHasVideo, panel == nil, !showingOverview, let rotateRect = dock.rotateKey {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    rotateStream(landscape: true)
+                } label: {
+                    Image(systemName: "rotate.right")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: rotateRect.width, height: rotateRect.height)
+                        .remoteSurface(Circle(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .tutorialAnchor("dock.rotate")
+                .modifier(Placed(rotateRect))
+                .accessibilityLabel(mobileActionLabel("旋转", "Rotate"))
+                .accessibilityIdentifier("stream.rotate")
+            }
+            if landscape, streamHasVideo, panel == nil, !showingOverview, let kbRect = dock.keyboardKey {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    toggleNativeKeyboard()
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: kbRect.width, height: kbRect.height)
+                        .remoteSurface(Circle(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .tutorialAnchor("dock.keyboard")
+                .modifier(Placed(kbRect))
+                .accessibilityLabel(mobileActionLabel("键盘", "Keyboard"))
+                .accessibilityIdentifier("stream.keyboard")
+            }
             if !landscape {
                 if let bar = dock.bar {
                     StreamDock(landscape: false, ready: streamHasVideo, open: panel, toggle: togglePanel,
@@ -1848,7 +1887,7 @@ struct StreamView: View {
             DisplayPanel(
                 peer: peer, core: streamStatus?.isCoreEngine == true, guest: activeLinkMode == "guest",
                 activeDisplay: streamStatus?.active_display_id,
-                canvas: desktopCanvas, landscape: landscape, zoom: currentZoom, switching: switchingDisplay,
+                canvas: desktopCanvas, landscape: landscape, zoom: currentZoom, switching: $switchingDisplay,
                 baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken,
                 options: $options, fitWindow: $fitWindow, snapshot: $displayChoices,
                 setZoom: { inputSession.canvas?.setZoom($0) },
@@ -2010,6 +2049,7 @@ struct StreamView: View {
             if !isLeaving {
                 let forced = didForceLandscape
                 didForceLandscape = false
+                rememberLandscapeInBackground = false
                 AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
                 streamStatus = nil
                 reconnecting = false
@@ -2050,10 +2090,32 @@ struct StreamView: View {
             if phase != .active { trace.backdrop = nil; showingOverview = false }
             if phase == .active {
                 focusTriggerToken &+= 1
+                if !isLeaving && (didForceLandscape || rememberLandscapeInBackground) {
+                    let releaseAfterSettle = !didForceLandscape
+                    AppOrientationDelegate.reapplyLandscapeIfLocked()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        guard !isLeaving, didForceLandscape || rememberLandscapeInBackground else { return }
+                        AppOrientationDelegate.reapplyLandscapeIfLocked()
+                    }
+                    if releaseAfterSettle {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            guard !isLeaving, !didForceLandscape else { return }
+                            rememberLandscapeInBackground = false
+                            AppOrientationDelegate.lockLandscape(false)
+                        }
+                    }
+                }
                 if micResumeOnActive && !micActive && !micBusy && streamHasVideo && streamStatus?.isCoreEngine == true {
                     resumeMicrophoneIfWanted()
                 }
             } else {
+                if !isLeaving {
+                    let sceneLandscape = inputSession.canvas?.window?.windowScene?.interfaceOrientation.isLandscape == true
+                    if didForceLandscape || sceneLandscape {
+                        rememberLandscapeInBackground = true
+                        AppOrientationDelegate.lockLandscape(true)
+                    }
+                }
                 releaseInputState()
                 if phase == .background && micActive {
                     micResumeOnActive = true
@@ -2128,8 +2190,16 @@ struct StreamView: View {
             return
         }
         guard let scene = inputSession.canvas?.window?.windowScene else { return }
+        if !landscape {
+            didForceLandscape = true
+            rememberLandscapeInBackground = true
+            AppOrientationDelegate.lockLandscape(true, requestUpdate: false)
+        } else {
+            didForceLandscape = false
+            rememberLandscapeInBackground = false
+            AppOrientationDelegate.lockLandscape(false, requestUpdate: false)
+        }
         let mask: UIInterfaceOrientationMask = landscape ? .portrait : .landscape
-        didForceLandscape = !landscape
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
             // A windowed iPad can deny geometry changes. Rotate just this
             // session, including its input surface, within the same window.
@@ -2581,6 +2651,7 @@ struct StreamView: View {
         closePanel()
         let forced = didForceLandscape
         didForceLandscape = false
+        rememberLandscapeInBackground = false
         AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
         onDisconnect()
     }

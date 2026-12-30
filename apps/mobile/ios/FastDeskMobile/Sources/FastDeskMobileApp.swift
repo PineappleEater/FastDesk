@@ -12,13 +12,54 @@ final class AppOrientationDelegate: NSObject, UIApplicationDelegate {
     }
 
     @MainActor
+    static func lockLandscape(_ locked: Bool, requestUpdate: Bool = true) {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        allowedOrientations = locked ? .landscape : .allButUpsideDown
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+        if locked && requestUpdate, let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+        }
+    }
+
+    @MainActor
+    static func reapplyLandscapeIfLocked() {
+        guard UIDevice.current.userInterfaceIdiom == .phone, allowedOrientations == .landscape else { return }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
+        for window in scene.windows {
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+        if !scene.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+        }
+    }
+
+    @MainActor
     static func restorePortraitIfNeeded(forcedLandscape: Bool) {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
-              scene.interfaceOrientation.isLandscape else { return }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+            allowedOrientations = .allButUpsideDown
+            return
+        }
+        guard scene.interfaceOrientation.isLandscape else {
+            allowedOrientations = .allButUpsideDown
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+            return
+        }
         // Keep natural landscape Home when Rotation Lock is OFF and the user is holding the phone sideways.
         if !forcedLandscape && UIDevice.current.orientation.isLandscape {
+            allowedOrientations = .allButUpsideDown
+            for window in scene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
             return
         }
         allowedOrientations = .portrait

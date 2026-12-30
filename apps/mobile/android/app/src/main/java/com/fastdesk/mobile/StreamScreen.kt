@@ -2967,6 +2967,58 @@ fun StreamScreen(
                     )
                 }
             }
+            if (landscape && pictureReady && panel == null && overview == null) {
+                dock.rotateKey?.let { rot ->
+                    val label = words("旋转", "Rotate")
+                    Box(
+                        modifier = Modifier
+                            .align(AbsoluteAlignment.TopLeft)
+                            .offset(x = rot.left.dp, y = rot.top.dp)
+                            .size(rot.width.dp, rot.height.dp)
+                            .zIndex(20f)
+                            .onGloballyPositioned { recordAnchor("dock.rotate", it) }
+                            .remoteSurface(CircleShape)
+                            .clickable(role = Role.Button) {
+                                rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                rotate()
+                            }
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.RotateRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                dock.keyboardKey?.let { kb ->
+                    val label = words("键盘", "Keyboard")
+                    Box(
+                        modifier = Modifier
+                            .align(AbsoluteAlignment.TopLeft)
+                            .offset(x = kb.left.dp, y = kb.top.dp)
+                            .size(kb.width.dp, kb.height.dp)
+                            .zIndex(20f)
+                            .onGloballyPositioned { recordAnchor("dock.keyboard", it) }
+                            .remoteSurface(CircleShape)
+                            .clickable(role = Role.Button) {
+                                rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                latestToggleSystemKeyboard()
+                            }
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.Keyboard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
             val expandedDock = dockFor(folded = false, typing = keyboardVisible)
             StreamControls(
                 dock = dock,

@@ -472,30 +472,41 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
 
     __block SCDisplay *targetDisplay = nil;
     __block NSError *contentErr = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     CGDirectDisplayID wantedId = _targetDisplayId != 0 ? (CGDirectDisplayID)_targetDisplayId : CGMainDisplayID();
-
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                               onScreenWindowsOnly:YES
-                                                 completionHandler:^(SCShareableContent *content, NSError *error) {
-        if (error) {
-            contentErr = error;
-        } else if (content) {
-            for (SCDisplay *d in content.displays) {
-                if (d.displayID == wantedId) {
-                    targetDisplay = d;
-                    break;
+    dispatch_time_t waitT = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC));
+    int maxEnumAttempts = (_targetDisplayId != 0) ? 6 : 1;
+    for (int attempt = 0; attempt < maxEnumAttempts; attempt++) {
+        __block SCDisplay *found = nil;
+        __block SCDisplay *first = nil;
+        contentErr = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:YES
+                                                     completionHandler:^(SCShareableContent *content, NSError *error) {
+            if (error) {
+                contentErr = error;
+            } else if (content) {
+                first = content.displays.firstObject;
+                for (SCDisplay *d in content.displays) {
+                    if (d.displayID == wantedId) {
+                        found = d;
+                        break;
+                    }
                 }
             }
-            if (!targetDisplay) {
-                targetDisplay = content.displays.firstObject;
-            }
+            dispatch_semaphore_signal(sem);
+        }];
+        if (dispatch_semaphore_wait(sem, waitT) != 0) break;
+        if (found) {
+            targetDisplay = found;
+            break;
         }
-        dispatch_semaphore_signal(sem);
-    }];
-
-    dispatch_time_t waitT = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC));
-    if (dispatch_semaphore_wait(sem, waitT) != 0 || !targetDisplay) {
+        targetDisplay = first;
+        if (attempt + 1 < maxEnumAttempts) {
+            [NSThread sleepForTimeInterval:0.15];
+        }
+    }
+    if (!targetDisplay) {
         NSLog(@"[FastDesk Host-Mac] Failed to enumerate SCDisplay: %@", contentErr);
         [self stopCapture];
         return NO;
@@ -590,6 +601,19 @@ static void fd_vt_output_cb(void *outputCallbackRefCon,
             dispatch_semaphore_signal(retrySem);
         }];
         startWait = dispatch_semaphore_wait(retrySem, waitT);
+    }
+    if (startWait != 0 || startErr) {
+        // Retry once after a short settle delay for transient WindowServer/ScreenCaptureKit races
+        // right after creating or reconfiguring a virtual display.
+        NSLog(@"[FastDesk Host-Mac] startCapture transient error (%@), retrying once after 250ms", startErr);
+        [NSThread sleepForTimeInterval:0.25];
+        startErr = nil;
+        dispatch_semaphore_t retryTransientSem = dispatch_semaphore_create(0);
+        [_stream startCaptureWithCompletionHandler:^(NSError *error) {
+            startErr = error;
+            dispatch_semaphore_signal(retryTransientSem);
+        }];
+        startWait = dispatch_semaphore_wait(retryTransientSem, waitT);
     }
     if (startWait != 0 || startErr) {
         NSLog(@"[FastDesk Host-Mac] startCapture failed: %@", startErr);

@@ -811,7 +811,7 @@ struct RemoteTutorialOverlay: View {
         case .modeTrackpadSwitch, .modeFullSwitch:
             if ctx.panel == .input { return panelTarget(isDisplay: false, isInput: true) }
             if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return rectTarget("dock.input", fallback: dock.barItemRect(index: 3, landscape: landscape))
+            return rectTarget("dock.input", fallback: dock.barItemRect(index: landscape ? 2 : 3, landscape: landscape))
         case .rotateLandscape:
             if landscape { return [] }
             return rectTarget("dock.rotate", fallback: dock.barItemRect(index: 1, landscape: false))
@@ -837,7 +837,7 @@ struct RemoteTutorialOverlay: View {
         case .controlCenter:
             if ctx.panel == .controls { return panelTarget(isDisplay: false, isInput: false) }
             if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return circleTarget("dock.controls", fallback: dock.barItemRect(index: 2, landscape: landscape))
+            return circleTarget("dock.controls", fallback: dock.barItemRect(index: landscape ? 1 : 2, landscape: landscape))
         case .orbDisplaysAndDone:
             if let all = m["dock.allDisplays"] ?? dock.allDisplays {
                 return circleTarget("dock.allDisplays", fallback: all)

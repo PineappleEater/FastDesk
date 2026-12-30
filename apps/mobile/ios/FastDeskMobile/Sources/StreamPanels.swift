@@ -44,44 +44,64 @@ struct StreamDock: View {
 
     @ViewBuilder
     private var dockItems: some View {
-        cascaded(0) {
-            panel(.display, "display", mobileActionLabel("显示", "Display"))
-                .disabled(!ready)
-                .tutorialAnchor("dock.display")
-        }
-        cascaded(1) {
-            item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
-                .disabled(!ready)
-                .tutorialAnchor("dock.rotate")
-                .accessibilityIdentifier("stream.rotate")
-        }
-        cascaded(2) {
-            Button { press { toggle(.controls) } } label: {
-                let circleSize: CGFloat = landscape ? 36 : 48
-                Image(systemName: "switch.2")
-                    .font(.system(size: landscape ? 16 : 20, weight: .medium))
-                    .frame(width: circleSize, height: circleSize)
-                    .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
-                    .tutorialAnchor("dock.controls")
-                    .foregroundStyle(open == .controls ? Color.white : Color.primary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
+        if landscape {
+            cascaded(0) {
+                panel(.display, "display", mobileActionLabel("显示", "Display"))
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.display")
             }
-            .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
-            .accessibilityIdentifier("stream.controls")
-            .accessibilityAddTraits(open == .controls ? .isSelected : [])
+            cascaded(1) {
+                controlsButton
+            }
+            cascaded(2) {
+                panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input"))
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.input")
+            }
+        } else {
+            cascaded(0) {
+                panel(.display, "display", mobileActionLabel("显示", "Display"))
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.display")
+            }
+            cascaded(1) {
+                item("rotate.right", mobileActionLabel("旋转", "Rotate"), action: rotate)
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.rotate")
+                    .accessibilityIdentifier("stream.rotate")
+            }
+            cascaded(2) {
+                controlsButton
+            }
+            cascaded(3) {
+                panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input"))
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.input")
+            }
+            cascaded(4) {
+                item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
+                    .disabled(!ready)
+                    .tutorialAnchor("dock.keyboard")
+                    .accessibilityIdentifier("stream.keyboard")
+            }
         }
-        cascaded(3) {
-            panel(.input, "hand.point.up.left", mobileActionLabel("操作", "Input"))
-                .disabled(!ready)
-                .tutorialAnchor("dock.input")
+    }
+
+    private var controlsButton: some View {
+        Button { press { toggle(.controls) } } label: {
+            let circleSize: CGFloat = landscape ? 36 : 48
+            Image(systemName: "switch.2")
+                .font(.system(size: landscape ? 16 : 20, weight: .medium))
+                .frame(width: circleSize, height: circleSize)
+                .background(open == .controls ? Color.accentColor : Color.primary.opacity(0.12), in: Circle())
+                .tutorialAnchor("dock.controls")
+                .foregroundStyle(open == .controls ? Color.white : Color.primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
         }
-        cascaded(4) {
-            item("keyboard", mobileActionLabel("键盘", "Keyboard"), action: keyboard)
-                .disabled(!ready)
-                .tutorialAnchor("dock.keyboard")
-                .accessibilityIdentifier("stream.keyboard")
-        }
+        .accessibilityLabel(mobileActionLabel("控制中心", "Control center"))
+        .accessibilityIdentifier("stream.controls")
+        .accessibilityAddTraits(open == .controls ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -732,7 +752,7 @@ struct DisplayPanel: View {
     let canvas: CGSize
     let landscape: Bool
     let zoom: CGFloat
-    let switching: Bool
+    @Binding var switching: Bool
     let baseURL: String
     let trustToken: String
     @Binding var options: StreamSessionOptions
@@ -834,12 +854,13 @@ struct DisplayPanel: View {
     /// The picture can only take the shape of this device on the virtual display, and that one is
     /// then the only display: the computer's own are dark until the session ends.
     private func fit(_ on: Bool) {
+        let previousFit = fitWindow
         fitWindow = on
         if on {
-            if options.displayMode != .superScreen { apply(.superScreen) }
+            apply(.superScreen, onFailure: { fitWindow = previousFit })
         } else if options.displayMode.usesVirtualDisplay {
             options.targetDisplayId = physicalDisplay?.id
-            apply(.physical)
+            apply(.physical, onFailure: { fitWindow = previousFit })
         }
     }
 
@@ -847,13 +868,13 @@ struct DisplayPanel: View {
     private func useOwn(_ display: RemoteDisplayInfo) {
         guard core, !display.is_virtual else { return setEnabled(display, true) }
         options.targetDisplayId = display.id
-        apply(.physical) {
+        apply(.physical, then: {
             // Windows may number the displays anew.
             guard let shown = snapshot?.visibleDisplays,
                   let same = shown.first(where: { $0.id == display.id }) ?? shown.first(where: { $0.name == display.name }),
                   same.id != snapshot?.active_display_id else { return }
             select(same)
-        }
+        })
     }
 
     private func cards(_ displays: [RemoteDisplayInfo]) -> some View {
@@ -1152,19 +1173,24 @@ struct DisplayPanel: View {
         if sharpnessChanged { restart() }
     }
 
-    private func apply(_ mode: DisplayModeOption) { apply(mode, then: {}) }
+    private func apply(_ mode: DisplayModeOption) { apply(mode, then: {}, onFailure: {}) }
 
-    private func apply(_ mode: DisplayModeOption, then done: @escaping () -> Void) {
+    private func apply(_ mode: DisplayModeOption, then done: @escaping () -> Void = {}, onFailure: @escaping () -> Void = {}) {
         let previous = options.displayMode
+        let previousPrivacy = options.privacyScreen
         options.displayMode = mode
         options.privacyScreen = mode.hidesPhysicalDisplays
+        switching = true
         Task {
+            defer { switching = false }
             do {
                 try await sendDisplay()
                 refresh()
                 done()
             } catch {
                 options.displayMode = previous
+                options.privacyScreen = previousPrivacy
+                onFailure()
                 notice(mobileActionLabel("显示器没有切换：\(error.localizedDescription)", "Could not change the display: \(error.localizedDescription)"))
             }
         }
@@ -1172,7 +1198,9 @@ struct DisplayPanel: View {
 
     private func applySize() {
         guard core else { restart(); return }
+        switching = true
         Task {
+            defer { switching = false }
             do { try await sendDisplay() } catch {
                 notice(mobileActionLabel("分辨率没有切换：\(error.localizedDescription)", "Could not change the resolution: \(error.localizedDescription)"))
             }

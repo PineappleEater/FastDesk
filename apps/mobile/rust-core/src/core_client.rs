@@ -2578,15 +2578,17 @@ pub async fn core_set_display(
             .unwrap_or_else(|e| e.into_inner());
         (ds.width, ds.height, ds.fps, ds.display_mode)
     };
-    let mode = if display_mode.trim().is_empty() {
-        cur_mode
-    } else {
-        DisplayMode::from_str_lossy(display_mode)
-            .ok_or_else(|| format!("unknown display_mode: {display_mode}"))?
-    };
-    let eff_w = if width == 0 { cur_w.max(320) } else { width };
-    let eff_h = if height == 0 { cur_h.max(240) } else { height };
-    let eff_fps = if fps == 0 { cur_fps.max(30) } else { fps };
+    let (eff_w, eff_h, eff_fps, mode) = (
+        if width == 0 { cur_w.max(320) } else { width },
+        if height == 0 { cur_h.max(240) } else { height },
+        if fps == 0 { cur_fps.max(30) } else { fps },
+        if display_mode.trim().is_empty() {
+            cur_mode
+        } else {
+            DisplayMode::from_str_lossy(display_mode)
+                .ok_or_else(|| format!("unknown display_mode: {display_mode}"))?
+        },
+    );
     let target = target_display_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2609,9 +2611,13 @@ pub async fn core_set_display(
         })
         .await?;
 
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if mgr.display_change_seq.load(Ordering::Acquire) > seq_before {
+                let ds = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner());
+                if mode.uses_virtual_display() && !ds.display_mode.uses_virtual_display() {
+                    return Err("host could not enable virtual display".to_string());
+                }
                 return Ok(());
             }
             notified.as_mut().await;
@@ -2674,6 +2680,18 @@ pub async fn core_switch_display(session_gen: u64, id: &str) -> Result<(), Strin
     .map_err(|_| "display switch was not confirmed")?
 }
 
+fn virtual_resize_accepted(ds: &CoreDisplaysSnapshot, width: u32, height: u32) -> bool {
+    if !ds.display_mode.uses_virtual_display() || ds.width < 640 || ds.height < 480 {
+        return false;
+    }
+    if ds.width.abs_diff(width) <= 16 && ds.height.abs_diff(height) <= 16 {
+        return true;
+    }
+    let want_aspect = width as f64 / height.max(1) as f64;
+    let got_aspect = ds.width as f64 / ds.height.max(1) as f64;
+    ((got_aspect - want_aspect).abs() / want_aspect.max(0.01)) <= 0.08
+}
+
 // A resize is distinct from a monitor selection. Sending the active monitor ID
 // takes the host's capture-only path, which cannot resize a virtual desktop.
 fn virtual_resize_request(ds: &CoreDisplaysSnapshot, width: u32, height: u32) -> Result<ControlMessage, String> {
@@ -2718,7 +2736,7 @@ pub async fn resize_virtual_display(session_gen: u64, width: u32, height: u32) -
         }
         request
     };
-    tokio::time::timeout(Duration::from_secs(4), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         let ack = mgr.resized.notified();
         handle.session.send_control(request).await?;
         ack.await;
@@ -2726,7 +2744,7 @@ pub async fn resize_virtual_display(session_gen: u64, width: u32, height: u32) -
             return Err("remote session changed".to_string());
         }
         let ds = mgr.display_state.lock().unwrap_or_else(|e| e.into_inner());
-        if (ds.width, ds.height) != (width, height) || !ds.display_mode.uses_virtual_display() {
+        if !virtual_resize_accepted(&ds, width, height) {
             return Err("host selected another resolution".into());
         }
         Ok(())
@@ -3035,6 +3053,28 @@ mod clipboard_tests {
         let mut retry = acks.begin_at(digest, t0).unwrap();
         acks.resolve(&hex::encode(digest));
         assert_eq!(retry.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn virtual_resize_accepted_handles_alignment_and_rejects_physical() {
+        let mut ds = CoreDisplaysSnapshot::default();
+        ds.display_mode = DisplayMode::SuperScreen;
+        ds.width = 1120;
+        ds.height = 640;
+        assert!(virtual_resize_accepted(&ds, 1120, 640));
+        // Small alignment / clamping delta is accepted.
+        assert!(virtual_resize_accepted(&ds, 1112, 648));
+        // Same aspect ratio (within 8%) above minimum dimensions is accepted.
+        ds.width = 800;
+        ds.height = 1424;
+        assert!(virtual_resize_accepted(&ds, 784, 1400));
+        // Completely mismatched aspect ratio is rejected.
+        assert!(!virtual_resize_accepted(&ds, 1400, 784));
+        // Physical fallback is always rejected.
+        ds.display_mode = DisplayMode::Physical;
+        ds.width = 1120;
+        ds.height = 640;
+        assert!(!virtual_resize_accepted(&ds, 1120, 640));
     }
 
     #[test]

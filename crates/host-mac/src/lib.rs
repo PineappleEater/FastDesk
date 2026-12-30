@@ -577,14 +577,16 @@ impl CoreEncoderSession for MacCoreEncoderSession {
             }
         };
 
-        let (eff_mode, vid) = if display_mode.uses_virtual_display() && unsafe { fd_host_mac_vdisplay_supported() } {
+        let (eff_mode, vid) = if display_mode.uses_virtual_display() {
+            if !unsafe { fd_host_mac_vdisplay_supported() } {
+                return Err("当前 macOS 不支持虚拟显示器".into());
+            }
             let mirror = display_mode == DisplayMode::SuperScreen;
             let v = unsafe { fd_host_mac_vdisplay_ensure(width as i32, height as i32, enc_fps as i32, mirror) };
-            if v != 0 {
-                (display_mode, v)
-            } else {
-                (DisplayMode::Physical, 0)
+            if v == 0 {
+                return Err("创建 macOS 虚拟显示器失败".into());
             }
+            (display_mode, v)
         } else {
             // Only stop capture and tear down CGVirtualDisplay when a virtual display is actually
             // active; skipping teardown avoids stalling physical-to-physical monitor switches.

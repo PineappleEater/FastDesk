@@ -39,6 +39,10 @@ internal class DockLayout(
     val fold: Rect?
     /** Convenient corner button opening the All Displays overview when multiple displays are enabled. */
     val allDisplays: Rect?
+    /** Landscape bottom-left corner quick button to rotate back to portrait. */
+    val rotateKey: Rect?
+    /** Landscape bottom-right corner quick button to toggle the software keyboard. */
+    val keyboardKey: Rect?
     /** Left and right black bezel widths (constant across [folded] and orb positions). */
     val leftBezel: Float
     val rightBezel: Float
@@ -61,6 +65,8 @@ internal class DockLayout(
                 rightScroll = null
                 fold = null
                 allDisplays = null
+                rotateKey = null
+                keyboardKey = null
                 leftBezel = 0f
                 rightBezel = 0f
                 canvas = all
@@ -77,6 +83,8 @@ internal class DockLayout(
                 rightKey = null
                 rightScroll = null
                 fold = null
+                rotateKey = null
+                keyboardKey = null
                 leftBezel = 0f
                 rightBezel = 0f
                 canvas = Rect(0f, 0f, w, (y - GAP).coerceAtLeast(1f))
@@ -127,8 +135,9 @@ internal class DockLayout(
 
                 val bottomPad = if (bottom > 0f) 10f else 8f
                 val usableH = (h - TOP_PAD - bottomPad - ORB_SIZE - COLLAPSE_GAP).coerceAtLeast(1f)
-                val preferredBarH = (h * 0.56f).coerceIn(220f, 248f)
-                val barH = if (usableH >= 220f) minOf(preferredBarH, usableH) else maxOf(160f, usableH)
+                // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live at the bottom corners.
+                val preferredBarH = (h * 0.38f).coerceIn(144f, 160f)
+                val barH = if (usableH >= 144f) minOf(preferredBarH, usableH) else maxOf(120f, usableH)
                 val totalH = ORB_SIZE + COLLAPSE_GAP + barH
 
                 val bounds = orbBounds(w, h, bottom)
@@ -199,33 +208,35 @@ internal class DockLayout(
                 fold = foldFrame
                 bar = if (folded) null else barFrame
 
+                val rightRawX = if (rb >= ORB_SIZE + 4f) w - rb + (rb - ORB_SIZE) * 0.5f else w - EDGE_PAD - ORB_SIZE
+                val leftRawX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
+                val topY = maxOf(top, TOP_PAD)
+                fun isClearOfDock(origin: Offset, extra: List<Rect> = emptyList()): Boolean {
+                    val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + ORB_SIZE)
+                    if (rect.overlaps(foldFrame)) return false
+                    if (!folded && rect.overlaps(barFrame)) return false
+                    if (cutout != null && rect.overlaps(cutout)) return false
+                    if (extra.any { rect.overlaps(it) }) return false
+                    return true
+                }
+
                 allDisplays = if (showAllDisplays) {
-                    val rightRawX = if (rb >= ORB_SIZE + 4f) w - rb + (rb - ORB_SIZE) * 0.5f else w - EDGE_PAD - ORB_SIZE
-                    val leftRawX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
-                    val topY = maxOf(top, TOP_PAD)
                     val rightCand = resolveOrbOrigin(rightRawX, topY, w, h, bottom, cutout)
                     val leftCand = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout)
                     val rightLowerCand = resolveOrbOrigin(rightCand.x, rightCand.y + ORB_SIZE + 46f, w, h, bottom, cutout)
-                    fun isClear(origin: Offset): Boolean {
-                        val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + ORB_SIZE)
-                        if (rect.overlaps(foldFrame)) return false
-                        if (!folded && rect.overlaps(barFrame)) return false
-                        if (cutout != null && rect.overlaps(cutout)) return false
-                        return true
-                    }
                     val chosen = when {
-                        !avoidTopTrailing && isClear(rightCand) -> rightCand
-                        isClear(leftCand) -> leftCand
-                        isClear(rightLowerCand) -> rightLowerCand
-                        isClear(rightCand) -> rightCand
+                        !avoidTopTrailing && isClearOfDock(rightCand) -> rightCand
+                        isClearOfDock(leftCand) -> leftCand
+                        isClearOfDock(rightLowerCand) -> rightLowerCand
+                        isClearOfDock(rightCand) -> rightCand
                         else -> {
                             val clearY = maxOf(foldFrame.bottom, if (folded) foldFrame.bottom else barFrame.bottom) + 6f
                             val belowFold = resolveOrbOrigin(rightCand.x, clearY, w, h, bottom, cutout)
-                            if (isClear(belowFold)) {
+                            if (isClearOfDock(belowFold)) {
                                 belowFold
                             } else {
                                 val bottomRight = resolveOrbOrigin(rightCand.x, bounds.maxY, w, h, bottom, cutout)
-                                if (isClear(bottomRight)) bottomRight else resolveOrbOrigin(leftCand.x, bounds.maxY, w, h, bottom, cutout)
+                                if (isClearOfDock(bottomRight)) bottomRight else resolveOrbOrigin(leftCand.x, bounds.maxY, w, h, bottom, cutout)
                             }
                         }
                     }
@@ -233,14 +244,54 @@ internal class DockLayout(
                 } else {
                     null
                 }
+
+                val usedAfterAll = listOfNotNull(allDisplays)
+                fun pickCorner(rawCandidates: List<Offset>, extra: List<Rect>): Rect {
+                    for (raw in rawCandidates) {
+                        val p = resolveOrbOrigin(raw.x, raw.y, w, h, bottom, cutout)
+                        if (isClearOfDock(p, extra)) {
+                            return Rect(p.x, p.y, p.x + ORB_SIZE, p.y + ORB_SIZE)
+                        }
+                    }
+                    val fb = resolveOrbOrigin(rawCandidates.first().x, rawCandidates.first().y, w, h, bottom, cutout)
+                    return Rect(fb.x, fb.y, fb.x + ORB_SIZE, fb.y + ORB_SIZE)
+                }
+
+                val rotFrame = pickCorner(
+                    listOf(
+                        Offset(leftRawX, bounds.maxY),
+                        Offset(leftRawX, maxOf(bounds.minY, bounds.maxY - ORB_SIZE - 10f)),
+                        Offset(leftRawX, topY),
+                        Offset(rightRawX, bounds.maxY),
+                        Offset(rightRawX, topY),
+                        Offset(leftRawX + ORB_SIZE + 10f, bounds.maxY)
+                    ),
+                    usedAfterAll
+                )
+                rotateKey = rotFrame
+
+                keyboardKey = pickCorner(
+                    listOf(
+                        Offset(rightRawX, bounds.maxY),
+                        Offset(rightRawX, maxOf(bounds.minY, bounds.maxY - ORB_SIZE - 10f)),
+                        Offset(rightRawX, topY),
+                        Offset(leftRawX, bounds.maxY),
+                        Offset(leftRawX, topY),
+                        Offset(maxOf(bounds.minX, rightRawX - ORB_SIZE - 10f), bounds.maxY)
+                    ),
+                    usedAfterAll + rotFrame
+                )
             }
         }
     }
 
-    /** Exact frame of slot [index] (0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard) inside [bar]. */
+    /** Exact frame of slot [index] inside [bar]:
+     * - Landscape (3 slots): 0=Display, 1=Controls, 2=Input.
+     * - Portrait (5 slots): 0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard. */
     fun barItemRect(index: Int, landscape: Boolean): Rect? {
         val b = bar ?: return null
-        if (index !in 0..4) return null
+        val count = if (landscape) 3 else 5
+        if (index !in 0 until count) return null
         val left = if (landscape) b.left else b.left + 4f
         val right = if (landscape) b.right else b.right - 4f
         val top = if (landscape) b.top + 4f else b.top
@@ -249,10 +300,10 @@ internal class DockLayout(
         val h = bottom - top
         if (w <= 0f || h <= 0f) return null
         return if (landscape) {
-            val slotH = h / 5f
+            val slotH = h / count.toFloat()
             Rect(left, top + index * slotH, right, top + (index + 1) * slotH)
         } else {
-            val slotW = w / 5f
+            val slotW = w / count.toFloat()
             Rect(left + index * slotW, top, left + (index + 1) * slotW, bottom)
         }
     }

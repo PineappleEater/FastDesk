@@ -96,10 +96,14 @@ internal fun StreamDock(
     }
     val items: @Composable (Modifier) -> Unit = { slot ->
         item(slot.onGloballyPositioned { onAnchor("dock.display", it) }, Icons.Outlined.DesktopWindows, StreamPanel.DISPLAY.title, open == StreamPanel.DISPLAY) { toggle(StreamPanel.DISPLAY) }
-        item(slot.onGloballyPositioned { onAnchor("dock.rotate", it) }, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
+        if (!landscape) {
+            item(slot.onGloballyPositioned { onAnchor("dock.rotate", it) }, Icons.AutoMirrored.Outlined.RotateRight, words("旋转", "Rotate"), false, rotate)
+        }
         center(slot)
         item(slot.onGloballyPositioned { onAnchor("dock.input", it) }, Icons.Outlined.TouchApp, StreamPanel.INPUT.title, open == StreamPanel.INPUT) { toggle(StreamPanel.INPUT) }
-        item(slot.onGloballyPositioned { onAnchor("dock.keyboard", it) }, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
+        if (!landscape) {
+            item(slot.onGloballyPositioned { onAnchor("dock.keyboard", it) }, Icons.Outlined.Keyboard, words("键盘", "Keyboard"), false, keyboard)
+        }
     }
     // Like the navigation bar of the system, the bar keeps its size. The panels follow the text size.
     val density = LocalDensity.current
@@ -439,7 +443,13 @@ internal fun DisplayPanel(
             ?: real.firstOrNull()
     }
 
-    fun use(mode: DisplayModeOption, target: String = "", fit: Boolean = fitWindow, then: () -> Unit = {}) {
+    fun use(
+        mode: DisplayModeOption,
+        target: String = "",
+        fit: Boolean = fitWindow,
+        onFailure: () -> Unit = {},
+        then: () -> Unit = {}
+    ) {
         val before = options
         val ownPhysical = physicalDisplay()
         val size = if (mode.isVirtualMode()) {
@@ -465,6 +475,7 @@ internal fun DisplayPanel(
                 then()
             } else {
                 onOptions { it.copy(displayMode = before.displayMode, privacyScreen = before.privacyScreen) }
+                onFailure()
                 notice(done?.error ?: words("显示器没有切换", "Could not change the display"))
             }
         }
@@ -487,12 +498,12 @@ internal fun DisplayPanel(
             virtual = if (supportsVirtual && !guest && !options.displayMode.isVirtualMode()) ({ use(DisplayModeOption.SUPER_SCREEN) }) else null,
             useOwn = { display ->
                 // In place of the virtual display, not beside it. "Both" stays a choice in the menu below.
-                use(DisplayModeOption.PHYSICAL, display.id) {
+                use(DisplayModeOption.PHYSICAL, display.id, then = {
                     // Windows may number the displays anew.
                     val now = snapshot
                     val same = now?.visibleDisplays?.let { all -> all.firstOrNull { it.id == display.id } ?: all.firstOrNull { it.name == display.name } }
                     if (same != null && same.id != now.active_display_id) select(same)
-                }
+                })
             }) { display, enabled ->
             scope.launch {
                 val done = call { NativeCore.coreSetDisplayEnabled(display.id, enabled) }
@@ -509,11 +520,12 @@ internal fun DisplayPanel(
         // then the only display: the computer's own are dark until the session ends.
         if (supportsVirtual) Segments(listOf(words("适应$phone", "Fit $phone"), words("原始比例", "Original")), if (canFit && fitWindow) 0 else 1) {
             val wantFit = it == 0
+            val previousFit = fitWindow
             onFitWindow(wantFit)
             if (wantFit) {
-                if (options.displayMode != DisplayModeOption.SUPER_SCREEN) use(DisplayModeOption.SUPER_SCREEN, fit = true)
+                use(DisplayModeOption.SUPER_SCREEN, fit = true, onFailure = { onFitWindow(previousFit) })
             } else if (options.displayMode.isVirtualMode()) {
-                use(DisplayModeOption.PHYSICAL, target = physicalDisplay()?.id.orEmpty(), fit = false)
+                use(DisplayModeOption.PHYSICAL, target = physicalDisplay()?.id.orEmpty(), fit = false, onFailure = { onFitWindow(previousFit) })
             }
         }
         val small = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp < 600

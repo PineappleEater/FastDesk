@@ -172,7 +172,7 @@ enum LayoutTests {
                 let dock = DockLayout(in: size, landscape: false, housingLeft: 0, housingRight: 0,
                                       bottom: 34, mouseKey: mouseKey, rightScrollBezel: false)
                 let bar = dock.bar!
-                precondition(dock.fold == nil && dock.leftKey == nil && dock.rightKey == nil && dock.rightScroll == nil)
+                precondition(dock.fold == nil && dock.leftKey == nil && dock.rightKey == nil && dock.rightScroll == nil && dock.rotateKey == nil && dock.keyboardKey == nil)
                 precondition(screen.contains(bar) && bar.width / 5 >= 44 && bar.height >= 44)
                 precondition(abs(bar.midX - size.width / 2) < 0.01)
                 precondition(!bar.intersects(dock.panel) && !bar.intersects(dock.canvas))
@@ -236,13 +236,23 @@ enum LayoutTests {
                                                    orbXFraction: fx, orbYFraction: fy, folded: folded)
                                 precondition(d.canvas == baseDock.canvas, "\(size) canvas shifted for folded=\(folded) orb=\(String(describing: fx))")
                                 precondition(screen.contains(d.canvas) && screen.contains(d.panel), "\(size)")
-                                let parts = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll, d.cutoutRect].compactMap { $0 }
+                                let parts = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll, d.rotateKey, d.keyboardKey, d.cutoutRect].compactMap { $0 }
                                 for p in parts {
                                     precondition(screen.contains(p), "\(size) out of bounds: \(p)")
                                 }
                                 let nonCutout = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll].compactMap { $0 }
                                 for a in nonCutout {
                                     precondition(!a.intersects(d.panel), "\(size) overlaps panel: \(a) vs \(d.panel)")
+                                }
+                                let rot = d.rotateKey!, kb = d.keyboardKey!
+                                precondition(rot.width == 44 && rot.height == 44 && kb.width == 44 && kb.height == 44)
+                                precondition(!rot.intersects(kb), "\(size) rotateKey overlaps keyboardKey: \(rot) vs \(kb)")
+                                precondition(!rot.intersects(d.fold!) && !kb.intersects(d.fold!), "\(size) corner button overlaps fold")
+                                if let bar = d.bar {
+                                    precondition(!rot.intersects(bar) && !kb.intersects(bar), "\(size) corner button overlaps bar")
+                                }
+                                if let cutout = d.cutoutRect {
+                                    precondition(!rot.intersects(cutout) && !kb.intersects(cutout), "\(size) corner button overlaps cutout")
                                 }
                                 if let scroll = d.rightScroll {
                                     if let key = d.leftKey { precondition(!key.intersects(scroll), "\(size) bezels overlap") }
@@ -263,7 +273,7 @@ enum LayoutTests {
                                                                  orbXFraction: fx, orbYFraction: fy, folded: true)
                                     precondition(fold == foldedMatch.fold, "\(size) fold moved on expand: \(fold) vs \(String(describing: foldedMatch.fold))")
                                     precondition(!bar.intersects(fold), "\(size) bar overlaps fold: \(bar) vs \(fold)")
-                                    precondition(bar.height > bar.width && bar.width >= 44 && bar.height / 5 >= 44, "\(size) bar=\(bar)")
+                                    precondition(bar.height > bar.width && bar.width >= 44 && bar.height <= 165 && bar.height / 3 >= 38, "\(size) bar=\(bar)")
                                 }
                                 checks += 1
                             }
@@ -567,15 +577,16 @@ enum LayoutTests {
                                        bottom: 21, mouseKey: true, rightScrollBezel: true,
                                        folded: folded, typing: false, top: 0, showAllDisplays: true)
                     if !folded {
-                        for idx in 0..<5 {
+                        for idx in 0..<3 {
                             let slot = d.barItemRect(index: idx, landscape: true)!
                             precondition(d.bar!.contains(slot), "landscape slot \(idx) outside bar")
                         }
+                        precondition(d.barItemRect(index: 3, landscape: true) == nil)
                     }
                     let allRect = d.allDisplays ?? CGRect(x: max(10, size.width - max(hr, 8) - 46), y: 8, width: 44, height: 44)
-                    let anchor0 = d.barItemRect(index: 3, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
+                    let anchor0 = d.barItemRect(index: 2, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
                     let anchor4 = d.barItemRect(index: 0, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
-                    let anchor5 = d.barItemRect(index: 2, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
+                    let anchor5 = d.barItemRect(index: 1, landscape: true)?.insetBy(dx: -3, dy: -3) ?? d.fold!.insetBy(dx: -5, dy: -5)
                     let stepTargets: [[(CGRect, CGFloat)]] = [
                         [(anchor0, 0)],
                         [(d.leftKey!, -18), (d.rightKey!, 18)],

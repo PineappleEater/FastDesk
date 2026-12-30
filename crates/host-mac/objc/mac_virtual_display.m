@@ -418,7 +418,7 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
             return 0;
         }
         int eff_fps = (fps < 24) ? 60 : (fps > 120 ? 120 : fps);
-        int eff_w = width < 800 ? 800 : (width > 3840 ? 3840 : width);
+        int eff_w = width < 640 ? 640 : (width > 3840 ? 3840 : width);
         int eff_h = height < 480 ? 480 : (height > 3840 ? 3840 : height);
         // Enable 2x HiDPI when the half-size logical mode stays safely above macOS's minimum
         // virtual display height (>=480 logical px, i.e. >=960 px tall in landscape, or >=1800 px
@@ -513,6 +513,7 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
             }
             [settings setModes:modes];
             if (![g_vdisplay applySettings:settings]) {
+                NSLog(@"[FastDesk Host-Mac] CGVirtualDisplay applySettings failed for %dx%d@%d (hidpi=%d)", eff_w, eff_h, eff_fps, use_hidpi ? 1 : 0);
                 fd_teardown_locked();
                 pthread_mutex_unlock(&g_vdisp_mutex);
                 return 0;
@@ -523,6 +524,7 @@ uint32_t fd_host_mac_vdisplay_ensure(int width, int height, int fps, bool mirror
                 [NSThread sleepForTimeInterval:0.04];
             }
             if (!fd_is_display_online(g_vdisplay_id)) {
+                NSLog(@"[FastDesk Host-Mac] CGVirtualDisplay %u did not come online within 3s (%dx%d@%d)", (unsigned)g_vdisplay_id, eff_w, eff_h, eff_fps);
                 fd_teardown_locked();
                 pthread_mutex_unlock(&g_vdisp_mutex);
                 return 0;

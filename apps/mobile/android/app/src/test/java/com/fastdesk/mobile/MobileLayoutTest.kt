@@ -371,16 +371,29 @@ class MobileLayoutTest {
             for ((hl, hr) in sides) for (folded in listOf(false, true)) {
                 val d = DockLayout(w, h, true, hl, 21f, mouseKey = true, folded = folded, housingRight = hr, rightScrollBezel = true, showAllDisplays = true)
                 if (!folded) {
-                    for (idx in 0..4) {
+                    for (idx in 0..2) {
                         val slot = d.barItemRect(idx, true)!!
                         assertTrue("landscape slot $idx outside bar", d.bar!!.holds(slot))
                     }
+                    assertNull("landscape slot 3 must be null", d.barItemRect(3, true))
+                    assertTrue("landscape bar compact height", d.bar!!.height <= 165f)
+                }
+                val rot = d.rotateKey!!
+                val kb = d.keyboardKey!!
+                assertTrue("rotateKey in screen", screen.holds(rot))
+                assertTrue("keyboardKey in screen", screen.holds(kb))
+                assertFalse("rotateKey overlaps keyboardKey", rot.overlaps(kb))
+                assertFalse("rotateKey overlaps fold", rot.overlaps(d.fold!!))
+                assertFalse("keyboardKey overlaps fold", kb.overlaps(d.fold!!))
+                d.allDisplays?.let { all ->
+                    assertFalse("rotateKey overlaps allDisplays", rot.overlaps(all))
+                    assertFalse("keyboardKey overlaps allDisplays", kb.overlaps(all))
                 }
                 val allRect = d.allDisplays ?: Rect(maxOf(10f, w - maxOf(hr, 8f) - 46f), 8f, maxOf(10f, w - maxOf(hr, 8f) - 2f), 52f)
                 val foldPad = d.fold!!.let { Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f) }
-                val a0 = d.barItemRect(3, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a0 = d.barItemRect(2, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
                 val a4 = d.barItemRect(0, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
-                val a5 = d.barItemRect(2, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a5 = d.barItemRect(1, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
                 val stepTargets = listOf(
                     listOf(a0 to 0f),
                     listOf(d.leftKey!! to -18f, d.rightKey!! to 18f),
