@@ -202,45 +202,155 @@ class MobileLayoutTest {
                         val d = DockLayout(
                             w, h, true, hl, 21f, mouseKey, folded = folded,
                             housingRight = hr, rightScrollBezel = rightScrollBezel,
-                            orbXFraction = fx, orbYFraction = fy
+                            orbXFraction = fx, orbYFraction = fy,
+                            showAllDisplays = true
                         )
                         assertEquals("$w x $h canvas invariant", base.canvas, d.canvas)
                         assertTrue(screen.holds(d.canvas) && screen.holds(d.panel))
                         val nonCutout = listOfNotNull(d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll)
-                        for (p in nonCutout + listOfNotNull(d.cutoutRect)) {
+                        val quickButtons = listOfNotNull(d.allDisplays, d.rotateKey, d.keyboardKey)
+                        for (p in nonCutout + quickButtons + listOfNotNull(d.cutoutRect)) {
                             assertTrue("$w x $h out of bounds: $p", screen.holds(p))
                         }
                         nonCutout.forEach { a ->
                             assertFalse("$w x $h overlaps panel: $a vs ${d.panel}", a.overlaps(d.panel))
+                        }
+                        val allBtn = d.allDisplays!!
+                        val rot = d.rotateKey!!
+                        val kb = d.keyboardKey!!
+                        assertEquals(44f, rot.width, 0.01f)
+                        assertEquals(44f, rot.height, 0.01f)
+                        assertEquals(44f, kb.width, 0.01f)
+                        assertEquals(44f, kb.height, 0.01f)
+                        assertFalse("$w x $h rotateKey overlaps keyboardKey", rot.overlaps(kb))
+                        assertFalse("$w x $h rotateKey overlaps allDisplays", rot.overlaps(allBtn))
+                        assertFalse("$w x $h keyboardKey overlaps allDisplays", kb.overlaps(allBtn))
+                        assertFalse("$w x $h rotateKey overlaps fold", rot.overlaps(d.fold!!))
+                        assertFalse("$w x $h keyboardKey overlaps fold", kb.overlaps(d.fold!!))
+                        assertFalse("$w x $h allDisplays overlaps fold", allBtn.overlaps(d.fold!!))
+                        d.bar?.let { bar ->
+                            assertFalse("$w x $h rotateKey overlaps bar", rot.overlaps(bar))
+                            assertFalse("$w x $h keyboardKey overlaps bar", kb.overlaps(bar))
+                            assertFalse("$w x $h allDisplays overlaps bar", allBtn.overlaps(bar))
                         }
                         if (d.rightScroll != null) {
                             if (d.leftKey != null) assertFalse("$w x $h bezels overlap", d.leftKey.overlaps(d.rightScroll))
                             if (d.rightKey != null) assertFalse("$w x $h bezels overlap", d.rightKey.overlaps(d.rightScroll))
                         }
                         d.cutoutRect?.let { cutout ->
-                            listOfNotNull(d.bar, d.fold, d.panel).forEach { a ->
+                            listOfNotNull(d.bar, d.fold, d.panel, d.allDisplays, d.rotateKey, d.keyboardKey).forEach { a ->
                                 assertFalse("$w x $h overlaps cutout: $a vs $cutout", a.overlaps(cutout))
                             }
                         }
+                        val expectedTabH = DockLayout.landscapeTabHeight(h)
                         if (folded) {
                             assertNull(d.bar)
-                            assertTrue(d.fold != null && d.fold!!.width == 44f && d.fold!!.height == 44f)
+                            assertTrue(d.fold != null && d.fold!!.width == 44f && d.fold!!.height == expectedTabH)
                         } else {
                             val bar = d.bar!!
                             val fold = d.fold!!
                             val foldedMatch = DockLayout(
                                 w, h, true, hl, 21f, mouseKey, folded = true,
                                 housingRight = hr, rightScrollBezel = rightScrollBezel,
-                                orbXFraction = fx, orbYFraction = fy
+                                orbXFraction = fx, orbYFraction = fy,
+                                showAllDisplays = true
                             )
                             assertEquals("$w x $h fold moved on expand", foldedMatch.fold, fold)
                             assertFalse("$w x $h bar overlaps fold", bar.overlaps(fold))
-                            assertTrue("$w x $h bar=$bar", bar.height > bar.width && bar.width >= 44f && bar.height / 5f >= 44f)
+                            assertTrue("$w x $h bar=$bar", bar.height > bar.width && bar.width >= 44f && bar.height <= 165f && bar.height / 3f >= 38f)
                         }
+                        assertEquals(44f, allBtn.width, 0.01f)
+                        assertEquals(expectedTabH, allBtn.height, 0.01f)
                     }
                 }
             }
         }
+        // Default right-edge column guarantees matching LayoutTests.swift
+        val rightColumnDevices = listOf(
+            listOf(956f, 440f, 62f, 0f),
+            listOf(956f, 440f, 0f, 62f),
+            listOf(852f, 393f, 59f, 0f),
+            listOf(852f, 393f, 0f, 59f),
+            listOf(1194f, 834f, 0f, 0f)
+        )
+        for (spec in rightColumnDevices) {
+            val (w, h, hl, hr) = spec
+            val expectedTabH = DockLayout.landscapeTabHeight(h)
+            for (rightScrollBezel in listOf(true, false)) {
+                for (folded in listOf(true, false)) {
+                    val d = DockLayout(
+                        w, h, true, hl, 21f, mouseKey = rightScrollBezel, folded = folded,
+                        housingRight = hr, rightScrollBezel = rightScrollBezel, showAllDisplays = true
+                    )
+                    val allBtn = d.allDisplays!!
+                    val rot = d.rotateKey!!
+                    val kb = d.keyboardKey!!
+                    val fold = d.fold!!
+                    assertEquals(expectedTabH, allBtn.height, 0.01f)
+                    assertEquals(expectedTabH, fold.height, 0.01f)
+                    val rightControls = listOfNotNull(allBtn, rot, kb, fold, d.bar)
+                    for (r in rightControls) {
+                        assertTrue("$w x $h hl=$hl hr=$hr control not on right: $r", r.center.x > w * 0.5f)
+                        if (d.leftKey != null && d.rightKey != null) {
+                            assertFalse("$w x $h leftKey obstructed by $r", r.overlaps(d.leftKey))
+                            assertFalse("$w x $h rightKey obstructed by $r", r.overlaps(d.rightKey))
+                        }
+                    }
+                    assertEquals(allBtn.center.x, rot.center.x, 0.01f)
+                    assertEquals(allBtn.center.x, kb.center.x, 0.01f)
+                    assertEquals(allBtn.center.x, fold.center.x, 0.01f)
+                    assertEquals(10f, rot.top - allBtn.bottom, 0.5f)
+                    val controlTopY = if (d.bar != null && abs(d.bar.center.x - fold.center.x) <= 8f) {
+                        assertEquals(fold.center.x, d.bar.center.x, 0.01f)
+                        assertTrue("$w x $h bar should expand above fold", d.bar.bottom <= fold.top + 0.1f)
+                        minOf(fold.top, d.bar.top)
+                    } else {
+                        fold.top
+                    }
+                    assertTrue(
+                        "$w x $h folded=$folded keyboard not directly above control: kb=$kb top=$controlTopY",
+                        kb.bottom <= controlTopY + 0.1f && controlTopY - kb.bottom <= 14.1f
+                    )
+                }
+            }
+        }
+
+        // Tall-tab drag & anti-collision checks matching LayoutTests.swift
+        val pmTabH = DockLayout.landscapeTabHeight(440f)
+        val pmDock = DockLayout(
+            956f, 440f, true, 62f, 21f, mouseKey = true, folded = true,
+            housingRight = 0f, rightScrollBezel = true, showAllDisplays = true
+        )
+        val pmAll = pmDock.allDisplays!!
+        val pmRot = pmDock.rotateKey!!
+        val fixedAvoid = listOf(pmAll, pmRot)
+        val snappedClear = DockLayout.snapOrbOrigin(
+            projectedX = pmAll.left, projectedY = 40f,
+            width = 956f, height = 440f, bottom = 21f,
+            leftBezel = 62f, rightBezel = 62f,
+            cutoutRect = pmDock.cutoutRect, orbHeight = pmTabH, avoidRects = fixedAvoid
+        )
+        val snappedRect = Rect(snappedClear.x, snappedClear.y, snappedClear.x + 44f, snappedClear.y + pmTabH)
+        assertTrue("tall tab should bounce below rotateKey: $snappedRect", snappedRect.top >= pmRot.bottom + 6f)
+        for (r in fixedAvoid) assertFalse("tall tab collided with fixed control", snappedRect.overlaps(r))
+
+        val pmIslandSnap = DockLayout.snapOrbOrigin(
+            projectedX = 9f, projectedY = 190f,
+            width = 956f, height = 440f, bottom = 21f,
+            leftBezel = 62f, rightBezel = 62f,
+            cutoutRect = pmDock.cutoutRect, orbHeight = pmTabH, avoidRects = fixedAvoid
+        )
+        val pmIslandRect = Rect(pmIslandSnap.x, pmIslandSnap.y, pmIslandSnap.x + 44f, pmIslandSnap.y + pmTabH)
+        assertFalse("tall tab overlapped cutout", pmIslandRect.overlaps(pmDock.cutoutRect!!))
+
+        val pmBottomSnap = DockLayout.snapOrbOrigin(
+            projectedX = 480f, projectedY = 430f,
+            width = 956f, height = 440f, bottom = 21f,
+            leftBezel = 62f, rightBezel = 62f,
+            cutoutRect = pmDock.cutoutRect, orbHeight = pmTabH, avoidRects = fixedAvoid
+        )
+        assertEquals(DockLayout.orbBounds(956f, 440f, 21f, pmTabH).maxY, pmBottomSnap.y, 0.01f)
+
         // Explicit placement guarantees matching LayoutTests.swift
         val rightTop = DockLayout(
             852f, 393f, true, 59f, 21f, mouseKey = true, folded = false,
@@ -251,18 +361,18 @@ class MobileLayoutTest {
 
         val leftPocketFolded = DockLayout(
             852f, 393f, true, 59f, 21f, mouseKey = true, folded = true,
-            housingRight = 0f, rightScrollBezel = true
+            housingRight = 0f, rightScrollBezel = true, orbXFraction = 0f, orbYFraction = 0f
         )
         val leftPocketOpen = DockLayout(
             852f, 393f, true, 59f, 21f, mouseKey = true, folded = false,
-            housingRight = 0f, rightScrollBezel = true
+            housingRight = 0f, rightScrollBezel = true, orbXFraction = 0f, orbYFraction = 0f
         )
         assertEquals(leftPocketFolded.fold, leftPocketOpen.fold)
         assertFalse(leftPocketOpen.bar!!.overlaps(leftPocketOpen.cutoutRect!!))
 
-        // Magnetic edge snapping checks matching LayoutTests.swift
-        val snapLeftDock = (59f - 44f) * 0.5f
-        val snapRightDock = 852f - 59f + (59f - 44f) * 0.5f
+        // Magnetic edge snapping checks matching LayoutTests.swift (shared 48dp bar centerline).
+        val snapLeftDock = maxOf(DockLayout.EDGE_PAD + DockLayout.LANDSCAPE_BAR_WIDTH * 0.5f, 59f * 0.5f) - DockLayout.ORB_SIZE * 0.5f
+        val snapRightDock = minOf(852f - DockLayout.EDGE_PAD - DockLayout.LANDSCAPE_BAR_WIDTH * 0.5f, 852f - 59f * 0.5f) - DockLayout.ORB_SIZE * 0.5f
         val sLeft = DockLayout.snapOrbOrigin(220f, 180f, 852f, 393f, 21f, 59f, 59f, leftPocketOpen.cutoutRect)
         assertEquals(snapLeftDock, sLeft.x, 0.01f)
         assertFalse(Rect(sLeft.x, sLeft.y, sLeft.x + 44f, sLeft.y + 44f).overlaps(leftPocketOpen.cutoutRect!!))
@@ -371,16 +481,29 @@ class MobileLayoutTest {
             for ((hl, hr) in sides) for (folded in listOf(false, true)) {
                 val d = DockLayout(w, h, true, hl, 21f, mouseKey = true, folded = folded, housingRight = hr, rightScrollBezel = true, showAllDisplays = true)
                 if (!folded) {
-                    for (idx in 0..4) {
+                    for (idx in 0..2) {
                         val slot = d.barItemRect(idx, true)!!
                         assertTrue("landscape slot $idx outside bar", d.bar!!.holds(slot))
                     }
+                    assertNull("landscape slot 3 must be null", d.barItemRect(3, true))
+                    assertTrue("landscape bar compact height", d.bar!!.height <= 165f)
+                }
+                val rot = d.rotateKey!!
+                val kb = d.keyboardKey!!
+                assertTrue("rotateKey in screen", screen.holds(rot))
+                assertTrue("keyboardKey in screen", screen.holds(kb))
+                assertFalse("rotateKey overlaps keyboardKey", rot.overlaps(kb))
+                assertFalse("rotateKey overlaps fold", rot.overlaps(d.fold!!))
+                assertFalse("keyboardKey overlaps fold", kb.overlaps(d.fold!!))
+                d.allDisplays?.let { all ->
+                    assertFalse("rotateKey overlaps allDisplays", rot.overlaps(all))
+                    assertFalse("keyboardKey overlaps allDisplays", kb.overlaps(all))
                 }
                 val allRect = d.allDisplays ?: Rect(maxOf(10f, w - maxOf(hr, 8f) - 46f), 8f, maxOf(10f, w - maxOf(hr, 8f) - 2f), 52f)
                 val foldPad = d.fold!!.let { Rect(it.left - 5f, it.top - 5f, it.right + 5f, it.bottom + 5f) }
-                val a0 = d.barItemRect(3, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a0 = d.barItemRect(2, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
                 val a4 = d.barItemRect(0, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
-                val a5 = d.barItemRect(2, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
+                val a5 = d.barItemRect(1, true)?.let { Rect(it.left - 3f, it.top - 3f, it.right + 3f, it.bottom + 3f) } ?: foldPad
                 val stepTargets = listOf(
                     listOf(a0 to 0f),
                     listOf(d.leftKey!! to -18f, d.rightKey!! to 18f),

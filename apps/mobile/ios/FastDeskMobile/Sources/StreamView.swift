@@ -1218,13 +1218,14 @@ struct StreamView: View {
     @State private var tutorialLeftHeld = false
     @State private var tutorialFrames: [String: CGRect] = [:]
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
-    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
-    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.v2.x") private var dockOrbXFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.v2.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
     @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
     @State private var housingLeft = true
     @State private var didForceLandscape = false
+    @State private var rememberLandscapeInBackground = false
 
     @State private var panel: StreamPanel?
     @State private var tool: StreamTool?
@@ -1668,15 +1669,57 @@ struct StreamView: View {
                         .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(Color.primary)
                         .frame(width: allRect.width, height: allRect.height)
+                        .remoteSurface(Capsule(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .tutorialAnchor("dock.allDisplays")
+                .modifier(Placed(allRect))
+                .animation(dockSpring, value: allRect)
+                .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
+                .accessibilityIdentifier("stream.allDisplays")
+            }
+            if landscape, streamHasVideo, panel == nil, !showingOverview, let rotateRect = dock.rotateKey {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    rotateStream(landscape: true)
+                } label: {
+                    Image(systemName: "rotate.right")
+                        .font(.system(size: 17, weight: .medium))
+                        .offset(x: 1.0, y: -1.0)
+                        .foregroundStyle(Color.primary)
+                        .frame(width: rotateRect.width, height: rotateRect.height)
                         .remoteSurface(Circle(), interactive: true)
                         .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .tutorialAnchor("dock.allDisplays")
-                .modifier(Placed(allRect))
-                .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
-                .accessibilityIdentifier("stream.allDisplays")
+                .tutorialAnchor("dock.rotate")
+                .modifier(Placed(rotateRect))
+                .animation(dockSpring, value: rotateRect)
+                .accessibilityLabel(mobileActionLabel("旋转", "Rotate"))
+                .accessibilityIdentifier("stream.rotate")
+            }
+            if landscape, streamHasVideo, panel == nil, !showingOverview, let kbRect = dock.keyboardKey {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    toggleNativeKeyboard()
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: kbRect.width, height: kbRect.height)
+                        .remoteSurface(Circle(), interactive: true)
+                        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .tutorialAnchor("dock.keyboard")
+                .modifier(Placed(kbRect))
+                .animation(dockSpring, value: kbRect)
+                .accessibilityLabel(mobileActionLabel("键盘", "Keyboard"))
+                .accessibilityIdentifier("stream.keyboard")
             }
             if !landscape {
                 if let bar = dock.bar {
@@ -1699,7 +1742,13 @@ struct StreamView: View {
                 .offset(x: bar.minX, y: bar.minY)
                 .animation(dockSpring, value: dockFolded)
 
-                landscapeDockHandle(expandedDock, fold: fold, in: size, edges: edges)
+                landscapeDockHandle(
+                    expandedDock,
+                    fold: fold,
+                    avoidRects: [dock.allDisplays, dock.rotateKey].compactMap { $0 },
+                    in: size,
+                    edges: edges
+                )
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
@@ -1748,12 +1797,14 @@ struct StreamView: View {
         return "chevron.right"
     }
 
-    /// Single persistent 44×44 control that serves as both the draggable orb (when folded) and
-    /// the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
+    /// Single persistent tall tab control that serves as both the draggable Glacier light-blue handle
+    /// (when folded) and the stationary collapse button (when expanded), eliminating ghost cross-screen transitions.
     @ViewBuilder
-    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, in size: CGSize, edges: EdgeInsets) -> some View {
-        let orbSize = DockLayout.orbSize
-        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom)
+    private func landscapeDockHandle(_ expandedDock: DockLayout, fold: CGRect, avoidRects: [CGRect],
+                                     in size: CGSize, edges: EdgeInsets) -> some View {
+        let orbW = fold.width
+        let orbH = fold.height
+        let bounds = DockLayout.orbBounds(in: size, bottom: edges.bottom, orbHeight: orbH)
         let spanX = max(1, bounds.maxX - bounds.minX)
         let spanY = max(1, bounds.maxY - bounds.minY)
         let baseOrigin = fold.origin
@@ -1763,7 +1814,7 @@ struct StreamView: View {
             y: min(max(baseOrigin.y + dockOrbDragOffset.height, bounds.minY), bounds.maxY)
         )
         // Follow the finger 1:1 while dragging (no jarring mid-drag jump across the Dynamic Island);
-        // snap smoothly into the nearest bezel pocket or edge on release.
+        // snap smoothly into the nearest bezel pocket or clear of fixed right-column buttons on release.
         let position = isDragging ? clampedDrag : baseOrigin
         let symbol = dockFolded ? "switch.2" : collapseChevron(bar: expandedDock.bar, fold: fold)
         let label = dockFolded
@@ -1789,19 +1840,19 @@ struct StreamView: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: dockFolded ? 17 : 15, weight: .semibold))
-                .foregroundStyle(Color.primary)
-                .frame(width: orbSize, height: orbSize)
-                .remoteSurface(Circle(), interactive: true)
-                .scaleEffect(isDragging ? 1.10 : 1.0)
-                .shadow(color: .black.opacity(isDragging ? 0.35 : 0.16),
-                        radius: isDragging ? 10 : 4, y: 2)
+                .foregroundStyle(.white)
+                .frame(width: orbW, height: orbH)
+                .remoteAccentSurface(Capsule(), interactive: true)
+                .scaleEffect(isDragging ? 1.08 : 1.0)
+                .shadow(color: Color(red: 0.22, green: 0.64, blue: 1.0).opacity(isDragging ? 0.48 : 0.30),
+                        radius: isDragging ? 12 : 6, y: 2)
                 .animation(.easeOut(duration: 0.16), value: dockFolded)
                 .animation(.easeOut(duration: 0.14), value: isDragging)
-                .contentShape(Circle())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .tutorialAnchor("dock.orb")
-        .frame(width: orbSize, height: orbSize)
+        .frame(width: orbW, height: orbH)
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
@@ -1823,7 +1874,9 @@ struct StreamView: View {
                         bottom: edges.bottom,
                         leftBezel: expandedDock.leftBezel,
                         rightBezel: expandedDock.rightBezel,
-                        cutoutRect: expandedDock.cutoutRect
+                        cutoutRect: expandedDock.cutoutRect,
+                        orbHeight: orbH,
+                        avoidRects: avoidRects
                     )
                     UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                     let snapSpring: Animation? = accessibilityReduceMotion
@@ -1848,7 +1901,7 @@ struct StreamView: View {
             DisplayPanel(
                 peer: peer, core: streamStatus?.isCoreEngine == true, guest: activeLinkMode == "guest",
                 activeDisplay: streamStatus?.active_display_id,
-                canvas: desktopCanvas, landscape: landscape, zoom: currentZoom, switching: switchingDisplay,
+                canvas: desktopCanvas, landscape: landscape, zoom: currentZoom, switching: $switchingDisplay,
                 baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken,
                 options: $options, fitWindow: $fitWindow, snapshot: $displayChoices,
                 setZoom: { inputSession.canvas?.setZoom($0) },
@@ -2010,6 +2063,7 @@ struct StreamView: View {
             if !isLeaving {
                 let forced = didForceLandscape
                 didForceLandscape = false
+                rememberLandscapeInBackground = false
                 AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
                 streamStatus = nil
                 reconnecting = false
@@ -2050,10 +2104,32 @@ struct StreamView: View {
             if phase != .active { trace.backdrop = nil; showingOverview = false }
             if phase == .active {
                 focusTriggerToken &+= 1
+                if !isLeaving && (didForceLandscape || rememberLandscapeInBackground) {
+                    let releaseAfterSettle = !didForceLandscape
+                    AppOrientationDelegate.reapplyLandscapeIfLocked()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        guard !isLeaving, didForceLandscape || rememberLandscapeInBackground else { return }
+                        AppOrientationDelegate.reapplyLandscapeIfLocked()
+                    }
+                    if releaseAfterSettle {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            guard !isLeaving, !didForceLandscape else { return }
+                            rememberLandscapeInBackground = false
+                            AppOrientationDelegate.lockLandscape(false)
+                        }
+                    }
+                }
                 if micResumeOnActive && !micActive && !micBusy && streamHasVideo && streamStatus?.isCoreEngine == true {
                     resumeMicrophoneIfWanted()
                 }
             } else {
+                if !isLeaving {
+                    let sceneLandscape = inputSession.canvas?.window?.windowScene?.interfaceOrientation.isLandscape == true
+                    if didForceLandscape || sceneLandscape {
+                        rememberLandscapeInBackground = true
+                        AppOrientationDelegate.lockLandscape(true)
+                    }
+                }
                 releaseInputState()
                 if phase == .background && micActive {
                     micResumeOnActive = true
@@ -2128,8 +2204,16 @@ struct StreamView: View {
             return
         }
         guard let scene = inputSession.canvas?.window?.windowScene else { return }
+        if !landscape {
+            didForceLandscape = true
+            rememberLandscapeInBackground = true
+            AppOrientationDelegate.lockLandscape(true, requestUpdate: false)
+        } else {
+            didForceLandscape = false
+            rememberLandscapeInBackground = false
+            AppOrientationDelegate.lockLandscape(false, requestUpdate: false)
+        }
         let mask: UIInterfaceOrientationMask = landscape ? .portrait : .landscape
-        didForceLandscape = !landscape
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in
             // A windowed iPad can deny geometry changes. Rotate just this
             // session, including its input surface, within the same window.
@@ -2581,6 +2665,7 @@ struct StreamView: View {
         closePanel()
         let forced = didForceLandscape
         didForceLandscape = false
+        rememberLandscapeInBackground = false
         AppOrientationDelegate.restorePortraitIfNeeded(forcedLandscape: forced)
         onDisconnect()
     }

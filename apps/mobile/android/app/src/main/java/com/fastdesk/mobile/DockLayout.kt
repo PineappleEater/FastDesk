@@ -39,6 +39,10 @@ internal class DockLayout(
     val fold: Rect?
     /** Convenient corner button opening the All Displays overview when multiple displays are enabled. */
     val allDisplays: Rect?
+    /** Landscape quick button placed below [allDisplays] (with anti-misclick gap) to rotate back to portrait. */
+    val rotateKey: Rect?
+    /** Landscape quick button placed directly above the control orb / expanded 3-button bar. */
+    val keyboardKey: Rect?
     /** Left and right black bezel widths (constant across [folded] and orb positions). */
     val leftBezel: Float
     val rightBezel: Float
@@ -61,6 +65,8 @@ internal class DockLayout(
                 rightScroll = null
                 fold = null
                 allDisplays = null
+                rotateKey = null
+                keyboardKey = null
                 leftBezel = 0f
                 rightBezel = 0f
                 canvas = all
@@ -77,6 +83,8 @@ internal class DockLayout(
                 rightKey = null
                 rightScroll = null
                 fold = null
+                rotateKey = null
+                keyboardKey = null
                 leftBezel = 0f
                 rightBezel = 0f
                 canvas = Rect(0f, 0f, w, (y - GAP).coerceAtLeast(1f))
@@ -126,28 +134,39 @@ internal class DockLayout(
                 cutoutRect = cutout
 
                 val bottomPad = if (bottom > 0f) 10f else 8f
-                val usableH = (h - TOP_PAD - bottomPad - ORB_SIZE - COLLAPSE_GAP).coerceAtLeast(1f)
-                val preferredBarH = (h * 0.56f).coerceIn(220f, 248f)
-                val barH = if (usableH >= 220f) minOf(preferredBarH, usableH) else maxOf(160f, usableH)
-                val totalH = ORB_SIZE + COLLAPSE_GAP + barH
+                val tabH = landscapeTabHeight(h)
+                val usableH = (h - TOP_PAD - bottomPad - tabH - COLLAPSE_GAP).coerceAtLeast(1f)
+                // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live in the right column.
+                val preferredBarH = (h * 0.34f).coerceIn(128f, 150f)
+                val barH = if (usableH >= 128f) minOf(preferredBarH, usableH) else maxOf(116f, usableH)
 
-                val bounds = orbBounds(w, h, bottom)
+                // Shared column centerlines align 44dp circles/tabs and the 48dp bar with 0.0dp drift across modes.
+                val rightColMidX = minOf(
+                    w - EDGE_PAD - LANDSCAPE_BAR_WIDTH * 0.5f,
+                    if (rb >= LANDSCAPE_BAR_WIDTH) w - rb * 0.5f else w - EDGE_PAD - LANDSCAPE_BAR_WIDTH * 0.5f
+                )
+                val leftColMidX = maxOf(
+                    EDGE_PAD + LANDSCAPE_BAR_WIDTH * 0.5f,
+                    if (lb >= LANDSCAPE_BAR_WIDTH) lb * 0.5f else EDGE_PAD + LANDSCAPE_BAR_WIDTH * 0.5f
+                )
+                val rightRawX = rightColMidX - ORB_SIZE * 0.5f
+                val leftRawX = leftColMidX - ORB_SIZE * 0.5f
+                val topY = maxOf(top, TOP_PAD)
+                val bounds = orbBounds(w, h, bottom, tabH)
+                val circleBounds = orbBounds(w, h, bottom, ORB_SIZE)
+                val rightInwardX = maxOf(circleBounds.minX, rightRawX - ORB_SIZE - 10f)
                 val rawOrbX: Float
                 val rawOrbY: Float
                 if (orbXFraction != null && orbYFraction != null) {
                     rawOrbX = bounds.minX + (bounds.maxX - bounds.minX) * orbXFraction.coerceIn(0f, 1f)
                     rawOrbY = bounds.minY + (bounds.maxY - bounds.minY) * orbYFraction.coerceIn(0f, 1f)
                 } else {
-                    rawOrbX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
-                    val centeredTop = maxOf(bounds.minY, (h - totalH) * 0.5f)
-                    rawOrbY = if (cutout != null && cutout.left < w * 0.5f) {
-                        maxOf(bounds.minY, minOf(centeredTop, cutout.top - 8f - ORB_SIZE))
-                    } else {
-                        minOf(centeredTop, maxOf(bounds.minY, h * 0.5f - ORB_SIZE - 10f))
-                    }
+                    // Default all landscape controls to the right edge with the tall control tab anchored bottom-right.
+                    rawOrbX = rightRawX
+                    rawOrbY = bounds.maxY
                 }
-                val orbOrigin = resolveOrbOrigin(rawOrbX, rawOrbY, w, h, bottom, cutout)
-                val foldFrame = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + ORB_SIZE)
+                val orbOrigin = resolveOrbOrigin(rawOrbX, rawOrbY, w, h, bottom, cutout, tabH)
+                val foldFrame = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + tabH)
 
                 // Keep `fold` strictly stationary at the orb position; open `bar` straight below, straight
                 // above, or immediately beside it (only shifting past a hardware cutout, never away from a bezel).
@@ -199,48 +218,161 @@ internal class DockLayout(
                 fold = foldFrame
                 bar = if (folded) null else barFrame
 
+                fun isClearOfDock(origin: Offset, itemH: Float, extra: List<Rect> = emptyList(), extraPad: Float = 0f): Boolean {
+                    val b = orbBounds(w, h, bottom, itemH)
+                    val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + itemH)
+                    if (rect.left < b.minX - 0.5f || rect.right > b.maxX + ORB_SIZE + 0.5f ||
+                        rect.top < b.minY - 0.5f || rect.bottom > b.maxY + itemH + 0.5f
+                    ) return false
+                    if (rect.overlaps(foldFrame)) return false
+                    if (!folded && rect.overlaps(barFrame)) return false
+                    if (cutout != null && rect.overlaps(cutout)) return false
+                    if (extra.any { other ->
+                            val padded = if (extraPad > 0f) {
+                                Rect(other.left - extraPad, other.top - extraPad, other.right + extraPad, other.bottom + extraPad)
+                            } else other
+                            rect.overlaps(padded)
+                        }
+                    ) return false
+                    return true
+                }
+
                 allDisplays = if (showAllDisplays) {
-                    val rightRawX = if (rb >= ORB_SIZE + 4f) w - rb + (rb - ORB_SIZE) * 0.5f else w - EDGE_PAD - ORB_SIZE
-                    val leftRawX = if (lb >= ORB_SIZE + 4f) (lb - ORB_SIZE) * 0.5f else EDGE_PAD
-                    val topY = maxOf(top, TOP_PAD)
-                    val rightCand = resolveOrbOrigin(rightRawX, topY, w, h, bottom, cutout)
-                    val leftCand = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout)
-                    val rightLowerCand = resolveOrbOrigin(rightCand.x, rightCand.y + ORB_SIZE + 46f, w, h, bottom, cutout)
-                    fun isClear(origin: Offset): Boolean {
-                        val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + ORB_SIZE)
-                        if (rect.overlaps(foldFrame)) return false
-                        if (!folded && rect.overlaps(barFrame)) return false
-                        if (cutout != null && rect.overlaps(cutout)) return false
-                        return true
-                    }
+                    val rightCand = resolveOrbOrigin(rightRawX, topY, w, h, bottom, cutout, tabH)
+                    val leftCand = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout, tabH)
+                    val rightLowerCand = resolveOrbOrigin(rightCand.x, rightCand.y + tabH + 46f, w, h, bottom, cutout, tabH)
+                    val rightInwardTop = resolveOrbOrigin(rightInwardX, topY, w, h, bottom, cutout, tabH)
                     val chosen = when {
-                        !avoidTopTrailing && isClear(rightCand) -> rightCand
-                        isClear(leftCand) -> leftCand
-                        isClear(rightLowerCand) -> rightLowerCand
-                        isClear(rightCand) -> rightCand
+                        !avoidTopTrailing && isClearOfDock(rightCand, tabH) -> rightCand
+                        isClearOfDock(rightLowerCand, tabH) -> rightLowerCand
+                        isClearOfDock(leftCand, tabH) -> leftCand
+                        isClearOfDock(rightInwardTop, tabH) -> rightInwardTop
+                        isClearOfDock(rightCand, tabH) -> rightCand
                         else -> {
                             val clearY = maxOf(foldFrame.bottom, if (folded) foldFrame.bottom else barFrame.bottom) + 6f
-                            val belowFold = resolveOrbOrigin(rightCand.x, clearY, w, h, bottom, cutout)
-                            if (isClear(belowFold)) {
+                            val belowFold = resolveOrbOrigin(rightCand.x, clearY, w, h, bottom, cutout, tabH)
+                            if (isClearOfDock(belowFold, tabH)) {
                                 belowFold
                             } else {
-                                val bottomRight = resolveOrbOrigin(rightCand.x, bounds.maxY, w, h, bottom, cutout)
-                                if (isClear(bottomRight)) bottomRight else resolveOrbOrigin(leftCand.x, bounds.maxY, w, h, bottom, cutout)
+                                val bottomRight = resolveOrbOrigin(rightCand.x, bounds.maxY, w, h, bottom, cutout, tabH)
+                                if (isClearOfDock(bottomRight, tabH)) bottomRight else resolveOrbOrigin(leftCand.x, bounds.maxY, w, h, bottom, cutout, tabH)
                             }
                         }
                     }
-                    Rect(chosen.x, chosen.y, chosen.x + ORB_SIZE, chosen.y + ORB_SIZE)
+                    Rect(chosen.x, chosen.y, chosen.x + ORB_SIZE, chosen.y + tabH)
                 } else {
                     null
                 }
+
+                val usedAfterAll = listOfNotNull(allDisplays)
+                fun pickSpot(rawCandidates: List<Pair<Offset, Boolean>>, itemH: Float, extra: List<Rect>, extraPad: Float): Rect? {
+                    val b = orbBounds(w, h, bottom, itemH)
+                    for ((raw, resolveCutout) in rawCandidates) {
+                        val clamped = Offset(raw.x.coerceIn(b.minX, b.maxX), raw.y.coerceIn(b.minY, b.maxY))
+                        val p = if (resolveCutout) resolveOrbOrigin(raw.x, raw.y, w, h, bottom, cutout, itemH) else clamped
+                        if (!resolveCutout && (kotlin.math.abs(p.x - raw.x) > 0.5f || kotlin.math.abs(p.y - raw.y) > 0.5f)) {
+                            continue
+                        }
+                        if (isClearOfDock(p, itemH, extra, extraPad)) {
+                            return Rect(p.x, p.y, p.x + ORB_SIZE, p.y + itemH)
+                        }
+                    }
+                    return null
+                }
+
+                val cutoutLeftX = if (cutout != null && cutout.left >= w * 0.5f) cutout.left - 6f - ORB_SIZE else null
+                val rotFrame: Rect = if (allDisplays != null) {
+                    val pass1 = buildList {
+                        add(Offset(allDisplays.left, allDisplays.bottom + 10f) to false)
+                        add(Offset(allDisplays.left, allDisplays.bottom + 8f) to false)
+                        if (cutoutLeftX != null) add(Offset(cutoutLeftX, allDisplays.bottom + 10f) to false)
+                        add(Offset(rightInwardX, allDisplays.bottom + 10f) to false)
+                        add(Offset(rightRawX, (cutout?.bottom ?: (allDisplays.bottom + 10f)) + 8f) to false)
+                        add(Offset(rightInwardX, topY) to false)
+                        add(Offset(rightRawX, topY) to true)
+                    }
+                    val pass2 = buildList {
+                        add(Offset(allDisplays.left, allDisplays.bottom + 6f) to false)
+                        if (cutoutLeftX != null) add(Offset(cutoutLeftX, allDisplays.bottom + 8f) to false)
+                        add(Offset(rightInwardX, topY) to true)
+                        add(Offset(rightInwardX, circleBounds.maxY) to true)
+                        add(Offset(leftRawX, topY) to true)
+                        add(Offset(leftRawX, circleBounds.maxY) to true)
+                    }
+                    pickSpot(pass1, ORB_SIZE, usedAfterAll, 6f)
+                        ?: pickSpot(pass2, ORB_SIZE, usedAfterAll, 0f)
+                        ?: run {
+                            val fb = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout, ORB_SIZE)
+                            Rect(fb.x, fb.y, fb.x + ORB_SIZE, fb.y + ORB_SIZE)
+                        }
+                } else {
+                    val singleCandidates = listOf(
+                        Offset(rightRawX, if (avoidTopTrailing) topY + ORB_SIZE + 16f else topY) to false,
+                        Offset(rightRawX, topY) to false,
+                        Offset(rightInwardX, topY) to false,
+                        Offset(rightRawX, topY) to true,
+                        Offset(rightInwardX, circleBounds.maxY) to true,
+                        Offset(leftRawX, topY) to true,
+                        Offset(leftRawX, circleBounds.maxY) to true
+                    )
+                    pickSpot(singleCandidates, ORB_SIZE, emptyList(), 0f)
+                        ?: run {
+                            val fb = resolveOrbOrigin(rightRawX, topY, w, h, bottom, cutout, ORB_SIZE)
+                            Rect(fb.x, fb.y, fb.x + ORB_SIZE, fb.y + ORB_SIZE)
+                        }
+                }
+                rotateKey = rotFrame
+
+                // Place Keyboard directly above the control tab / expanded 3-button floating capsule.
+                val controlsRect = if (folded) {
+                    foldFrame
+                } else {
+                    Rect(
+                        minOf(foldFrame.left, barFrame.left),
+                        minOf(foldFrame.top, barFrame.top),
+                        maxOf(foldFrame.right, barFrame.right),
+                        maxOf(foldFrame.bottom, barFrame.bottom)
+                    )
+                }
+                val stackSameColumn = !folded && kotlin.math.abs(barFrame.center.x - foldFrame.center.x) <= 8f
+                val primaryTopY = if (stackSameColumn) minOf(foldFrame.top, barFrame.top) else foldFrame.top
+                val inwardX = if (controlsRect.center.x >= w * 0.5f) {
+                    maxOf(circleBounds.minX, controlsRect.left - 8f - ORB_SIZE)
+                } else {
+                    minOf(circleBounds.maxX, controlsRect.right + 8f)
+                }
+                val barAlignedX = (barFrame.center.x - ORB_SIZE * 0.5f).coerceIn(circleBounds.minX, circleBounds.maxX)
+                val kbCandidates = listOf(
+                    Offset(foldFrame.left, primaryTopY - 10f - ORB_SIZE) to false,
+                    Offset(foldFrame.left, foldFrame.top - 10f - ORB_SIZE) to false,
+                    Offset(foldFrame.left, primaryTopY - 6f - ORB_SIZE) to false,
+                    Offset(barAlignedX, barFrame.top - 10f - ORB_SIZE) to false,
+                    Offset(inwardX, primaryTopY) to false,
+                    Offset(inwardX, foldFrame.top) to false,
+                    Offset(inwardX, maxOf(circleBounds.minY, primaryTopY - ORB_SIZE - 6f)) to false,
+                    Offset(foldFrame.left, controlsRect.bottom + 10f) to false,
+                    Offset(rightRawX, circleBounds.maxY) to true,
+                    Offset(rightInwardX, circleBounds.maxY) to true,
+                    Offset(rightInwardX, circleBounds.minY + (circleBounds.maxY - circleBounds.minY) * 0.5f) to true,
+                    Offset(leftRawX, circleBounds.maxY) to true,
+                    Offset(leftRawX, topY) to true
+                )
+                keyboardKey = pickSpot(kbCandidates, ORB_SIZE, usedAfterAll + rotFrame, 0f)
+                    ?: run {
+                        val fb = resolveOrbOrigin(leftRawX, circleBounds.maxY, w, h, bottom, cutout, ORB_SIZE)
+                        Rect(fb.x, fb.y, fb.x + ORB_SIZE, fb.y + ORB_SIZE)
+                    }
             }
         }
     }
 
-    /** Exact frame of slot [index] (0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard) inside [bar]. */
+    /** Exact frame of slot [index] inside [bar]:
+     * - Landscape (3 slots): 0=Display, 1=Controls, 2=Input.
+     * - Portrait (5 slots): 0=Display, 1=Rotate, 2=Controls, 3=Input, 4=Keyboard. */
     fun barItemRect(index: Int, landscape: Boolean): Rect? {
         val b = bar ?: return null
-        if (index !in 0..4) return null
+        val count = if (landscape) 3 else 5
+        if (index !in 0 until count) return null
         val left = if (landscape) b.left else b.left + 4f
         val right = if (landscape) b.right else b.right - 4f
         val top = if (landscape) b.top + 4f else b.top
@@ -249,10 +381,10 @@ internal class DockLayout(
         val h = bottom - top
         if (w <= 0f || h <= 0f) return null
         return if (landscape) {
-            val slotH = h / 5f
+            val slotH = h / count.toFloat()
             Rect(left, top + index * slotH, right, top + (index + 1) * slotH)
         } else {
-            val slotW = w / 5f
+            val slotW = w / count.toFloat()
             Rect(left + index * slotW, top, left + (index + 1) * slotW, bottom)
         }
     }
@@ -268,14 +400,20 @@ internal class DockLayout(
         const val TOP_PAD = 8f
         const val GAP = 8f
 
-        fun orbBounds(width: Float, height: Float, bottom: Float): OrbBounds {
+        fun landscapeTabHeight(height: Float): Float = when {
+            height >= 420f -> 68f
+            height >= 385f -> 60f
+            else -> 54f
+        }
+
+        fun orbBounds(width: Float, height: Float, bottom: Float, orbHeight: Float = ORB_SIZE): OrbBounds {
             val w = width.coerceAtLeast(1f)
             val h = height.coerceAtLeast(1f)
             val bottomPad = if (bottom > 0f) 10f else 8f
             val minX = EDGE_PAD
             val maxX = maxOf(minX, w - EDGE_PAD - ORB_SIZE)
             val minY = TOP_PAD
-            val maxY = maxOf(minY, h - bottomPad - ORB_SIZE)
+            val maxY = maxOf(minY, h - bottomPad - orbHeight)
             return OrbBounds(minX, maxX, minY, maxY)
         }
 
@@ -316,17 +454,18 @@ internal class DockLayout(
             width: Float,
             height: Float,
             bottom: Float,
-            cutoutRect: Rect?
+            cutoutRect: Rect?,
+            orbHeight: Float = ORB_SIZE
         ): Offset {
-            val bounds = orbBounds(width, height, bottom)
+            val bounds = orbBounds(width, height, bottom, orbHeight)
             val cx = rawX.coerceIn(bounds.minX, bounds.maxX)
             val cy = rawY.coerceIn(bounds.minY, bounds.maxY)
             if (cutoutRect == null) return Offset(cx, cy)
-            val orbRect = Rect(cx, cy, cx + ORB_SIZE, cy + ORB_SIZE)
+            val orbRect = Rect(cx, cy, cx + ORB_SIZE, cy + orbHeight)
             if (!orbRect.overlaps(cutoutRect)) return Offset(cx, cy)
 
             val candidates = mutableListOf<Offset>()
-            val aboveY = cutoutRect.top - 6f - ORB_SIZE
+            val aboveY = cutoutRect.top - 6f - orbHeight
             if (aboveY >= bounds.minY) candidates.add(Offset(cx, aboveY))
             val belowY = cutoutRect.bottom + 6f
             if (belowY <= bounds.maxY) candidates.add(Offset(cx, belowY))
@@ -339,8 +478,8 @@ internal class DockLayout(
         }
 
         /** Snaps a projected release origin magnetically to the nearest symmetric black bezel (left/right)
-         * or top/bottom edge (when released near the center top/bottom), settling cleanly into the bezel
-         * pocket above or below a camera cutout when applicable. */
+         * or top/bottom edge (when released near the center top/bottom), settling cleanly around any
+         * camera cutout and fixed right-column controls ([avoidRects]) using full [orbHeight]. */
         fun snapOrbOrigin(
             projectedX: Float,
             projectedY: Float,
@@ -349,16 +488,22 @@ internal class DockLayout(
             bottom: Float,
             leftBezel: Float,
             rightBezel: Float,
-            cutoutRect: Rect?
+            cutoutRect: Rect?,
+            orbHeight: Float = ORB_SIZE,
+            avoidRects: List<Rect> = emptyList()
         ): Offset {
             val w = width.coerceAtLeast(1f)
-            val bounds = orbBounds(w, height, bottom)
-            val leftDockX = if (leftBezel >= ORB_SIZE + 4f) (leftBezel - ORB_SIZE) * 0.5f else EDGE_PAD
-            val rightDockX = if (rightBezel >= ORB_SIZE + 4f) {
-                w - rightBezel + (rightBezel - ORB_SIZE) * 0.5f
-            } else {
-                bounds.maxX
-            }
+            val bounds = orbBounds(w, height, bottom, orbHeight)
+            val leftColMidX = maxOf(
+                EDGE_PAD + LANDSCAPE_BAR_WIDTH * 0.5f,
+                if (leftBezel >= LANDSCAPE_BAR_WIDTH) leftBezel * 0.5f else EDGE_PAD + LANDSCAPE_BAR_WIDTH * 0.5f
+            )
+            val rightColMidX = minOf(
+                w - EDGE_PAD - LANDSCAPE_BAR_WIDTH * 0.5f,
+                if (rightBezel >= LANDSCAPE_BAR_WIDTH) w - rightBezel * 0.5f else w - EDGE_PAD - LANDSCAPE_BAR_WIDTH * 0.5f
+            )
+            val leftDockX = leftColMidX - ORB_SIZE * 0.5f
+            val rightDockX = rightColMidX - ORB_SIZE * 0.5f
             val topDockY = bounds.minY
             val bottomDockY = bounds.maxY
             val px = projectedX.coerceIn(bounds.minX, bounds.maxX)
@@ -377,8 +522,8 @@ internal class DockLayout(
                 snapY = py
             }
 
-            if (cutoutRect != null && Rect(snapX, snapY, snapX + ORB_SIZE, snapY + ORB_SIZE).overlaps(cutoutRect)) {
-                val aboveY = cutoutRect.top - 6f - ORB_SIZE
+            if (cutoutRect != null && Rect(snapX, snapY, snapX + ORB_SIZE, snapY + orbHeight).overlaps(cutoutRect)) {
+                val aboveY = cutoutRect.top - 6f - orbHeight
                 val belowY = cutoutRect.bottom + 6f
                 val canAbove = aboveY >= bounds.minY
                 val canBelow = belowY <= bounds.maxY
@@ -389,7 +534,55 @@ internal class DockLayout(
                     else -> snapY
                 }
             }
-            return resolveOrbOrigin(snapX, snapY, w, height, bottom, cutoutRect)
+            val resolved = resolveOrbOrigin(snapX, snapY, w, height, bottom, cutoutRect, orbHeight)
+            if (avoidRects.isEmpty()) return resolved
+
+            fun hitsAvoid(origin: Offset, pad: Float): Boolean {
+                val rect = Rect(origin.x, origin.y, origin.x + ORB_SIZE, origin.y + orbHeight)
+                return avoidRects.any { other ->
+                    val padded = if (pad > 0f) Rect(other.left - pad, other.top - pad, other.right + pad, other.bottom + pad) else other
+                    rect.overlaps(padded)
+                }
+            }
+            if (!hitsAvoid(resolved, 6f)) return resolved
+
+            val resMidX = resolved.x + ORB_SIZE * 0.5f
+            val sameCol = avoidRects.filter { kotlin.math.abs(it.center.x - resMidX) <= ORB_SIZE + 12f }
+            val unionMinY = (if (sameCol.isNotEmpty()) sameCol else avoidRects).minOf { it.top }
+            val unionMaxY = (if (sameCol.isNotEmpty()) sameCol else avoidRects).maxOf { it.bottom }
+            val belowUnion = Offset(resolved.x, unionMaxY + 10f)
+            val aboveUnion = Offset(resolved.x, unionMinY - 10f - orbHeight)
+            val oppositeDockX = if (kotlin.math.abs(resolved.x - leftDockX) <= kotlin.math.abs(resolved.x - rightDockX)) rightDockX else leftDockX
+
+            val orderedNear = if (kotlin.math.abs(belowUnion.y - py) <= kotlin.math.abs(aboveUnion.y - py)) {
+                listOf(belowUnion, aboveUnion)
+            } else {
+                listOf(aboveUnion, belowUnion)
+            }
+            val candidates = orderedNear + listOf(
+                Offset(resolved.x, (cutoutRect?.bottom ?: unionMaxY) + 6f),
+                Offset(resolved.x, (cutoutRect?.top ?: unionMinY) - 6f - orbHeight),
+                Offset(resolved.x, bounds.maxY),
+                Offset(oppositeDockX, py),
+                Offset(oppositeDockX, bounds.maxY)
+            )
+            for (raw in candidates) {
+                val clampedX = raw.x.coerceIn(bounds.minX, bounds.maxX)
+                val clampedY = raw.y.coerceIn(bounds.minY, bounds.maxY)
+                if (kotlin.math.abs(clampedX - raw.x) > 0.5f || kotlin.math.abs(clampedY - raw.y) > 0.5f) {
+                    val adj = resolveOrbOrigin(clampedX, clampedY, w, height, bottom, cutoutRect, orbHeight)
+                    val rect = Rect(adj.x, adj.y, adj.x + ORB_SIZE, adj.y + orbHeight)
+                    if ((cutoutRect == null || !rect.overlaps(cutoutRect)) && !hitsAvoid(adj, 4f)) {
+                        return adj
+                    }
+                    continue
+                }
+                val candRect = Rect(clampedX, clampedY, clampedX + ORB_SIZE, clampedY + orbHeight)
+                if ((cutoutRect == null || !candRect.overlaps(cutoutRect)) && !hitsAvoid(Offset(clampedX, clampedY), 4f)) {
+                    return Offset(clampedX, clampedY)
+                }
+            }
+            return resolved
         }
     }
 }

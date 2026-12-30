@@ -1856,6 +1856,31 @@ impl<B: CoreMediaBackend> CoreHostServer<B> {
                         }
                         Err(err) => {
                             eprintln!("[FastDesk Core] set_display failed: {err}");
+                            let cur_spec = {
+                                let ag = self.active.lock().await;
+                                ag.as_ref()
+                                    .filter(|s| s.session_id == session_id)
+                                    .map(|s| s.spec.clone())
+                            };
+                            let displays = self.backend.list_displays();
+                            let active_id = encoder.active_display_id();
+                            if let Some(sp) = cur_spec {
+                                let mut w = ctrl_send_arc.lock().await;
+                                let _ = write_json_frame(
+                                    &mut *w,
+                                    &ControlMessage::DisplayChanged {
+                                        width: sp.width,
+                                        height: sp.height,
+                                        fps: sp.fps,
+                                        virtual_display: sp.display_mode.uses_virtual_display(),
+                                        display_mode: sp.display_mode,
+                                        dpi_percent: sp.dpi_percent,
+                                        active_display_id: active_id,
+                                        displays,
+                                    },
+                                )
+                                .await;
+                            }
                         }
                     }
                 }

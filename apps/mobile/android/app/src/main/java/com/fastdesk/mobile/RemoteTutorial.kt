@@ -700,7 +700,7 @@ private fun liveTargets(
         TutorialStep.MODE_TRACKPAD_SWITCH, TutorialStep.MODE_FULL_SWITCH -> when {
             ctx.panel == StreamPanel.INPUT -> panelTarget(isDisplay = false, isInput = true)
             landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
-            else -> rectTarget("dock.input", dock.barItemRect(3, landscape))
+            else -> rectTarget("dock.input", dock.barItemRect(if (landscape) 2 else 3, landscape))
         }
         TutorialStep.ROTATE_LANDSCAPE -> if (landscape) emptyList() else rectTarget("dock.rotate", dock.barItemRect(1, false))
         TutorialStep.LANDSCAPE_LEFT_KEY -> if (!landscape) emptyList() else listOf(TutorialTarget(m["bezel.leftKey"] ?: dock.leftKey ?: Rect(0f, 0f, maxOf(44f, dock.leftBezel), h * 0.5f), 10f, slotOffset = -10f))
@@ -716,7 +716,7 @@ private fun liveTargets(
         TutorialStep.CONTROL_CENTER -> when {
             ctx.panel == StreamPanel.CONTROLS -> panelTarget(isDisplay = false, isInput = false)
             landscape && ctx.dockFolded -> circleTarget("dock.orb", dock.fold)
-            else -> circleTarget("dock.controls", dock.barItemRect(2, landscape))
+            else -> circleTarget("dock.controls", dock.barItemRect(if (landscape) 1 else 2, landscape))
         }
         TutorialStep.ORB_DISPLAYS_AND_DONE -> when {
             (m["dock.allDisplays"] ?: dock.allDisplays) != null -> circleTarget("dock.allDisplays", dock.allDisplays)

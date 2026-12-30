@@ -24,6 +24,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -56,6 +58,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -69,6 +72,7 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -427,8 +431,8 @@ fun StreamScreen(
 
     var panel by remember { mutableStateOf<StreamPanel?>(null) }
     var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
-    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
-    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.v2.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.v2.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
     var dockOrbDragX by remember { mutableFloatStateOf(0f) }
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
@@ -2935,7 +2939,7 @@ fun StreamScreen(
                         .size(all.width.dp, all.height.dp)
                         .zIndex(20f)
                         .onGloballyPositioned { recordAnchor("dock.allDisplays", it) }
-                        .remoteSurface(CircleShape)
+                        .remoteSurface(RoundedCornerShape(50))
                         .clickable(role = Role.Button) {
                             rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             releaseTouches()
@@ -2967,10 +2971,83 @@ fun StreamScreen(
                     )
                 }
             }
+            if (landscape && pictureReady && panel == null && overview == null) {
+                dock.rotateKey?.let { rot ->
+                    val label = words("旋转", "Rotate")
+                    val rotX by animateDpAsState(
+                        targetValue = rot.left.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "rotateX"
+                    )
+                    val rotY by animateDpAsState(
+                        targetValue = rot.top.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "rotateY"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(AbsoluteAlignment.TopLeft)
+                            .offset(x = rotX, y = rotY)
+                            .size(rot.width.dp, rot.height.dp)
+                            .zIndex(20f)
+                            .onGloballyPositioned { recordAnchor("dock.rotate", it) }
+                            .remoteSurface(CircleShape)
+                            .clickable(role = Role.Button) {
+                                rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                rotate()
+                            }
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.RotateRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp).offset(x = 0.5.dp, y = (-0.5).dp)
+                        )
+                    }
+                }
+                dock.keyboardKey?.let { kb ->
+                    val label = words("键盘", "Keyboard")
+                    val kbX by animateDpAsState(
+                        targetValue = kb.left.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "keyboardX"
+                    )
+                    val kbY by animateDpAsState(
+                        targetValue = kb.top.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "keyboardY"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(AbsoluteAlignment.TopLeft)
+                            .offset(x = kbX, y = kbY)
+                            .size(kb.width.dp, kb.height.dp)
+                            .zIndex(20f)
+                            .onGloballyPositioned { recordAnchor("dock.keyboard", it) }
+                            .remoteSurface(CircleShape)
+                            .clickable(role = Role.Button) {
+                                rootView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                latestToggleSystemKeyboard()
+                            }
+                            .semantics { contentDescription = label },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Outlined.Keyboard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
             val expandedDock = dockFor(folded = false, typing = keyboardVisible)
             StreamControls(
                 dock = dock,
                 expandedDock = expandedDock,
+                avoidRects = listOfNotNull(allDisplaysRect, dock.rotateKey),
                 rootSizePx = rootSizePx,
                 bottomDp = indicator,
                 landscape = landscape,
@@ -2991,8 +3068,8 @@ fun StreamScreen(
                     dockOrbDragY = 0f
                     dockOrbDragging = false
                     prefs.edit()
-                        .putFloat("remote.dock.orb.x", fx)
-                        .putFloat("remote.dock.orb.y", fy)
+                        .putFloat("remote.dock.orb.v2.x", fx)
+                        .putFloat("remote.dock.orb.v2.y", fy)
                         .apply()
                 },
                 onOrbDragCancel = {
@@ -3400,6 +3477,7 @@ private fun CopyButton(finger: Offset, canvas: android.graphics.Rect, modifier: 
 private fun BoxScope.StreamControls(
     dock: DockLayout,
     expandedDock: DockLayout,
+    avoidRects: List<Rect> = emptyList(),
     rootSizePx: IntSize,
     bottomDp: Float,
     landscape: Boolean,
@@ -3483,7 +3561,9 @@ private fun BoxScope.StreamControls(
         if (foldArea != null) {
             val wDp = rootSizePx.width / density.density
             val hDp = rootSizePx.height / density.density
-            val bounds = DockLayout.orbBounds(wDp, hDp, bottomDp)
+            val orbW = foldArea.width
+            val orbH = foldArea.height
+            val bounds = DockLayout.orbBounds(wDp, hDp, bottomDp, orbH)
             val spanX = (bounds.maxX - bounds.minX).coerceAtLeast(1f)
             val spanY = (bounds.maxY - bounds.minY).coerceAtLeast(1f)
             val baseX = foldArea.left
@@ -3506,10 +3586,13 @@ private fun BoxScope.StreamControls(
             val handleLabel = if (folded) words("展开控制栏", "Show the controls") else words("收起控制栏", "Hide the controls")
             val latestBaseX by rememberUpdatedState(baseX)
             val latestBaseY by rememberUpdatedState(baseY)
+            val latestFoldHeight by rememberUpdatedState(orbH)
+            val latestAvoidRects by rememberUpdatedState(avoidRects)
             val latestLeftBezel by rememberUpdatedState(expandedDock.leftBezel)
             val latestRightBezel by rememberUpdatedState(expandedDock.rightBezel)
             val latestCutout by rememberUpdatedState(expandedDock.cutoutRect)
-            // Single persistent 44dp circle serves as both draggable orb and stationary collapse button.
+            val capsuleShape = RoundedCornerShape(50)
+            // Single persistent tall Glacier light-blue capsule serves as both draggable handle and stationary collapse button.
             Box(
                 modifier = Modifier
                     .align(AbsoluteAlignment.TopLeft)
@@ -3520,16 +3603,22 @@ private fun BoxScope.StreamControls(
                         )
                     }
                     .graphicsLayer {
-                        val s = if (isDragging) 1.10f else 1f
+                        val s = if (isDragging) 1.08f else 1f
                         scaleX = s
                         scaleY = s
-                        shadowElevation = (if (isDragging) 10.dp else 4.dp).toPx()
-                        shape = CircleShape
+                        shadowElevation = (if (isDragging) 12.dp else 6.dp).toPx()
+                        shape = capsuleShape
                     }
-                    .size(DockLayout.ORB_SIZE.dp)
+                    .size(orbW.dp, orbH.dp)
                     .onGloballyPositioned { onAnchor("dock.orb", it) }
-                    .clip(CircleShape)
-                    .remoteSurface(CircleShape)
+                    .clip(capsuleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0x8872C6FF), Color(0x6248A8F8))
+                        ),
+                        capsuleShape
+                    )
+                    .border(1.dp, Color(0xCCADE0FF), capsuleShape)
                     .pointerInput(rootSizePx, bottomDp, folded) {
                         if (!folded) return@pointerInput
                         var accumX = 0f
@@ -3557,7 +3646,9 @@ private fun BoxScope.StreamControls(
                                     bottom = bottomDp,
                                     leftBezel = latestLeftBezel,
                                     rightBezel = latestRightBezel,
-                                    cutoutRect = latestCutout
+                                    cutoutRect = latestCutout,
+                                    orbHeight = latestFoldHeight,
+                                    avoidRects = latestAvoidRects
                                 )
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 onOrbDragEnd(
@@ -3597,7 +3688,7 @@ private fun BoxScope.StreamControls(
                         if (isFolded) Icons.Outlined.Tune else collapseIcon,
                         contentDescription = null,
                         modifier = Modifier.size(if (isFolded) 20.dp else 24.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = Color.White
                     )
                 }
             }
