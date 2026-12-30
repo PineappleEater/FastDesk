@@ -26,9 +26,9 @@ struct DockLayout {
     let panel: CGRect
     /// Convenient corner button opening the All Displays overview when multiple displays are enabled.
     let allDisplays: CGRect?
-    /// Landscape bottom-left corner quick button to rotate back to portrait.
+    /// Landscape quick button placed below `allDisplays` (with anti-misclick gap) to rotate back to portrait.
     let rotateKey: CGRect?
-    /// Landscape bottom-right corner quick button to toggle the software keyboard.
+    /// Landscape quick button placed directly above the control orb / expanded 3-button bar.
     let keyboardKey: CGRect?
     /// Camera / Dynamic Island / notch exclusion rect in landscape, if present.
     let cutoutRect: CGRect?
@@ -236,12 +236,15 @@ struct DockLayout {
         let barW = Self.landscapeBarWidth
         let bottomPad: CGFloat = bottom > 0 ? 10 : 8
         let usableH = max(1, h - Self.topPad - bottomPad - orb - Self.collapseGap)
-        // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live at the bottom corners.
-        let preferredBarH = min(max(144, h * 0.38), 160)
-        let barH = usableH >= 144 ? min(preferredBarH, usableH) : max(120, usableH)
-        let totalH = orb + Self.collapseGap + barH
+        // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live in the right column.
+        let preferredBarH = min(max(132, h * 0.36), 156)
+        let barH = usableH >= 132 ? min(preferredBarH, usableH) : max(116, usableH)
 
+        let rightRawX = rb >= orb + 4 ? (w - rb + (rb - orb) * 0.5) : (w - Self.edgePad - orb)
+        let leftRawX = lb >= orb + 4 ? (lb - orb) * 0.5 : Self.edgePad
+        let topY = max(top, Self.topPad)
         let bounds = Self.orbBounds(in: all.size, bottom: bottom)
+        let rightInwardX = max(bounds.minX, rightRawX - orb - 10)
         let rawOrbX: CGFloat
         let rawOrbY: CGFloat
         if let fx = orbXFraction, let fy = orbYFraction {
@@ -250,13 +253,9 @@ struct DockLayout {
             rawOrbX = bounds.minX + (bounds.maxX - bounds.minX) * clampedFx
             rawOrbY = bounds.minY + (bounds.maxY - bounds.minY) * clampedFy
         } else {
-            rawOrbX = lb >= orb + 4 ? (lb - orb) * 0.5 : Self.edgePad
-            let centeredTop = max(bounds.minY, (h - totalH) * 0.5)
-            if let cutout, cutout.minX < w * 0.5 {
-                rawOrbY = max(bounds.minY, min(centeredTop, cutout.minY - 8 - orb))
-            } else {
-                rawOrbY = min(centeredTop, max(bounds.minY, h * 0.5 - orb - 10))
-            }
+            // Default all landscape controls to the right edge with the orb anchored bottom-right.
+            rawOrbX = rightRawX
+            rawOrbY = bounds.maxY
         }
         let orbOrigin = Self.resolveOrbOrigin(rawX: rawOrbX, rawY: rawOrbY, in: all.size, bottom: bottom,
                                               cutoutRect: cutout)
@@ -315,15 +314,19 @@ struct DockLayout {
         fold = foldFrame
         bar = folded ? nil : barFrame
 
-        let rightRawX = rb >= orb + 4 ? (w - rb + (rb - orb) * 0.5) : (w - Self.edgePad - orb)
-        let leftRawX = lb >= orb + 4 ? (lb - orb) * 0.5 : Self.edgePad
-        let topY = max(top, Self.topPad)
-        let isClearOfDock: (CGPoint, [CGRect]) -> Bool = { origin, extra in
+        let isClearOfDock: (CGPoint, [CGRect], CGFloat) -> Bool = { origin, extra, extraPad in
             let rect = CGRect(x: origin.x, y: origin.y, width: orb, height: orb)
+            if rect.minX < bounds.minX - 0.5 || rect.maxX > bounds.maxX + orb + 0.5
+                || rect.minY < bounds.minY - 0.5 || rect.maxY > bounds.maxY + orb + 0.5 {
+                return false
+            }
             if rect.intersects(foldFrame) { return false }
             if !folded && rect.intersects(barFrame) { return false }
             if let cutout, rect.intersects(cutout) { return false }
-            for other in extra where rect.intersects(other) { return false }
+            for other in extra {
+                let padded = extraPad > 0 ? other.insetBy(dx: -extraPad, dy: -extraPad) : other
+                if rect.intersects(padded) { return false }
+            }
             return true
         }
 
@@ -332,23 +335,27 @@ struct DockLayout {
             let leftCand = Self.resolveOrbOrigin(rawX: leftRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout)
             let rightLowerCand = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: rightCand.y + orb + 46,
                                                        in: all.size, bottom: bottom, cutoutRect: cutout)
+            let rightInwardTop = Self.resolveOrbOrigin(rawX: rightInwardX, rawY: topY,
+                                                       in: all.size, bottom: bottom, cutoutRect: cutout)
             let chosen: CGPoint
-            if !avoidTopTrailing && isClearOfDock(rightCand, []) {
+            if !avoidTopTrailing && isClearOfDock(rightCand, [], 0) {
                 chosen = rightCand
-            } else if isClearOfDock(leftCand, []) {
-                chosen = leftCand
-            } else if isClearOfDock(rightLowerCand, []) {
+            } else if isClearOfDock(rightLowerCand, [], 0) {
                 chosen = rightLowerCand
-            } else if isClearOfDock(rightCand, []) {
+            } else if isClearOfDock(leftCand, [], 0) {
+                chosen = leftCand
+            } else if isClearOfDock(rightInwardTop, [], 0) {
+                chosen = rightInwardTop
+            } else if isClearOfDock(rightCand, [], 0) {
                 chosen = rightCand
             } else {
                 let clearY = max(foldFrame.maxY, folded ? foldFrame.maxY : barFrame.maxY) + 6
                 let belowFold = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: clearY, in: all.size, bottom: bottom, cutoutRect: cutout)
-                if isClearOfDock(belowFold, []) {
+                if isClearOfDock(belowFold, [], 0) {
                     chosen = belowFold
                 } else {
                     let bottomRight = Self.resolveOrbOrigin(rawX: rightCand.x, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
-                    chosen = isClearOfDock(bottomRight, []) ? bottomRight : Self.resolveOrbOrigin(rawX: leftCand.x, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                    chosen = isClearOfDock(bottomRight, [], 0) ? bottomRight : Self.resolveOrbOrigin(rawX: leftCand.x, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
                 }
             }
             allDisplays = CGRect(x: chosen.x, y: chosen.y, width: orb, height: orb)
@@ -357,35 +364,104 @@ struct DockLayout {
         }
 
         let usedAfterAll: [CGRect] = allDisplays.map { [$0] } ?? []
-        let pickCorner: ([CGPoint], [CGRect]) -> CGRect = { rawCandidates, extra in
-            for raw in rawCandidates {
-                let p = Self.resolveOrbOrigin(rawX: raw.x, rawY: raw.y, in: all.size, bottom: bottom, cutoutRect: cutout)
-                if isClearOfDock(p, extra) {
+        let pickSpot: ([(CGPoint, Bool)], [CGRect], CGFloat) -> CGRect? = { rawCandidates, extra, extraPad in
+            for (raw, resolveCutout) in rawCandidates {
+                let clamped = CGPoint(x: min(max(raw.x, bounds.minX), bounds.maxX),
+                                      y: min(max(raw.y, bounds.minY), bounds.maxY))
+                let p = resolveCutout
+                    ? Self.resolveOrbOrigin(rawX: raw.x, rawY: raw.y, in: all.size, bottom: bottom, cutoutRect: cutout)
+                    : clamped
+                if !resolveCutout && (abs(p.x - raw.x) > 0.5 || abs(p.y - raw.y) > 0.5) {
+                    continue
+                }
+                if isClearOfDock(p, extra, extraPad) {
                     return CGRect(x: p.x, y: p.y, width: orb, height: orb)
                 }
             }
-            let fallback = Self.resolveOrbOrigin(rawX: rawCandidates[0].x, rawY: rawCandidates[0].y, in: all.size, bottom: bottom, cutoutRect: cutout)
-            return CGRect(x: fallback.x, y: fallback.y, width: orb, height: orb)
+            return nil
         }
 
-        let rotFrame = pickCorner([
-            CGPoint(x: leftRawX, y: bounds.maxY),
-            CGPoint(x: leftRawX, y: max(bounds.minY, bounds.maxY - orb - 10)),
-            CGPoint(x: leftRawX, y: topY),
-            CGPoint(x: rightRawX, y: bounds.maxY),
-            CGPoint(x: rightRawX, y: topY),
-            CGPoint(x: leftRawX + orb + 10, y: bounds.maxY),
-        ], usedAfterAll)
+        let antiMisclickGap: CGFloat = h >= 420 ? 28 : (h >= 385 ? 24 : 20)
+        let cutoutLeftX: CGFloat? = (cutout != nil && cutout!.minX >= w * 0.5) ? (cutout!.minX - 6 - orb) : nil
+        let rotFrame: CGRect
+        if let allRect = allDisplays {
+            var pass1: [(CGPoint, Bool)] = [
+                (CGPoint(x: allRect.minX, y: allRect.maxY + antiMisclickGap), false),
+                (CGPoint(x: allRect.minX, y: allRect.maxY + 16), false),
+            ]
+            if let cx = cutoutLeftX {
+                pass1.append((CGPoint(x: cx, y: allRect.maxY + antiMisclickGap), false))
+            }
+            pass1.append((CGPoint(x: rightInwardX, y: allRect.maxY + antiMisclickGap), false))
+            pass1.append((CGPoint(x: rightRawX, y: (cutout?.maxY ?? (allRect.maxY + antiMisclickGap)) + 8), false))
+            pass1.append((CGPoint(x: rightInwardX, y: topY), false))
+            pass1.append((CGPoint(x: rightRawX, y: topY), true))
+
+            var pass2: [(CGPoint, Bool)] = [
+                (CGPoint(x: allRect.minX, y: allRect.maxY + 8), false),
+            ]
+            if let cx = cutoutLeftX {
+                pass2.append((CGPoint(x: cx, y: allRect.maxY + 12), false))
+            }
+            pass2.append((CGPoint(x: rightInwardX, y: topY), true))
+            pass2.append((CGPoint(x: rightInwardX, y: bounds.maxY), true))
+            pass2.append((CGPoint(x: leftRawX, y: topY), true))
+            pass2.append((CGPoint(x: leftRawX, y: bounds.maxY), true))
+
+            if let hit = pickSpot(pass1, usedAfterAll, 12) ?? pickSpot(pass2, usedAfterAll, 0) {
+                rotFrame = hit
+            } else {
+                let fb = Self.resolveOrbOrigin(rawX: leftRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                rotFrame = CGRect(x: fb.x, y: fb.y, width: orb, height: orb)
+            }
+        } else {
+            let singleCandidates: [(CGPoint, Bool)] = [
+                (CGPoint(x: rightRawX, y: avoidTopTrailing ? (topY + orb + 16) : topY), false),
+                (CGPoint(x: rightRawX, y: topY), false),
+                (CGPoint(x: rightInwardX, y: topY), false),
+                (CGPoint(x: rightRawX, y: topY), true),
+                (CGPoint(x: rightInwardX, y: bounds.maxY), true),
+                (CGPoint(x: leftRawX, y: topY), true),
+                (CGPoint(x: leftRawX, y: bounds.maxY), true),
+            ]
+            if let hit = pickSpot(singleCandidates, [], 0) {
+                rotFrame = hit
+            } else {
+                let fb = Self.resolveOrbOrigin(rawX: rightRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout)
+                rotFrame = CGRect(x: fb.x, y: fb.y, width: orb, height: orb)
+            }
+        }
         rotateKey = rotFrame
 
-        keyboardKey = pickCorner([
-            CGPoint(x: rightRawX, y: bounds.maxY),
-            CGPoint(x: rightRawX, y: max(bounds.minY, bounds.maxY - orb - 10)),
-            CGPoint(x: rightRawX, y: topY),
-            CGPoint(x: leftRawX, y: bounds.maxY),
-            CGPoint(x: leftRawX, y: topY),
-            CGPoint(x: max(bounds.minX, rightRawX - orb - 10), y: bounds.maxY),
-        ], usedAfterAll + [rotFrame])
+        // Place Keyboard directly above the control orb / expanded 3-button floating capsule.
+        let controlsRect = folded ? foldFrame : foldFrame.union(barFrame)
+        let stackSameColumn = !folded && abs(barFrame.midX - foldFrame.midX) <= 8
+        let primaryTopY = stackSameColumn ? min(foldFrame.minY, barFrame.minY) : foldFrame.minY
+        let inwardX = controlsRect.midX >= w * 0.5
+            ? max(bounds.minX, controlsRect.minX - 8 - orb)
+            : min(bounds.maxX, controlsRect.maxX + 8)
+        let barAlignedX = min(max(barFrame.midX - orb * 0.5, bounds.minX), bounds.maxX)
+        let kbCandidates: [(CGPoint, Bool)] = [
+            (CGPoint(x: foldFrame.minX, y: primaryTopY - 10 - orb), false),
+            (CGPoint(x: foldFrame.minX, y: foldFrame.minY - 10 - orb), false),
+            (CGPoint(x: foldFrame.minX, y: primaryTopY - 6 - orb), false),
+            (CGPoint(x: barAlignedX, y: barFrame.minY - 10 - orb), false),
+            (CGPoint(x: inwardX, y: primaryTopY), false),
+            (CGPoint(x: inwardX, y: foldFrame.minY), false),
+            (CGPoint(x: inwardX, y: max(bounds.minY, primaryTopY - orb - 6)), false),
+            (CGPoint(x: foldFrame.minX, y: controlsRect.maxY + 10), false),
+            (CGPoint(x: rightRawX, y: bounds.maxY), true),
+            (CGPoint(x: rightInwardX, y: bounds.maxY), true),
+            (CGPoint(x: rightInwardX, y: bounds.minY + (bounds.maxY - bounds.minY) * 0.5), true),
+            (CGPoint(x: leftRawX, y: bounds.maxY), true),
+            (CGPoint(x: leftRawX, y: topY), true),
+        ]
+        if let hit = pickSpot(kbCandidates, usedAfterAll + [rotFrame], 0) {
+            keyboardKey = hit
+        } else {
+            let fb = Self.resolveOrbOrigin(rawX: leftRawX, rawY: bounds.maxY, in: all.size, bottom: bottom, cutoutRect: cutout)
+            keyboardKey = CGRect(x: fb.x, y: fb.y, width: orb, height: orb)
+        }
     }
 
     /// Exact frame of slot `index` inside `bar`:

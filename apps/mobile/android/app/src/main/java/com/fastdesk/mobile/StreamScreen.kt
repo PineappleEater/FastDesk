@@ -24,6 +24,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -427,8 +429,8 @@ fun StreamScreen(
 
     var panel by remember { mutableStateOf<StreamPanel?>(null) }
     var dockFolded by remember { mutableStateOf(prefs.getBoolean("remote.dock.folded", false)) }
-    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
-    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbXFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.v2.x", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
+    var dockOrbYFraction by remember { mutableFloatStateOf(prefs.getFloat("remote.dock.orb.v2.y", -1f).let { if (it >= 0f) it.coerceIn(0f, 1f) else -1f }) }
     var dockOrbDragX by remember { mutableFloatStateOf(0f) }
     var dockOrbDragY by remember { mutableFloatStateOf(0f) }
     var dockOrbDragging by remember { mutableStateOf(false) }
@@ -2970,10 +2972,20 @@ fun StreamScreen(
             if (landscape && pictureReady && panel == null && overview == null) {
                 dock.rotateKey?.let { rot ->
                     val label = words("旋转", "Rotate")
+                    val rotX by animateDpAsState(
+                        targetValue = rot.left.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "rotateX"
+                    )
+                    val rotY by animateDpAsState(
+                        targetValue = rot.top.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "rotateY"
+                    )
                     Box(
                         modifier = Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = rot.left.dp, y = rot.top.dp)
+                            .offset(x = rotX, y = rotY)
                             .size(rot.width.dp, rot.height.dp)
                             .zIndex(20f)
                             .onGloballyPositioned { recordAnchor("dock.rotate", it) }
@@ -2995,10 +3007,20 @@ fun StreamScreen(
                 }
                 dock.keyboardKey?.let { kb ->
                     val label = words("键盘", "Keyboard")
+                    val kbX by animateDpAsState(
+                        targetValue = kb.left.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "keyboardX"
+                    )
+                    val kbY by animateDpAsState(
+                        targetValue = kb.top.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                        label = "keyboardY"
+                    )
                     Box(
                         modifier = Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = kb.left.dp, y = kb.top.dp)
+                            .offset(x = kbX, y = kbY)
                             .size(kb.width.dp, kb.height.dp)
                             .zIndex(20f)
                             .onGloballyPositioned { recordAnchor("dock.keyboard", it) }
@@ -3043,8 +3065,8 @@ fun StreamScreen(
                     dockOrbDragY = 0f
                     dockOrbDragging = false
                     prefs.edit()
-                        .putFloat("remote.dock.orb.x", fx)
-                        .putFloat("remote.dock.orb.y", fy)
+                        .putFloat("remote.dock.orb.v2.x", fx)
+                        .putFloat("remote.dock.orb.v2.y", fy)
                         .apply()
                 },
                 onOrbDragCancel = {

@@ -233,10 +233,11 @@ enum LayoutTests {
                             for folded in [false, true] {
                                 let d = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
                                                    bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
-                                                   orbXFraction: fx, orbYFraction: fy, folded: folded)
+                                                   orbXFraction: fx, orbYFraction: fy, folded: folded,
+                                                   showAllDisplays: true)
                                 precondition(d.canvas == baseDock.canvas, "\(size) canvas shifted for folded=\(folded) orb=\(String(describing: fx))")
                                 precondition(screen.contains(d.canvas) && screen.contains(d.panel), "\(size)")
-                                let parts = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll, d.rotateKey, d.keyboardKey, d.cutoutRect].compactMap { $0 }
+                                let parts = [d.bar, d.fold, d.leftKey, d.rightKey, d.rightScroll, d.allDisplays, d.rotateKey, d.keyboardKey, d.cutoutRect].compactMap { $0 }
                                 for p in parts {
                                     precondition(screen.contains(p), "\(size) out of bounds: \(p)")
                                 }
@@ -244,15 +245,16 @@ enum LayoutTests {
                                 for a in nonCutout {
                                     precondition(!a.intersects(d.panel), "\(size) overlaps panel: \(a) vs \(d.panel)")
                                 }
-                                let rot = d.rotateKey!, kb = d.keyboardKey!
+                                let rot = d.rotateKey!, kb = d.keyboardKey!, allBtn = d.allDisplays!
                                 precondition(rot.width == 44 && rot.height == 44 && kb.width == 44 && kb.height == 44)
                                 precondition(!rot.intersects(kb), "\(size) rotateKey overlaps keyboardKey: \(rot) vs \(kb)")
-                                precondition(!rot.intersects(d.fold!) && !kb.intersects(d.fold!), "\(size) corner button overlaps fold")
+                                precondition(!rot.intersects(allBtn) && !kb.intersects(allBtn), "\(size) quick button overlaps allDisplays: rot=\(rot) kb=\(kb) all=\(allBtn)")
+                                precondition(!rot.intersects(d.fold!) && !kb.intersects(d.fold!) && !allBtn.intersects(d.fold!), "\(size) corner button overlaps fold")
                                 if let bar = d.bar {
-                                    precondition(!rot.intersects(bar) && !kb.intersects(bar), "\(size) corner button overlaps bar")
+                                    precondition(!rot.intersects(bar) && !kb.intersects(bar) && !allBtn.intersects(bar), "\(size) corner button overlaps bar")
                                 }
                                 if let cutout = d.cutoutRect {
-                                    precondition(!rot.intersects(cutout) && !kb.intersects(cutout), "\(size) corner button overlaps cutout")
+                                    precondition(!rot.intersects(cutout) && !kb.intersects(cutout) && !allBtn.intersects(cutout), "\(size) corner button overlaps cutout")
                                 }
                                 if let scroll = d.rightScroll {
                                     if let key = d.leftKey { precondition(!key.intersects(scroll), "\(size) bezels overlap") }
@@ -270,7 +272,8 @@ enum LayoutTests {
                                     let bar = d.bar!, fold = d.fold!
                                     let foldedMatch = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
                                                                  bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
-                                                                 orbXFraction: fx, orbYFraction: fy, folded: true)
+                                                                 orbXFraction: fx, orbYFraction: fy, folded: true,
+                                                                 showAllDisplays: true)
                                     precondition(fold == foldedMatch.fold, "\(size) fold moved on expand: \(fold) vs \(String(describing: foldedMatch.fold))")
                                     precondition(!bar.intersects(fold), "\(size) bar overlaps fold: \(bar) vs \(fold)")
                                     precondition(bar.height > bar.width && bar.width >= 44 && bar.height <= 165 && bar.height / 3 >= 38, "\(size) bar=\(bar)")
@@ -282,6 +285,40 @@ enum LayoutTests {
                 }
             }
         }
+        // Default right-edge column guarantees: All Displays (top-right), Rotate below with anti-misclick gap,
+        // Control Orb (bottom-right) expanding above when unobstructed, and Keyboard directly above control window.
+        let rightColumnDevices: [(CGSize, CGFloat, CGFloat, CGFloat)] = [
+            (CGSize(width: 956, height: 440), 62, 0, 28),
+            (CGSize(width: 956, height: 440), 0, 62, 28),
+            (CGSize(width: 852, height: 393), 59, 0, 24),
+            (CGSize(width: 852, height: 393), 0, 59, 24),
+            (CGSize(width: 1194, height: 834), 0, 0, 28),
+        ]
+        for (devSize, hl, hr, minGap) in rightColumnDevices {
+            for folded in [true, false] {
+                let d = DockLayout(in: devSize, landscape: true, housingLeft: hl, housingRight: hr,
+                                   bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                   folded: folded, showAllDisplays: true)
+                let allBtn = d.allDisplays!, rot = d.rotateKey!, kb = d.keyboardKey!, fold = d.fold!
+                let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
+                for r in rightControls {
+                    precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
+                    precondition(!r.intersects(d.leftKey!) && !r.intersects(d.rightKey!), "\(devSize) left bezel obstructed by \(r)")
+                }
+                precondition(rot.minY - allBtn.maxY >= minGap - 0.1,
+                             "\(devSize) hl=\(hl) hr=\(hr) rotate too close to allDisplays: gap=\(rot.minY - allBtn.maxY) expected>=\(minGap)")
+                let controlTopY: CGFloat
+                if let bar = d.bar, abs(bar.midX - fold.midX) <= 8 {
+                    precondition(bar.maxY <= fold.minY + 0.1, "\(devSize) hl=\(hl) hr=\(hr) bar should expand above fold: \(bar) vs \(fold)")
+                    controlTopY = min(fold.minY, bar.minY)
+                } else {
+                    controlTopY = fold.minY
+                }
+                precondition(kb.maxY <= controlTopY + 0.1 && controlTopY - kb.maxY <= 14.1,
+                             "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) keyboard not directly above control: kb=\(kb) top=\(controlTopY)")
+            }
+        }
+
         // Explicit placement guarantees: right non-cutout edge expands straight below in-place;
         // left Dynamic Island upper pocket keeps fold pinned and clears the island cleanly.
         let islandSize = CGSize(width: 852, height: 393)
@@ -292,9 +329,11 @@ enum LayoutTests {
         precondition(rightTop.bar!.minY >= rightTop.fold!.maxY, "right top should expand straight below")
 
         let leftPocketFolded = DockLayout(in: islandSize, landscape: true, housingLeft: 59, housingRight: 0,
-                                          bottom: 21, mouseKey: true, rightScrollBezel: true, folded: true)
+                                          bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                          orbXFraction: 0.0, orbYFraction: 0.0, folded: true)
         let leftPocketOpen = DockLayout(in: islandSize, landscape: true, housingLeft: 59, housingRight: 0,
-                                        bottom: 21, mouseKey: true, rightScrollBezel: true, folded: false)
+                                        bottom: 21, mouseKey: true, rightScrollBezel: true,
+                                        orbXFraction: 0.0, orbYFraction: 0.0, folded: false)
         precondition(leftPocketOpen.fold == leftPocketFolded.fold)
         precondition(!leftPocketOpen.bar!.intersects(leftPocketOpen.cutoutRect!))
 

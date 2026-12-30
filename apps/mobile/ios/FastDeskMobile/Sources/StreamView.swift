@@ -1218,8 +1218,8 @@ struct StreamView: View {
     @State private var tutorialLeftHeld = false
     @State private var tutorialFrames: [String: CGRect] = [:]
     @AppStorage(StreamBackdrop.key) private var backdrop = StreamBackdrop.gray
-    @AppStorage("remote.dock.orb.x") private var dockOrbXFraction: Double = -1.0
-    @AppStorage("remote.dock.orb.y") private var dockOrbYFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.v2.x") private var dockOrbXFraction: Double = -1.0
+    @AppStorage("remote.dock.orb.v2.y") private var dockOrbYFraction: Double = -1.0
     @State private var dockOrbDragOffset: CGSize = .zero
     @State private var dockOrbDragging = false
     /// The camera housing is at the left in one of the two landscape orientations.
@@ -1676,6 +1676,7 @@ struct StreamView: View {
                 .buttonStyle(.plain)
                 .tutorialAnchor("dock.allDisplays")
                 .modifier(Placed(allRect))
+                .animation(dockSpring, value: allRect)
                 .accessibilityLabel(mobileActionLabel("全部显示器", "All displays"))
                 .accessibilityIdentifier("stream.allDisplays")
             }
@@ -1695,6 +1696,7 @@ struct StreamView: View {
                 .buttonStyle(.plain)
                 .tutorialAnchor("dock.rotate")
                 .modifier(Placed(rotateRect))
+                .animation(dockSpring, value: rotateRect)
                 .accessibilityLabel(mobileActionLabel("旋转", "Rotate"))
                 .accessibilityIdentifier("stream.rotate")
             }
@@ -1714,6 +1716,7 @@ struct StreamView: View {
                 .buttonStyle(.plain)
                 .tutorialAnchor("dock.keyboard")
                 .modifier(Placed(kbRect))
+                .animation(dockSpring, value: kbRect)
                 .accessibilityLabel(mobileActionLabel("键盘", "Keyboard"))
                 .accessibilityIdentifier("stream.keyboard")
             }
