@@ -265,22 +265,25 @@ class MobileLayoutTest {
                 }
             }
         }
-        // Default right-edge column guarantees matching LayoutTests.swift
+        // Default right-edge column guarantees matching LayoutTests.swift (all 3 touch modes + canvas clearance)
         val rightColumnDevices = listOf(
             listOf(956f, 440f, 62f, 0f),
             listOf(956f, 440f, 0f, 62f),
             listOf(852f, 393f, 59f, 0f),
             listOf(852f, 393f, 0f, 59f),
+            listOf(667f, 375f, 0f, 0f),
             listOf(1194f, 834f, 0f, 0f)
         )
+        val allTouchModes = listOf(true to true, true to false, false to false)
         for (spec in rightColumnDevices) {
             val (w, h, hl, hr) = spec
             val expectedTabH = DockLayout.landscapeTabHeight(h)
-            for (rightScrollBezel in listOf(true, false)) {
+            for ((mouseKey, rightScrollBezel) in allTouchModes) {
                 for (folded in listOf(true, false)) {
                     val d = DockLayout(
-                        w, h, true, hl, 21f, mouseKey = rightScrollBezel, folded = folded,
-                        housingRight = hr, rightScrollBezel = rightScrollBezel, showAllDisplays = true
+                        w, h, true, hl, 21f, mouseKey = mouseKey, folded = folded,
+                        housingRight = hr, rightScrollBezel = rightScrollBezel,
+                        showAllDisplays = true, avoidTopTrailing = false
                     )
                     val allBtn = d.allDisplays!!
                     val rot = d.rotateKey!!
@@ -288,7 +291,24 @@ class MobileLayoutTest {
                     val fold = d.fold!!
                     assertEquals(expectedTabH, allBtn.height, 0.01f)
                     assertEquals(expectedTabH, fold.height, 0.01f)
+                    assertTrue(
+                        "$w x $h hl=$hl hr=$hr allDisplays not top-right: $allBtn",
+                        allBtn.top <= DockLayout.TOP_PAD + 0.5f
+                    )
                     val rightControls = listOfNotNull(allBtn, rot, kb, fold, d.bar)
+                    val minRightX = rightControls.minOf { it.left }
+                    if (hr == 0f || folded) {
+                        assertTrue(
+                            "$w x $h hl=$hl hr=$hr mk=$mouseKey scroll=$rightScrollBezel folded=$folded canvas overlaps right controls: ${d.canvas.right} > $minRightX",
+                            d.canvas.right <= minRightX + 0.01f
+                        )
+                    } else {
+                        val minBezelX = listOf(allBtn, rot, fold).minOf { it.left }
+                        assertTrue(
+                            "$w x $h hl=$hl hr=$hr folded=false bezel controls overlap canvas: ${d.canvas.right} > $minBezelX",
+                            d.canvas.right <= minBezelX + 0.01f
+                        )
+                    }
                     for (r in rightControls) {
                         assertTrue("$w x $h hl=$hl hr=$hr control not on right: $r", r.center.x > w * 0.5f)
                         if (d.leftKey != null && d.rightKey != null) {

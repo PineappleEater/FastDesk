@@ -288,25 +288,40 @@ enum LayoutTests {
             }
         }
         // Default right-edge column guarantees: mirror tall tabs (All Displays top-right & Control bottom-right),
-        // crisp 10pt gap to Rotate, 0.0pt shared centerline across touch modes, and Keyboard directly above control window.
+        // crisp 10pt gap to Rotate, 0.0pt shared centerline across all 3 touch modes, Keyboard directly above control window,
+        // and canvas right edge strictly clear of every right-column button (including expanded 48pt bar).
         let rightColumnDevices: [(CGSize, CGFloat, CGFloat)] = [
             (CGSize(width: 956, height: 440), 62, 0),
             (CGSize(width: 956, height: 440), 0, 62),
             (CGSize(width: 852, height: 393), 59, 0),
             (CGSize(width: 852, height: 393), 0, 59),
+            (CGSize(width: 667, height: 375), 0, 0),
             (CGSize(width: 1194, height: 834), 0, 0),
         ]
+        let allTouchModes: [(Bool, Bool)] = [(true, true), (true, false), (false, false)]
         for (devSize, hl, hr) in rightColumnDevices {
             let expectedTabH = DockLayout.landscapeTabHeight(for: devSize.height)
-            for rightScrollBezel in [true, false] {
+            for (mouseKey, rightScrollBezel) in allTouchModes {
                 for folded in [true, false] {
                     let d = DockLayout(in: devSize, landscape: true, housingLeft: hl, housingRight: hr,
-                                       bottom: 21, mouseKey: rightScrollBezel, rightScrollBezel: rightScrollBezel,
-                                       folded: folded, showAllDisplays: true)
+                                       bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel,
+                                       folded: folded, showAllDisplays: true, avoidTopTrailing: false)
                     let allBtn = d.allDisplays!, rot = d.rotateKey!, kb = d.keyboardKey!, fold = d.fold!
                     precondition(allBtn.width == 44 && allBtn.height == expectedTabH)
                     precondition(fold.width == 44 && fold.height == expectedTabH)
+                    precondition(allBtn.minY <= DockLayout.topPad + 0.5,
+                                 "\(devSize) hl=\(hl) hr=\(hr) allDisplays not top-right: \(allBtn)")
                     let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
+                    let minRightX = rightControls.map(\.minX).min()!
+                    if hr == 0 || folded {
+                        precondition(d.canvas.maxX <= minRightX + 0.01,
+                                     "\(devSize) hl=\(hl) hr=\(hr) mk=\(mouseKey) scroll=\(rightScrollBezel) folded=\(folded) canvas overlaps right controls: canvas.maxX=\(d.canvas.maxX) minRightX=\(minRightX)")
+                    } else {
+                        let bezelControls = [allBtn, rot, fold]
+                        let minBezelX = bezelControls.map(\.minX).min()!
+                        precondition(d.canvas.maxX <= minBezelX + 0.01,
+                                     "\(devSize) hl=\(hl) hr=\(hr) folded=false bezel controls overlap canvas: canvas.maxX=\(d.canvas.maxX) minBezelX=\(minBezelX)")
+                    }
                     for r in rightControls {
                         precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
                         if let lk = d.leftKey, let rk = d.rightKey {
@@ -314,7 +329,7 @@ enum LayoutTests {
                         }
                     }
                     precondition(abs(allBtn.midX - rot.midX) < 0.01 && abs(allBtn.midX - kb.midX) < 0.01 && abs(allBtn.midX - fold.midX) < 0.01,
-                                 "\(devSize) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
+                                 "\(devSize) mk=\(mouseKey) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
                     precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
                                  "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
                     let controlTopY: CGFloat

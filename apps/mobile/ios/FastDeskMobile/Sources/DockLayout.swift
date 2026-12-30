@@ -260,7 +260,7 @@ struct DockLayout {
 
         let cutoutDepth = max(housingLeft, housingRight)
         let isTablet = min(w, h) >= 560
-        let baseBezel: CGFloat = isTablet ? 44 : (w < 700 ? 40 : 48)
+        let baseBezel: CGFloat = isTablet ? 56 : (w < 700 ? 54 : 56)
         let symmetricBezel = min(max(cutoutDepth, baseBezel), w * 0.14)
         let lb: CGFloat
         let rb: CGFloat
@@ -269,10 +269,10 @@ struct DockLayout {
             rb = symmetricBezel
         } else if mouseKey {
             lb = symmetricBezel
-            rb = housingRight
+            rb = symmetricBezel
         } else {
             lb = housingLeft
-            rb = housingRight
+            rb = symmetricBezel
         }
         leftBezel = lb
         rightBezel = rb

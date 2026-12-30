@@ -115,6 +115,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.decodeFromString
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -550,7 +551,7 @@ fun StreamScreen(
     var micDevice by remember { mutableStateOf("") }
     var micLevel by remember { mutableFloatStateOf(0f) }
     var micLandscapeYFraction by remember {
-        mutableFloatStateOf(prefs.getFloat("remote.mic.landscape_y", 0.78f).coerceIn(0f, 1f))
+        mutableFloatStateOf(prefs.getFloat("remote.mic.landscape_v2_y", 0.04f).coerceIn(0f, 1f))
     }
     var micDragDeltaPx by remember { mutableFloatStateOf(0f) }
     val micCapture = remember {
@@ -2860,9 +2861,17 @@ fun StreamScreen(
                     val baseYPx = minYPx + spanPx * micLandscapeYFraction
                     val clampedDeltaPx = (baseYPx + micDragDeltaPx).coerceIn(minYPx, maxYPx) - baseYPx
                     val halfTouchPx = with(density) { 18.dp.toPx() }
+                    val yDp = (baseYPx + clampedDeltaPx) / density.density
+                    val rootHeightDp = rootSizePx.height / density.density
+                    val nearLeftHousing = housingLeft > 16f && abs(yDp - rootHeightDp * 0.5f) < rootHeightDp * 0.24f
+                    val leftInsetDp = when {
+                        nearLeftHousing -> housingLeft + 4f
+                        dock.leftBezel >= 40f -> maxOf(4f, (dock.leftBezel - 36f) / 2f)
+                        else -> 6f
+                    }
                     Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(end = 6.dp)
+                        .align(Alignment.TopStart)
+                        .padding(start = leftInsetDp.dp)
                         .offset { IntOffset(0, (baseYPx - halfTouchPx).toInt()) }
                         .graphicsLayer { translationY = clampedDeltaPx }
                         .pointerInput(rootSizePx.height) {
@@ -2872,7 +2881,7 @@ fun StreamScreen(
                                         .coerceIn(minYPx, maxYPx)
                                     micLandscapeYFraction = ((finalY - minYPx) / spanPx).coerceIn(0f, 1f)
                                     micDragDeltaPx = 0f
-                                    prefs.edit().putFloat("remote.mic.landscape_y", micLandscapeYFraction).apply()
+                                    prefs.edit().putFloat("remote.mic.landscape_v2_y", micLandscapeYFraction).apply()
                                 },
                                 onDragCancel = { micDragDeltaPx = 0f },
                                 onVerticalDrag = { change, dragAmount ->
@@ -2924,7 +2933,7 @@ fun StreamScreen(
                     folded = dockFolded,
                     typing = keyboardVisible,
                     showAllDisplays = true,
-                    avoidTopTrailing = micActive
+                    avoidTopTrailing = !landscape && micActive
                 ).allDisplays
             } else {
                 null
@@ -3003,7 +3012,7 @@ fun StreamScreen(
                             Icons.AutoMirrored.Outlined.RotateRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp).offset(x = 0.5.dp, y = (-0.5).dp)
+                            modifier = Modifier.size(20.dp).offset(x = (-0.5).dp, y = (-0.5).dp)
                         )
                     }
                 }
@@ -3205,7 +3214,7 @@ fun StreamScreen(
     if (showTutorial) {
         val showAllForTutorial = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
             (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
-        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = micActive)
+        val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = !landscape && micActive)
         val orbKey = "${(dockOrbXFraction * 100f).roundToInt()}_${(dockOrbYFraction * 100f).roundToInt()}"
         Box(Modifier.fillMaxSize().zIndex(250f)) {
             RemoteTutorialOverlay(
@@ -3271,7 +3280,7 @@ fun StreamScreen(
                         folded = dockFolded,
                         typing = keyboardVisible,
                         showAllDisplays = true,
-                        avoidTopTrailing = micActive
+                        avoidTopTrailing = !landscape && micActive
                     ).allDisplays
                 } else {
                     null
