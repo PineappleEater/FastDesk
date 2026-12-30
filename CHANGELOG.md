@@ -4,6 +4,26 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-30
+
+### Changed
+
+- Redesigned landscape mobile controls into a symmetric right-edge column on iOS, iPadOS, and Android, leaving the left bezel completely clear for invisible upper-left left-click and lower-left right-click keys:
+  - Turned **All displays** and the folded **Control** handle into mirrored vertical capsule tabs (`44×68 pt` on Pro Max, `44×60 pt` on Pro, `44×54 pt` on compact phones), filling the gap above **Rotate** with a crisp `10 pt` separation.
+  - Styled the landscape **Control** tab in Glacier light-blue Liquid Glass (`#5AB8FF` tint with `#ADE0FF` rim on iOS 26+, translucent gradient fallback on older iOS and Android Compose).
+  - Placed **Keyboard** directly above the control tab / expanded 3-button bar (`Display`, `Controls`, `Input`), gliding smoothly in sync with expand/collapse animations.
+  - Unified all right-column controls and the `48 pt` expanded bar onto a single `0.0 pt`-drift shared centerline, kept the original `rotate.right` icon with optical centering (`+1.0, -1.0 pt` iOS / `+0.5, -0.5 dp` Android), and bumped the saved orb position key (`remote.dock.orb.v2.x/y`) so existing devices adopt the new layout automatically.
+- Updated tall-tab drag bounds, Dynamic Island/cutout avoidance, and fixed top-right button collision bounce to use the full `44×tabH` capsule height across iOS and Android, and kept tutorial spotlight cutouts capsule-shaped for tall tabs.
+
+### Fixed
+
+- Preserved landscape orientation across iOS background/foreground app switches even under Portrait Orientation Lock, while unconditionally restoring `.allButUpsideDown` when rotating back to portrait or leaving the stream.
+- Improved end-to-end **Fit Phone** switching reliability across mobile clients and the macOS host:
+  - Widened `core_set_display` and `resize_virtual_display` timeouts from `4s` to `10s`, rejected silent Physical fallback when a virtual display was requested, and accepted ±16 px alignment / ±8% aspect-ratio clamps via `virtual_resize_accepted()`.
+  - Sent an authoritative `DisplayChanged` snapshot immediately when `ControlMessage::SetDisplay` errors so clients no longer stall waiting for timeout.
+  - Returned an explicit error instead of silently falling back to Physical when macOS virtual display creation fails, relaxed macOS virtual display minimum width from `800` to `640` (supporting portrait large-text phone presets), and added `SCShareableContent` enumeration retries (6×150 ms) plus a transient `startCapture` retry.
+  - Serialized `DisplayPanel.fit()` against `StreamView.syncDesktopSize()`, always re-applied `.superScreen` when tapping **Fit Phone**, and rolled back `fitWindow` if switching fails on iOS and Android.
+
 ## [0.3.31] - 2026-12-29
 
 ### Added
