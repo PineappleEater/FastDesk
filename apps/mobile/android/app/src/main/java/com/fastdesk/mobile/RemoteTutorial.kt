@@ -674,7 +674,7 @@ private fun liveTargets(
                     val bottom = minOf(260f, canvas.height * 0.34f)
                     val surface = (bottom - DockLayout.GAP).coerceAtLeast(0f)
                     val margin = 12f
-                    val pw = maxOf(44f, canvas.width - margin * 2f - DockLayout.GAP - TrackpadLayout.STRIP)
+                    val pw = maxOf(44f, canvas.width - margin * 2f - TrackpadLayout.STRIP)
                     val py = canvas.bottom - surface
                     Rect(canvas.left + margin, py + 8f, canvas.left + margin + pw, canvas.bottom)
                 }
@@ -693,7 +693,7 @@ private fun liveTargets(
             } else null
             buildList {
                 padFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), 20f, showArrow = true)) }
-                stripFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), if (landscape) 20f else TrackpadLayout.STRIP * 0.5f, showScrollDot = true, showArrow = false)) }
+                stripFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), 20f, showScrollDot = true, showArrow = false)) }
             }
         }
         TutorialStep.MODE_TRACKPAD_SWITCH, TutorialStep.MODE_FULL_SWITCH -> when {

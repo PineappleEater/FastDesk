@@ -80,12 +80,11 @@ struct TrackpadLayout {
     func place(at point: CGPoint, in size: CGSize) -> PadPlace? {
         guard visible, point.x >= viewport.width || point.y >= viewport.height else { return nil }
         let end = size.width - margin - Self.strip
-        let split = onRight ? end : (end - Self.gap / 2)
-        if point.x >= split {
+        if point.x >= end {
             return .strip
         }
         guard !onRight, keys > 0, point.y >= size.height - keys else { return nil }
-        return point.x < (margin + end - Self.gap) / 2 ? .leftKey : .rightKey
+        return point.x < (margin + end) / 2 ? .leftKey : .rightKey
     }
 }
 

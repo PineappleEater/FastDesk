@@ -440,7 +440,6 @@ fun StreamScreen(
     var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
-    var stripOnBezel by remember { mutableStateOf(false) }
     var tutorialCompleted by remember { mutableStateOf(prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
     var showTutorial by remember { mutableStateOf(false) }
     var tutorialLeftClickToken by remember { mutableIntStateOf(0) }
@@ -2637,7 +2636,6 @@ fun StreamScreen(
                         // 3-finger quick tap (within 300ms, minimal movement) toggles native Android keyboard
                         when (actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
-                                stripOnBezel = false
                                 gestureStartMs = event.eventTime
                                 maxPointersInGesture = 1
                                 threeFingerCandidate = false
@@ -2747,7 +2745,6 @@ fun StreamScreen(
                     onScrollStrip = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                                stripOnBezel = true
                                 copyAt = null
                                 momentum.beginTouch()
                             }
@@ -2777,9 +2774,9 @@ fun StreamScreen(
         )
 
         if (controlsReady) {
+            val cardLight = if (options.touchMode == TouchControlMode.TRACKPAD_RELATIVE && stripInUse) (padLight or 4) else padLight
             TrackpadControls(
-                pad, landscape, padLight, stripY, ::clickKey,
-                stripOnBezel = stripOnBezel,
+                pad, landscape, cardLight, stripY, ::clickKey,
                 backdrop = backdrop,
                 onAnchor = { key, coords -> recordAnchor(key, coords) },
                 modifier = placed(canvas)
@@ -2812,7 +2809,7 @@ fun StreamScreen(
                 )
             }
             val bezelScrollInUse = (padLight and 4 != 0 || stripInUse) &&
-                (options.touchMode != TouchControlMode.TRACKPAD_RELATIVE || stripOnBezel)
+                options.touchMode != TouchControlMode.TRACKPAD_RELATIVE
             dock.rightScroll?.let { RightScrollBezelGlow(bezelScrollInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
         }
 

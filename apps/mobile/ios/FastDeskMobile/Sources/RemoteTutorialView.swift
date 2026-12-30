@@ -785,7 +785,7 @@ struct RemoteTutorialOverlay: View {
                     return CGRect(x: rx, y: dock.canvas.minY + 8, width: rw, height: max(44, dock.canvas.height - 16))
                 } else {
                     let py = dock.canvas.maxY - fallbackPad.surface
-                    let pw = max(44, dock.canvas.width - fallbackPad.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+                    let pw = max(44, dock.canvas.width - fallbackPad.margin * 2 - TrackpadLayout.strip)
                     return CGRect(x: dock.canvas.minX + fallbackPad.margin, y: py + 8, width: pw, height: max(44, fallbackPad.surface - 8))
                 }
             }()
@@ -804,7 +804,7 @@ struct RemoteTutorialOverlay: View {
                 list.append(TutorialTarget(rect: pf.insetBy(dx: -2, dy: -2), cornerRadius: Corner.large, showArrow: true))
             }
             if let sf = stripFrame {
-                list.append(TutorialTarget(rect: sf.insetBy(dx: -2, dy: -2), cornerRadius: landscape ? Corner.large : TrackpadLayout.strip * 0.5, showScrollDot: true, showArrow: false))
+                list.append(TutorialTarget(rect: sf.insetBy(dx: -2, dy: -2), cornerRadius: Corner.large, showScrollDot: true, showArrow: false))
             }
             return list
         case .modeTrackpadSwitch, .modeFullSwitch:

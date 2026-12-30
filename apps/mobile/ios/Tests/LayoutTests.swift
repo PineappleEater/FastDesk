@@ -17,8 +17,10 @@ enum LayoutTests {
         // The keys divide the pad beside its strip. Everything else is the pad or the picture.
         let upright = TrackpadLayout(in: phone, video: video, zoom: 1, landscape: false)
         precondition(upright.keys > 44)
-        for (x, y, place) in [(20, 859, PadPlace.leftKey), (190, 859, .leftKey), (210, 859, .rightKey), (370, 859, .rightKey),
-                              (390, 859, .strip), (390, 640, .strip), (20, 780, nil), (20, 100, nil), (430, 100, nil)] {
+        for (x, y, place) in [(20, 859, PadPlace.leftKey), (190, 859, .leftKey), (195, 859, .leftKey), (196, 859, .rightKey),
+                              (210, 859, .rightKey), (370, 859, .rightKey), (379, 859, .rightKey),
+                              (380, 859, .strip), (380, 640, .strip), (390, 859, .strip), (390, 640, .strip),
+                              (20, 780, nil), (20, 100, nil), (430, 100, nil)] {
             precondition(upright.place(at: CGPoint(x: x, y: y), in: phone) == place, "\(x) \(y)")
         }
         let wide = TrackpadLayout(in: landscape, video: video, zoom: 1, landscape: true)
@@ -793,7 +795,7 @@ enum LayoutTests {
             let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: false, typing: false)
             precondition(padLayout.visible, "portrait pad must be visible on \(size)")
             let py = d.canvas.maxY - padLayout.surface
-            let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let pw = max(44, d.canvas.width - padLayout.margin * 2 - TrackpadLayout.strip)
             let pf = CGRect(x: d.canvas.minX + padLayout.margin, y: py + 8, width: pw, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
             let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: py + 8, width: TrackpadLayout.strip, height: max(44, padLayout.surface - 8)).insetBy(dx: -2, dy: -2)
             let pref = CGSize(width: min(334, size.width - 36), height: min(298, max(196, size.height * 0.42)))

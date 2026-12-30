@@ -22,7 +22,10 @@ class MobileLayoutTest {
         assertTrue(upright.keys > 44f)
         for ((x, y, place) in listOf(
             Triple(20f, 859f, PadPlace.LEFT_KEY), Triple(190f, 859f, PadPlace.LEFT_KEY),
+            Triple(195f, 859f, PadPlace.LEFT_KEY), Triple(196f, 859f, PadPlace.RIGHT_KEY),
             Triple(210f, 859f, PadPlace.RIGHT_KEY), Triple(370f, 859f, PadPlace.RIGHT_KEY),
+            Triple(379f, 859f, PadPlace.RIGHT_KEY),
+            Triple(380f, 859f, PadPlace.STRIP), Triple(380f, 640f, PadPlace.STRIP),
             Triple(390f, 859f, PadPlace.STRIP), Triple(390f, 640f, PadPlace.STRIP),
             Triple(20f, 780f, null), Triple(20f, 100f, null), Triple(430f, 100f, null)
         )) assertEquals("$x $y", place, upright.place(x, y, 440f, 860f))
