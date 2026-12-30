@@ -11,6 +11,7 @@ All notable changes to FastDesk are documented in this file.
 - Unified the separate trackpad card and scroll strip in both portrait and landscape on iOS, iPadOS, and Android: removed the standalone floating capsule scrollbar and gap in favor of a single `24 pt` rounded-glass card divided by a full-height vertical hairline into the pointer surface (with portrait left/right mouse keys) and a full-height `48 pt` scroll zone (`+47%` vertical travel in landscape) with ambient gradient wash, finger-tracking optical glow, and synchronized divider illumination.
 - Enabled rightmost black/gray bezel scrolling across all three landscape touch modes (Full Trackpad, Trackpad, and Direct Touch) on iOS and Android without adding an unneeded left bezel in Direct Touch; in Trackpad mode, sliding along the rightmost bezel keeps the bezel dark and projects the scroll glow onto the trackpad card's scroll zone at the exact matching height.
 - Relocated the landscape live microphone indicator pill to the left bezel (vertically draggable with Dynamic Island / cutout avoidance, migrated to `stream.mic.landscape.v2.y` / `remote.mic.landscape_v2_y`) so it never overlaps right-column controls.
+- Updated the interactive first-time tutorial and Gesture Guide on iOS and Android to match the unified vertical-divider trackpad scroll zone, all-mode landscape right-bezel scrolling, and right-column Glacier control tab.
 
 ### Fixed
 

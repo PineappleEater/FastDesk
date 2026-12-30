@@ -1259,15 +1259,15 @@ struct RemoteTutorialOverlay: View {
             return (
                 mobileActionLabel("打开「操作」", "Open Input"),
                 folded
-                    ? mobileActionLabel("先展开悬浮球，再点「操作」切换触控板。", "Expand the orb, then tap Input.")
+                    ? mobileActionLabel("先展开右下浅蓝控制条，再点「操作」切换触控板。", "Expand the blue control tab, then tap Input.")
                     : mobileActionLabel("点「操作」切换触控板模式，也可调指针与滚轮速度。", "Tap Input to switch modes and adjust pointer or scroll speed.")
             )
         case .modeTrackpadTry:
             return (
                 mobileActionLabel("触控板 · 点击与滑动", "Trackpad · Tap & Slide"),
                 mobileActionLabel(
-                    "圈出区单指滑动移指针、右侧滑条滚页；点触控板或画面都能单击，竖屏底键停 0.19s 拖动。",
-                    "Slide to move, scroll on the strip, tap pad or picture to click. Rest 0.19s on bottom keys to drag."
+                    "竖线左侧单指移指针，右侧整列全高滚页（横屏最右黑边也可滚）；点触控板或画面都能单击，竖屏底键停 0.19s 拖动。",
+                    "Slide left of the divider to move, scroll full-height on the right (or right bezel in landscape); tap to click, hold 0.19s on portrait keys to drag."
                 )
             )
         case .modeFullSwitch:
@@ -1337,8 +1337,8 @@ struct RemoteTutorialOverlay: View {
                         "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape."
                     )
                     : mobileActionLabel(
-                        "沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。",
-                        "Slide along the right bezel for 120 Hz inertia scrolling."
+                        "沿右侧边缘上下滑，120 Hz 电脑级惯性滚动、轻触即停；全屏、触控板与直触模式均可用。",
+                        "Slide along the right bezel for 120 Hz inertia scrolling — works across all landscape touch modes."
                     )
             )
         case .gestureZoomAndDrag:
@@ -1402,15 +1402,15 @@ struct RemoteTutorialOverlay: View {
             return (
                 mobileActionLabel("打开「控制中心」", "Open Control Center"),
                 folded
-                    ? mobileActionLabel("先展开悬浮球，再点中央「控制中心」。", "Expand the orb, then tap Control Center.")
+                    ? mobileActionLabel("先展开右下浅蓝控制条，再点中央「控制中心」。", "Expand the blue control tab, then tap Control Center.")
                     : mobileActionLabel("点中央圆钮打开控制中心，查看线路、麦克风与远控工具。", "Tap the center button for routes, mic, and remote tools.")
             )
         case .orbDisplaysAndDone:
             return (
                 mobileActionLabel("悬浮球、多屏与完成", "Orb, Displays & Done"),
                 mobileActionLabel(
-                    "拖动悬浮球磁吸边缘并避开灵动岛；点「全部显示器」按真实比例秒切多屏（横屏同位置即关）。",
-                    "Drag the orb to snap around the cutout. Tap All Displays for real proportions and instant switching."
+                    "拖动浅蓝控制条磁吸边缘并避开灵动岛；点右上「全部显示器」长条按真实比例秒切多屏（横屏同位置即关）。",
+                    "Drag the blue control tab to snap around the cutout. Tap the top-right All Displays tab for true-scale switching."
                 )
             )
         }
@@ -1493,13 +1493,12 @@ struct RemoteTutorialOverlay: View {
                 .buttonStyle(.plain)
                 .position(x: stageW * 0.5, y: stageH * 0.44)
             } else if step == .modeTrackpadTry {
-                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: stageW - bezel * 2 - 42, height: stageH * 0.40 - 30)
-                let stripRect = CGRect(x: padRect.maxX + 6, y: padRect.minY, width: 20, height: padRect.height)
+                let totalW = stageW - bezel * 2 - 16
+                let scrollW: CGFloat = 24
+                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: totalW, height: stageH * 0.40 - 30)
+                let scrollMidX = padRect.maxX - scrollW * 0.5
                 Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
-                    ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.white.opacity(0.10))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5))
+                    HStack(spacing: 0) {
                         VStack(spacing: 0) {
                             Spacer()
                             Divider().background(Color.white.opacity(0.28))
@@ -1510,22 +1509,38 @@ struct RemoteTutorialOverlay: View {
                             }
                             .frame(height: 20)
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        Rectangle()
+                            .fill(Color(red: 0.73, green: 0.90, blue: 1.0).opacity(0.65))
+                            .frame(width: 1)
+                            .frame(maxHeight: .infinity)
+
+                        ZStack {
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.10),
+                                    Color(red: 0.58, green: 0.83, blue: 1.0).opacity(0.22),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        }
+                        .frame(width: scrollW)
+                        .frame(maxHeight: .infinity)
                     }
                     .frame(width: padRect.width, height: padRect.height)
+                    .background(Color.white.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
                 .offset(x: padRect.minX, y: padRect.minY)
-                Capsule()
-                    .fill(Color.white.opacity(0.10))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.90), lineWidth: 1.5))
-                    .frame(width: stripRect.width, height: stripRect.height)
-                    .offset(x: stripRect.minX, y: stripRect.minY)
-                    .allowsHitTesting(false)
                 Circle().fill(Color.white.opacity(0.92)).frame(width: 6, height: 6)
-                    .position(x: stripRect.midX, y: stripRect.midY + scrollOffset * (stripRect.height * 0.25))
+                    .position(x: scrollMidX, y: padRect.midY + scrollOffset * (padRect.height * 0.28))
                     .allowsHitTesting(false)
                 MinimalCurvedArrowView(
-                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.42, y: padRect.minY - 34), to: CGPoint(x: padRect.midX, y: padRect.minY - 3), bend: 14),
+                    arrow: TutorialArrow(from: CGPoint(x: stageW * 0.42, y: padRect.minY - 34), to: CGPoint(x: padRect.minX + (totalW - scrollW) * 0.5, y: padRect.minY - 3), bend: 14),
                     progress: arrowProgress,
                     pulse: pulse
                 )

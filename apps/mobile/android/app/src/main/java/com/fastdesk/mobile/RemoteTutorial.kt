@@ -1084,10 +1084,10 @@ private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Bool
         TutorialStep.MODE_TRACKPAD_SWITCH ->
             if (ctx?.panel == StreamPanel.INPUT) words("切到「触控板」", "Select Trackpad") to words("点击「下方/右侧触控板」进入触控板模式。", "Tap Trackpad to enter Trackpad mode.")
             else words("打开「操作」", "Open Input") to
-                if (folded) words("先展开悬浮球，再点「操作」切换触控板。", "Expand the orb, then tap Input.")
+                if (folded) words("先展开右下浅蓝控制条，再点「操作」切换触控板。", "Expand the blue control tab, then tap Input.")
                 else words("点「操作」切换触控板模式，也可调指针与滚轮速度。", "Tap Input to switch modes and adjust pointer or scroll speed.")
         TutorialStep.MODE_TRACKPAD_TRY -> words("触控板 · 点击与滑动", "Trackpad · Tap & Slide") to
-            words("圈出区单指滑动移指针、右侧滑条滚页；点触控板或画面都能单击，竖屏底键停 0.19s 拖动。", "Slide to move, scroll on the strip, tap pad or picture to click. Rest 0.19s on bottom keys to drag.")
+            words("竖线左侧单指移指针，右侧整列全高滚页（横屏最右黑边也可滚）；点触控板或画面都能单击，竖屏底键停 0.19s 拖动。", "Slide left of the divider to move, scroll full-height on the right (or right bezel in landscape); tap to click, hold 0.19s on portrait keys to drag.")
         TutorialStep.MODE_FULL_SWITCH ->
             if (ctx?.panel == StreamPanel.INPUT) words("切到「全屏触控板」", "Select Full Trackpad") to words("点击「全屏触控板」，解锁整屏触控与横屏侧边键。", "Tap Full Trackpad to unlock full-screen gestures and edge keys.")
             else words("切换到「全屏触控板」", "Full Trackpad") to
@@ -1107,7 +1107,7 @@ private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Bool
                 words("轻按左下角触发右键；任意位置双指轻点同样是右键。", "Press the lower-left bezel for right click, or tap anywhere with two fingers.")
         TutorialStep.LANDSCAPE_RIGHT_SCROLL -> words("右侧 · 惯性滚轮", "Right Edge · Scroll") to
             if (isLive && !landscape) words("沿画面右侧边缘上下滑即可 120 Hz 惯性滚动，轻触即停；横屏时扩展至右侧边框。", "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape.")
-            else words("沿右侧边缘上下滑，120 Hz 电脑级惯性滚动，轻触即停。", "Slide along the right bezel for 120 Hz inertia scrolling.")
+            else words("沿右侧边缘上下滑，120 Hz 电脑级惯性滚动、轻触即停；全屏、触控板与直触模式均可用。", "Slide along the right bezel for 120 Hz inertia scrolling — works across all landscape touch modes.")
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> words("缩放与多指手势", "Zoom & Gestures") to
             words("高倍清晰缩放 + 边缘自动平移拖选，细小按钮文字也能精准点选。", "Sharp zoom with edge-pan drag selection for small controls and text.")
         TutorialStep.GESTURE_THREE_FINGER -> words("三指轻点与滑动", "Three-Finger Gestures") to
@@ -1125,10 +1125,10 @@ private fun stepCopy(step: TutorialStep, ctx: TutorialLiveContext?, isLive: Bool
         TutorialStep.CONTROL_CENTER ->
             if (ctx?.panel == StreamPanel.CONTROLS || !isLive) words("探索「控制中心」", "Control Center") to words("一站汇总无感切线路、远程麦克风与实用远控工具。", "Routes, background-safe remote mic, and essential tools in one place.")
             else words("打开「控制中心」", "Open Control Center") to
-                if (folded) words("先展开悬浮球，再点中央「控制中心」。", "Expand the orb, then tap Control Center.")
+                if (folded) words("先展开右下浅蓝控制条，再点中央「控制中心」。", "Expand the blue control tab, then tap Control Center.")
                 else words("点中央圆钮打开控制中心，查看线路、麦克风与远控工具。", "Tap the center button for routes, mic, and remote tools.")
         TutorialStep.ORB_DISPLAYS_AND_DONE -> words("悬浮球、多屏与完成", "Orb, Displays & Done") to
-            words("拖动悬浮球磁吸边缘并避开挖孔；点「全部显示器」按真实比例秒切多屏（横屏同位置即关）。", "Drag the orb to snap around the cutout. Tap All Displays for real proportions and instant switching.")
+            words("拖动浅蓝控制条磁吸边缘并避开挖孔；点右上「全部显示器」长条按真实比例秒切多屏（横屏同位置即关）。", "Drag the blue control tab to snap around the cutout. Tap the top-right All Displays tab for true-scale switching.")
     }
 }
 
@@ -1272,40 +1272,52 @@ private fun InteractivePreviewStage(
         } else if (step == TutorialStep.MODE_TRACKPAD_TRY) {
             val padLeft = bezelDp + 8f
             val padTop = h * 0.52f
-            val padW = w - bezelDp * 2f - 42f
+            val totalW = w - bezelDp * 2f - 16f
+            val scrollW = 24f
             val padH = h * 0.40f - 30f
-            val stripLeft = padLeft + padW + 6f
-            Box(
+            Row(
                 Modifier
                     .offset(x = padLeft.dp, y = padTop.dp)
-                    .size(padW.dp, padH.dp)
+                    .size(totalW.dp, padH.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.10f))
                     .border(1.5.dp, Color.White.copy(alpha = 0.90f), RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, onClick = onTriggerMock),
-                contentAlignment = Alignment.BottomCenter
+                    .clickable(role = Role.Button, onClick = onTriggerMock)
             ) {
-                Column(Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.28f))
-                    Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Text(words("左键", "L"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
-                        }
-                        VerticalDivider(Modifier.height(14.dp), color = Color.White.copy(alpha = 0.28f))
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            Text(words("右键", "R"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                    Column(Modifier.fillMaxWidth()) {
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.28f))
+                        Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Text(words("左键", "L"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                            }
+                            VerticalDivider(Modifier.height(14.dp), color = Color.White.copy(alpha = 0.28f))
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                Text(words("右键", "R"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xFFBAE6FD).copy(alpha = 0.65f))
+                )
+                Box(
+                    Modifier
+                        .width(scrollW.dp)
+                        .fillMaxHeight()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color(0xFF5AB8FF).copy(alpha = 0.10f),
+                                    Color(0xFF93D3FF).copy(alpha = 0.22f)
+                                )
+                            )
+                        )
+                )
             }
-            Box(
-                Modifier
-                    .offset(x = stripLeft.dp, y = padTop.dp)
-                    .size(20.dp, padH.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.10f))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.90f), CircleShape)
-            )
         }
 
         Row(
@@ -1349,11 +1361,12 @@ private fun InteractivePreviewStage(
                 TutorialStep.MODE_TRACKPAD_TRY -> {
                     val padLeft = bezelDp + 8f
                     val padTop = h * 0.52f
-                    val padW = w - bezelDp * 2f - 42f
+                    val totalW = w - bezelDp * 2f - 16f
+                    val scrollW = 24f
                     val padH = h * 0.40f - 30f
-                    val stripLeft = padLeft + padW + 6f
-                    drawCircle(Color.White.copy(alpha = 0.92f), radius = 3f * d, center = Offset((stripLeft + 10f) * d, (padTop + padH * 0.5f + scrollDemo * padH * 0.25f) * d))
-                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.42f, padTop - 34f), Offset(padLeft + padW * 0.5f, padTop - 3f), 14f), progress, pulse)
+                    val scrollCenterX = padLeft + totalW - scrollW * 0.5f
+                    drawCircle(Color.White.copy(alpha = 0.92f), radius = 3f * d, center = Offset(scrollCenterX * d, (padTop + padH * 0.5f + scrollDemo * padH * 0.28f) * d))
+                    drawMinimalArrow(this, TutorialArrow(Offset(w * 0.42f, padTop - 34f), Offset(padLeft + (totalW - scrollW) * 0.5f, padTop - 3f), 14f), progress, pulse)
                 }
                 TutorialStep.LANDSCAPE_LEFT_KEY -> drawMinimalArrow(this, TutorialArrow(Offset(w * 0.34f, lTop.center.y), Offset(lTop.right + 2f, lTop.center.y), -14f), progress, pulse)
                 TutorialStep.LANDSCAPE_RIGHT_KEY -> drawMinimalArrow(this, TutorialArrow(Offset(w * 0.34f, lBot.center.y), Offset(lBot.right + 2f, lBot.center.y), 14f), progress, pulse)
