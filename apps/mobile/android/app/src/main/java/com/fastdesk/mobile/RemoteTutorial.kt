@@ -667,7 +667,7 @@ private fun liveTargets(
                 if (landscape) {
                     val right = minOf(180f, canvas.width * 0.40f)
                     val margin = DockLayout.GAP
-                    val rw = maxOf(44f, right - margin * 2f - DockLayout.GAP - TrackpadLayout.STRIP)
+                    val rw = maxOf(44f, right - margin * 2f - TrackpadLayout.STRIP)
                     val rx = canvas.right - right + margin
                     Rect(rx, canvas.top + 8f, rx + rw, canvas.bottom - 8f)
                 } else {
@@ -683,8 +683,7 @@ private fun liveTargets(
                 val margin = if (landscape) DockLayout.GAP else 12f
                 val sx = canvas.right - margin - TrackpadLayout.STRIP
                 if (landscape) {
-                    val inset = TrackpadLayout.stripInset(canvas.height)
-                    Rect(sx, canvas.top + 8f + inset, sx + TrackpadLayout.STRIP, canvas.bottom - 8f - inset)
+                    Rect(sx, canvas.top + 8f, sx + TrackpadLayout.STRIP, canvas.bottom - 8f)
                 } else {
                     val bottom = minOf(260f, canvas.height * 0.34f)
                     val surface = (bottom - DockLayout.GAP).coerceAtLeast(0f)
@@ -694,7 +693,7 @@ private fun liveTargets(
             } else null
             buildList {
                 padFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), 20f, showArrow = true)) }
-                stripFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), TrackpadLayout.STRIP * 0.5f, showScrollDot = true, showArrow = false)) }
+                stripFrame?.let { add(TutorialTarget(Rect(it.left - 2f, it.top - 2f, it.right + 2f, it.bottom + 2f), if (landscape) 20f else TrackpadLayout.STRIP * 0.5f, showScrollDot = true, showArrow = false)) }
             }
         }
         TutorialStep.MODE_TRACKPAD_SWITCH, TutorialStep.MODE_FULL_SWITCH -> when {

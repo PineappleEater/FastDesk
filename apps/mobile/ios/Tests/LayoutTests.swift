@@ -25,6 +25,10 @@ enum LayoutTests {
         for (x, y) in [(800, 40), (800, 200), (800, 400)] {
             precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "\(x) \(y)")
         }
+        precondition(wide.place(at: CGPoint(x: 775, y: 200), in: landscape) == nil)
+        for (x, y) in [(776, 8), (776, 200), (776, 412), (831, 412)] {
+            precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == .strip, "divider \(x) \(y)")
+        }
         for (x, y) in [(740, 419), (100, 419)] {
             precondition(wide.place(at: CGPoint(x: x, y: y), in: landscape) == nil)
         }
@@ -209,11 +213,16 @@ enum LayoutTests {
             let sides: [(CGFloat, CGFloat)] = depth > 0 ? [(depth, 0), (0, depth)] : [(0, 0)]
             for (hl, hr) in sides {
                 for mouseKey in [false, true] {
-                    for rightScrollBezel in (mouseKey ? [false, true] : [false]) {
+                    for rightScrollBezel in [false, true] {
                         let baseDock = DockLayout(in: size, landscape: true, housingLeft: hl, housingRight: hr,
                                                   bottom: 21, mouseKey: mouseKey, rightScrollBezel: rightScrollBezel)
                         if rightScrollBezel {
-                            precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
+                            if mouseKey {
+                                precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
+                            } else {
+                                precondition(abs(baseDock.leftBezel - hl) < 0.01, "\(size) directTouch leftBezel != housingLeft")
+                                precondition(baseDock.rightBezel >= min(max(max(hl, hr), 54), size.width * 0.14) - 0.01, "\(size) directTouch rightBezel too small")
+                            }
                             precondition(baseDock.rightScroll != nil && baseDock.rightScroll!.minX >= baseDock.canvas.maxX - 0.01)
                         } else {
                             precondition(baseDock.rightScroll == nil)
@@ -806,10 +815,9 @@ enum LayoutTests {
             let padLayout = TrackpadLayout(in: d.canvas.size, video: .zero, zoom: 1, enabled: true, landscape: true, typing: false)
             precondition(padLayout.visible, "landscape pad must be visible on \(size)")
             let rx = d.canvas.maxX - padLayout.right + padLayout.margin
-            let rw = max(44, padLayout.right - padLayout.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+            let rw = max(44, padLayout.right - padLayout.margin * 2 - TrackpadLayout.strip)
             let pf = CGRect(x: rx, y: d.canvas.minY + 8, width: rw, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
-            let inset = TrackpadLayout.stripInset(d.canvas.height)
-            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16 - inset * 2)).insetBy(dx: -2, dy: -2)
+            let sf = CGRect(x: d.canvas.maxX - padLayout.margin - TrackpadLayout.strip, y: d.canvas.minY + 8, width: TrackpadLayout.strip, height: max(44, d.canvas.height - 16)).insetBy(dx: -2, dy: -2)
             let pref = CGSize(width: min(326, max(254, size.width * 0.38)), height: min(272, max(180, size.height * 0.74)))
             let avoid = d.bar.map { [pf, sf, $0] } ?? [pf, sf]
             let card = TutorialCardLayout.place(in: size, safeTop: 0, safeBottom: 21, safeLeading: depth, safeTrailing: 0, landscape: true, avoid: avoid, preferredSize: pref, preferTop: true)

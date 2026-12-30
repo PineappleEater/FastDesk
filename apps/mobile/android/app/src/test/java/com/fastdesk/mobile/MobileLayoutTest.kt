@@ -30,6 +30,10 @@ class MobileLayoutTest {
         for ((x, y) in listOf(800f to 40f, 800f to 200f, 800f to 400f)) {
             assertEquals("$x $y", PadPlace.STRIP, wide.place(x, y, 832f, 420f))
         }
+        assertNull("775 200", wide.place(775f, 200f, 832f, 420f))
+        for ((x, y) in listOf(776f to 8f, 776f to 200f, 776f to 412f, 831f to 412f)) {
+            assertEquals("divider $x $y", PadPlace.STRIP, wide.place(x, y, 832f, 420f))
+        }
         for ((x, y) in listOf(740f to 419f, 100f to 419f)) assertNull(wide.place(x, y, 832f, 420f))
         assertEquals(0f, TrackpadLayout(440f, 860f, 1920, 1080, 1f, true, false, typing = true).keys, 0f)
         assertNull(TrackpadLayout(440f, 860f, 1920, 1080, 1f, false, false).place(20f, 859f, 440f, 860f))
@@ -174,14 +178,18 @@ class MobileLayoutTest {
             val screen = Rect(0f, 0f, w, h)
             val sides = if (depth > 0f) listOf(depth to 0f, 0f to depth) else listOf(0f to 0f)
             for ((hl, hr) in sides) for (mouseKey in listOf(false, true)) {
-                val scrollChoices = if (mouseKey) listOf(false, true) else listOf(false)
-                for (rightScrollBezel in scrollChoices) {
+                for (rightScrollBezel in listOf(false, true)) {
                     val base = DockLayout(
                         w, h, true, hl, 21f, mouseKey,
                         housingRight = hr, rightScrollBezel = rightScrollBezel
                     )
                     if (rightScrollBezel) {
-                        assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
+                        if (mouseKey) {
+                            assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
+                        } else {
+                            assertEquals("$w x $h directTouch leftBezel", hl, base.leftBezel, 0.01f)
+                            assertTrue("$w x $h directTouch rightBezel", base.rightBezel >= minOf(maxOf(maxOf(hl, hr), 54f), w * 0.14f) - 0.01f)
+                        }
                         assertTrue(base.rightScroll != null && base.rightScroll!!.left >= base.canvas.right - 0.01f)
                     } else {
                         assertNull(base.rightScroll)

@@ -48,24 +48,141 @@ import kotlin.math.roundToInt
 @Composable
 internal fun TrackpadControls(
     pad: TrackpadLayout, landscape: Boolean, light: Int, stripY: Float, click: (Int) -> Unit,
+    stripOnBezel: Boolean = false,
+    backdrop: StreamBackdrop = StreamBackdrop.GRAY,
     onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     modifier: Modifier
 ) {
     if (!pad.visible) return
     val scheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
+    val cardStripActive = light and 4 != 0 && !stripOnBezel
+    val bezelStripLinked = light and 4 != 0 && stripOnBezel
+    val dividerLit = cardStripActive || bezelStripLinked
+    val onLightGray = backdrop == StreamBackdrop.GRAY && scheme.surface.luminance() > 0.5f
+    val accent = scheme.primary
     val glowAlpha by animateFloatAsState(if (light and 4 != 0) 1f else 0f, tween(180), label = "strip glow")
+    val cardGlowAlpha by animateFloatAsState(if (cardStripActive) 1f else 0f, tween(if (cardStripActive) 80 else 220), label = "card strip glow")
+    val washAlpha by animateFloatAsState(
+        when {
+            cardStripActive -> 1f
+            bezelStripLinked -> 0.22f
+            else -> 0f
+        },
+        tween(if (dividerLit) 80 else 220),
+        label = "card strip wash"
+    )
+    val dividerAlpha by animateFloatAsState(
+        when {
+            cardStripActive -> if (onLightGray) 0.72f else 0.88f
+            bezelStripLinked -> if (onLightGray) 0.45f else 0.55f
+            else -> if (onLightGray) 0.16f else 0.22f
+        },
+        tween(if (dividerLit) 80 else 220),
+        label = "card divider alpha"
+    )
+    val scrollLabel = stringResource(R.string.mobile_pad_scroll)
     BoxWithConstraints(modifier) {
-        val slot = if (landscape) Modifier.align(AbsoluteAlignment.BottomRight).width(pad.right.dp).fillMaxHeight()
+        if (landscape) {
+            val slot = Modifier.align(AbsoluteAlignment.BottomRight).width(pad.right.dp).fillMaxHeight()
                 .padding(horizontal = 8.dp, vertical = 8.dp)
-            else Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.surface.dp).padding(horizontal = 12.dp)
-        val inset = if (landscape) TrackpadLayout.stripInset(maxHeight.value).dp else 0.dp
-        val stripTopPx = with(density) { ((if (landscape) 8f else maxHeight.value - pad.surface) + inset.value).dp.toPx() }
+            val stripTopPx = with(density) { 8f.dp.toPx() }
+            val dividerColor = when {
+                dividerLit && onLightGray -> accent.copy(alpha = dividerAlpha)
+                dividerLit -> Color(0xFFBAE6FD).copy(alpha = dividerAlpha)
+                onLightGray -> scheme.onSurface.copy(alpha = dividerAlpha)
+                else -> Color.White.copy(alpha = dividerAlpha)
+            }
+            val washLeft = if (onLightGray) accent.copy(alpha = 0.05f * washAlpha) else Color(0xFF5AB8FF).copy(alpha = 0.14f * washAlpha)
+            val washMid = if (onLightGray) accent.copy(alpha = 0.09f * washAlpha) else Color(0xFF93D3FF).copy(alpha = 0.20f * washAlpha)
+            val washRight = if (onLightGray) scheme.onSurface.copy(alpha = 0.08f * washAlpha) else Color.White.copy(alpha = 0.22f * washAlpha)
+            val bloomMid = if (onLightGray) scheme.onSurface.copy(alpha = 0.08f * cardGlowAlpha) else Color.White.copy(alpha = 0.20f * cardGlowAlpha)
+            val bloomCore = if (onLightGray) accent.copy(alpha = 0.32f * cardGlowAlpha) else Color.White.copy(alpha = 0.70f * cardGlowAlpha)
+            val bloomInner = if (onLightGray) accent.copy(alpha = 0.12f * cardGlowAlpha) else Color(0xFFADE0FF).copy(alpha = 0.28f * cardGlowAlpha)
+            Row(slot.glass(Corner.large).clip(Corner.large)) {
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.SwipeVertical,
+                        null,
+                        tint = scheme.onSurfaceVariant.copy(alpha = if (dividerLit) 0.40f else 0.60f)
+                    )
+                }
+                Box(
+                    Modifier
+                        .width((if (dividerLit) 1.25f else 1f).dp)
+                        .fillMaxHeight()
+                        .background(dividerColor)
+                )
+                Box(
+                    Modifier
+                        .width(TrackpadLayout.STRIP.dp)
+                        .fillMaxHeight()
+                        .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            if (washAlpha > 0.01f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(listOf(washLeft, washMid, washRight))
+                                )
+                            }
+                            if (cardGlowAlpha > 0.01f) {
+                                val edge = 12.dp.toPx()
+                                val localY = (if (stripY >= 0f) stripY - stripTopPx else size.height / 2f)
+                                    .coerceIn(edge, (size.height - edge).coerceAtLeast(edge))
+                                val outerRadius = 56.dp.toPx()
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            accent.copy(alpha = 0.45f * cardGlowAlpha),
+                                            bloomMid,
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(size.width / 2f, localY),
+                                        radius = outerRadius
+                                    ),
+                                    radius = outerRadius,
+                                    center = Offset(size.width / 2f, localY)
+                                )
+                                val innerRadius = 30.dp.toPx()
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            bloomCore,
+                                            bloomInner,
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(size.width / 2f, localY),
+                                        radius = innerRadius
+                                    ),
+                                    radius = innerRadius,
+                                    center = Offset(size.width / 2f, localY)
+                                )
+                            }
+                            drawContent()
+                        }
+                        .clearAndSetSemantics { contentDescription = scrollLabel },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.SwapVert,
+                        scrollLabel,
+                        modifier = Modifier.size(16.dp),
+                        tint = scheme.onSurfaceVariant.copy(alpha = if (cardStripActive) 0.35f else 0.80f)
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+        val slot = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.surface.dp).padding(horizontal = 12.dp)
+        val stripTopPx = with(density) { (maxHeight.value - pad.surface).dp.toPx() }
         Row(slot, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val keys = if (landscape) 0f else pad.keys
+            val keys = pad.keys
             Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }.glass(Corner.large)) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (pad.surface - keys > 100f || landscape)
+                    if (pad.surface - keys > 100f)
                         Icon(Icons.Outlined.SwipeVertical, null, tint = scheme.onSurfaceVariant.copy(alpha = .6f))
                 }
                 if (keys > 0f) {
@@ -78,7 +195,7 @@ internal fun TrackpadControls(
                 }
             }
             val glowColor = scheme.onSurface
-            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight().padding(vertical = inset)
+            Box(Modifier.width(TrackpadLayout.STRIP.dp).fillMaxHeight()
                 .onGloballyPositioned { onAnchor("pad.scrollStrip", it) }
                 .glass(CircleShape)
                 .clip(CircleShape)

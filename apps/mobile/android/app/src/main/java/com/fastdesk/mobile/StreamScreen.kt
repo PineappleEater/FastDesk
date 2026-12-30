@@ -440,6 +440,7 @@ fun StreamScreen(
     var leftKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightKeyTouch by remember { mutableStateOf<Offset?>(null) }
     var rightScrollTouch by remember { mutableStateOf<Offset?>(null) }
+    var stripOnBezel by remember { mutableStateOf(false) }
     var tutorialCompleted by remember { mutableStateOf(prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
     var showTutorial by remember { mutableStateOf(false) }
     var tutorialLeftClickToken by remember { mutableIntStateOf(0) }
@@ -994,7 +995,7 @@ fun StreamScreen(
         housingRight = housingRight,
         cutoutTop = cutoutTopDp,
         cutoutBottom = cutoutBottomDp,
-        rightScrollBezel = options.touchMode == TouchControlMode.FULL_TRACKPAD,
+        rightScrollBezel = true,
         orbXFraction = dockOrbXFraction.takeIf { it >= 0f },
         orbYFraction = dockOrbYFraction.takeIf { it >= 0f },
         showAllDisplays = showAllDisplays,
@@ -2354,7 +2355,11 @@ fun StreamScreen(
 
         // Untransformed raw touch, 3-finger quick-tap & external mouse/trackpad overlay
         val externalScrollBezelPx by rememberUpdatedState(
-            with(density) { (dock.rightScroll?.width ?: 0f).dp.toPx() }
+            if (options.touchMode == TouchControlMode.FULL_TRACKPAD) {
+                with(density) { (dock.rightScroll?.width ?: 0f).dp.toPx() }
+            } else {
+                0f
+            }
         )
         AndroidView(
             factory = { ctx ->
@@ -2632,6 +2637,7 @@ fun StreamScreen(
                         // 3-finger quick tap (within 300ms, minimal movement) toggles native Android keyboard
                         when (actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
+                                stripOnBezel = false
                                 gestureStartMs = event.eventTime
                                 maxPointersInGesture = 1
                                 threeFingerCandidate = false
@@ -2741,6 +2747,7 @@ fun StreamScreen(
                     onScrollStrip = { event, dx, dy ->
                         if (inputDispatcher.enabled) {
                             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                stripOnBezel = true
                                 copyAt = null
                                 momentum.beginTouch()
                             }
@@ -2770,7 +2777,13 @@ fun StreamScreen(
         )
 
         if (controlsReady) {
-            TrackpadControls(pad, landscape, padLight, stripY, ::clickKey, onAnchor = { key, coords -> recordAnchor(key, coords) }, modifier = placed(canvas))
+            TrackpadControls(
+                pad, landscape, padLight, stripY, ::clickKey,
+                stripOnBezel = stripOnBezel,
+                backdrop = backdrop,
+                onAnchor = { key, coords -> recordAnchor(key, coords) },
+                modifier = placed(canvas)
+            )
             if (options.touchMode == TouchControlMode.FULL_TRACKPAD && dock.rightScroll == null) {
                 ScrollHint(stripInUse, stripY, placed(canvas))
             }
@@ -2798,7 +2811,9 @@ fun StreamScreen(
                     modifier = placed(it)
                 )
             }
-            dock.rightScroll?.let { RightScrollBezelGlow(padLight and 4 != 0 || stripInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
+            val bezelScrollInUse = (padLight and 4 != 0 || stripInUse) &&
+                (options.touchMode != TouchControlMode.TRACKPAD_RELATIVE || stripOnBezel)
+            dock.rightScroll?.let { RightScrollBezelGlow(bezelScrollInUse, rightScrollTouch, stripY, backdrop, placed(it)) }
         }
 
         val failed = streamStatus?.stage == "error" || streamStatus?.stage == "stopped"

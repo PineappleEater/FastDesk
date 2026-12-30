@@ -262,18 +262,8 @@ struct DockLayout {
         let isTablet = min(w, h) >= 560
         let baseBezel: CGFloat = isTablet ? 56 : (w < 700 ? 54 : 56)
         let symmetricBezel = min(max(cutoutDepth, baseBezel), w * 0.14)
-        let lb: CGFloat
-        let rb: CGFloat
-        if rightScrollBezel {
-            lb = symmetricBezel
-            rb = symmetricBezel
-        } else if mouseKey {
-            lb = symmetricBezel
-            rb = symmetricBezel
-        } else {
-            lb = housingLeft
-            rb = symmetricBezel
-        }
+        let lb: CGFloat = mouseKey ? symmetricBezel : housingLeft
+        let rb: CGFloat = symmetricBezel
         leftBezel = lb
         rightBezel = rb
         canvas = CGRect(x: lb, y: 0, width: max(1, w - lb - rb), height: h)

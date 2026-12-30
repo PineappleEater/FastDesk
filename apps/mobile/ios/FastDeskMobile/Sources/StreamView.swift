@@ -1189,6 +1189,7 @@ struct StreamView: View {
     @State private var currentZoom: CGFloat = 1.0
     @State private var padLight: PadLight = []
     @State private var stripY: CGFloat? = nil
+    @State private var stripOnBezel = false
     @State private var localQuarterTurn = false
     @State private var rotationRequest = 0
     @State private var systemKeyboardActive: Bool = false
@@ -1317,7 +1318,7 @@ struct StreamView: View {
             cutoutBand: nil,
             bottom: edges.bottom,
             mouseKey: options.touchMode != .directTouch,
-            rightScrollBezel: options.touchMode == .fullTrackpad,
+            rightScrollBezel: true,
             orbXFraction: dockOrbXFraction >= 0 ? CGFloat(dockOrbXFraction) : nil,
             orbYFraction: dockOrbYFraction >= 0 ? CGFloat(dockOrbYFraction) : nil,
             folded: folded,
@@ -1387,6 +1388,7 @@ struct StreamView: View {
                     padLight = next
                 },
                 onStripY: { stripY = $0 },
+                onStripSource: { stripOnBezel = $0 },
                 dismissOverlayMenuIfOpen: {
                     if copyAt != nil { offerCopy(at: nil) }
                     return closePanel()
@@ -1429,6 +1431,7 @@ struct StreamView: View {
             if streamHasVideo {
                 TrackpadControls(mode: options.touchMode, videoSize: videoSize, zoom: currentZoom,
                     landscape: landscape, typing: typing, light: padLight, stripY: stripY,
+                    stripOnBezel: stripOnBezel, backdrop: backdrop,
                     showInnerScrollHint: dock.rightScroll == nil, click: { button in
                         inputSession.canvas?.click(button)
                     }, scroll: { delta in
@@ -1643,7 +1646,7 @@ struct StreamView: View {
             }
             if streamHasVideo, let scrollBezel = dock.rightScroll {
                 RightScrollBezel(
-                    inUse: padLight.contains(.strip),
+                    inUse: padLight.contains(.strip) && (options.touchMode != .trackpadRelative || stripOnBezel),
                     stripY: stripY,
                     backdrop: backdrop,
                     canvas: { inputSession.canvas },

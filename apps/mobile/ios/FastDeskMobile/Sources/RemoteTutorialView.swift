@@ -781,7 +781,7 @@ struct RemoteTutorialOverlay: View {
                 guard fallbackPad.visible else { return nil }
                 if landscape {
                     let rx = dock.canvas.maxX - fallbackPad.right + fallbackPad.margin
-                    let rw = max(44, fallbackPad.right - fallbackPad.margin * 2 - TrackpadLayout.gap - TrackpadLayout.strip)
+                    let rw = max(44, fallbackPad.right - fallbackPad.margin * 2 - TrackpadLayout.strip)
                     return CGRect(x: rx, y: dock.canvas.minY + 8, width: rw, height: max(44, dock.canvas.height - 16))
                 } else {
                     let py = dock.canvas.maxY - fallbackPad.surface
@@ -793,8 +793,7 @@ struct RemoteTutorialOverlay: View {
                 guard fallbackPad.visible else { return nil }
                 let sx = dock.canvas.maxX - fallbackPad.margin - TrackpadLayout.strip
                 if landscape {
-                    let inset = TrackpadLayout.stripInset(dock.canvas.height)
-                    return CGRect(x: sx, y: dock.canvas.minY + 8 + inset, width: TrackpadLayout.strip, height: max(44, dock.canvas.height - 16 - inset * 2))
+                    return CGRect(x: sx, y: dock.canvas.minY + 8, width: TrackpadLayout.strip, height: max(44, dock.canvas.height - 16))
                 } else {
                     let py = dock.canvas.maxY - fallbackPad.surface
                     return CGRect(x: sx, y: py + 8, width: TrackpadLayout.strip, height: max(44, fallbackPad.surface - 8))
@@ -805,7 +804,7 @@ struct RemoteTutorialOverlay: View {
                 list.append(TutorialTarget(rect: pf.insetBy(dx: -2, dy: -2), cornerRadius: Corner.large, showArrow: true))
             }
             if let sf = stripFrame {
-                list.append(TutorialTarget(rect: sf.insetBy(dx: -2, dy: -2), cornerRadius: TrackpadLayout.strip * 0.5, showScrollDot: true, showArrow: false))
+                list.append(TutorialTarget(rect: sf.insetBy(dx: -2, dy: -2), cornerRadius: landscape ? Corner.large : TrackpadLayout.strip * 0.5, showScrollDot: true, showArrow: false))
             }
             return list
         case .modeTrackpadSwitch, .modeFullSwitch:

@@ -128,12 +128,17 @@ struct TrackpadControls: View {
     let typing: Bool
     let light: PadLight
     let stripY: CGFloat?
+    var stripOnBezel: Bool = false
+    var backdrop: StreamBackdrop = .gray
     var showInnerScrollHint: Bool = true
     /// Both for VoiceOver only. The canvas below takes every touch.
     let click: (UInt8) -> Void
     let scroll: (Int16) -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     private var stripInUse: Bool { light.contains(.strip) }
+    private var cardStripActive: Bool { light.contains(.strip) && !stripOnBezel }
+    private var bezelStripLinked: Bool { light.contains(.strip) && stripOnBezel }
 
     var body: some View {
         Group {
@@ -198,9 +203,131 @@ struct TrackpadControls: View {
     }
 
     private func padSurface(_ pad: TrackpadLayout, height: CGFloat) -> some View {
-        let keys = landscape ? 0 : pad.keys
         let shape = RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-        return HStack(spacing: TrackpadLayout.gap) {
+        if landscape {
+            let onLightGray = backdrop == .gray && colorScheme == .light
+            let dividerLit = cardStripActive || bezelStripLinked
+            let dividerColor: Color = {
+                if dividerLit {
+                    return onLightGray
+                        ? Color.accentColor.opacity(cardStripActive ? 0.72 : 0.45)
+                        : Color(red: 0.73, green: 0.90, blue: 1.0).opacity(cardStripActive ? 0.88 : 0.55)
+                }
+                return onLightGray ? Color.primary.opacity(0.16) : Color.white.opacity(0.22)
+            }()
+            let washLeft = onLightGray
+                ? Color.accentColor.opacity(0.05)
+                : Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.14)
+            let washMid = onLightGray
+                ? Color.accentColor.opacity(0.09)
+                : Color(red: 0.58, green: 0.83, blue: 1.0).opacity(0.20)
+            let washRight = onLightGray
+                ? Color.primary.opacity(0.08)
+                : Color.white.opacity(0.22)
+            let bloomMid = onLightGray ? Color.primary.opacity(0.08) : Color.white.opacity(0.20)
+            let bloomCore = onLightGray ? Color.accentColor.opacity(0.32) : Color.white.opacity(0.70)
+            let bloomInner = onLightGray
+                ? Color.accentColor.opacity(0.12)
+                : Color(red: 0.68, green: 0.88, blue: 1.0).opacity(0.28)
+            return AnyView(
+                HStack(spacing: 0) {
+                    ZStack {
+                        if height > 100 {
+                            Image(systemName: "hand.draw")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                                .opacity(dividerLit ? 0.65 : 1.0)
+                                .animation(.easeOut(duration: dividerLit ? 0.08 : 0.22), value: dividerLit)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .tutorialAnchor("pad.surface")
+
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(width: dividerLit ? 1.25 : 1.0)
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: dividerLit ? Color(red: 0.35, green: 0.72, blue: 1.0).opacity(cardStripActive ? 0.55 : 0.30) : .clear,
+                                radius: dividerLit ? 4 : 0)
+                        .animation(.easeOut(duration: dividerLit ? 0.08 : 0.22), value: dividerLit)
+
+                    ZStack {
+                        // Layer 1: full-height wash gradient (full while scrolling card, faint when linked to right bezel).
+                        LinearGradient(
+                            colors: [washLeft, washMid, washRight],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .white.opacity(0.65), location: 0.0),
+                                    .init(color: .white, location: 0.10),
+                                    .init(color: .white, location: 0.90),
+                                    .init(color: .white.opacity(0.65), location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .opacity(cardStripActive ? 1.0 : (bezelStripLinked ? 0.22 : 0.0))
+                        .animation(.easeOut(duration: cardStripActive || bezelStripLinked ? 0.08 : 0.22), value: cardStripActive)
+                        .animation(.easeOut(duration: bezelStripLinked ? 0.08 : 0.22), value: bezelStripLinked)
+
+                        // Layer 2: finger-centered optical bloom ONLY when scrolling inside the card.
+                        GeometryReader { geo in
+                            let frame = geo.frame(in: .named("streamCanvas"))
+                            let rawY = (stripY ?? frame.midY) - frame.minY
+                            let clampedY = min(max(12, rawY), max(12, geo.size.height - 12))
+                            ZStack {
+                                RadialGradient(
+                                    colors: [Color.accentColor.opacity(0.45), bloomMid, .clear],
+                                    center: .center,
+                                    startRadius: 2,
+                                    endRadius: 56
+                                )
+                                .frame(width: 112, height: 112)
+                                .position(x: geo.size.width / 2, y: clampedY)
+
+                                RadialGradient(
+                                    colors: [bloomCore, bloomInner, .clear],
+                                    center: .center,
+                                    startRadius: 1,
+                                    endRadius: 30
+                                )
+                                .frame(width: 60, height: 60)
+                                .position(x: geo.size.width / 2, y: clampedY)
+                            }
+                            .opacity(cardStripActive ? 1 : 0)
+                            .animation(.easeOut(duration: cardStripActive ? 0.08 : 0.22), value: cardStripActive)
+                        }
+
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .opacity(cardStripActive ? 0.35 : 0.80)
+                            .animation(.easeOut(duration: cardStripActive ? 0.08 : 0.22), value: cardStripActive)
+                    }
+                    .frame(width: TrackpadLayout.strip)
+                    .frame(maxHeight: .infinity)
+                    .clipped()
+                    .tutorialAnchor("pad.scrollStrip")
+                    .accessibilityElement()
+                    .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
+                    .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
+                }
+                .clipShape(shape)
+                .remoteSurface(shape)
+                .allowsHitTesting(false)
+                .padding(.horizontal, pad.margin)
+                .frame(height: max(0, height - 16))
+                .padding(.top, 8)
+            )
+        }
+
+        let keys = pad.keys
+        return AnyView(HStack(spacing: TrackpadLayout.gap) {
             ZStack {
                 if height - keys > 100 {
                     Image(systemName: "hand.draw").font(.title3).foregroundStyle(.secondary)
@@ -259,12 +386,11 @@ struct TrackpadControls: View {
                 .tutorialAnchor("pad.scrollStrip")
                 .accessibilityLabel(mobileActionLabel("滚动", "Scroll"))
                 .accessibilityAdjustableAction { scroll($0 == .increment ? 120 : -120) }
-                .padding(.vertical, landscape ? TrackpadLayout.stripInset(height) : 0)
         }
         .allowsHitTesting(false)
         .padding(.horizontal, pad.margin)
-        .frame(height: landscape ? max(0, height - 16) : height)
-        .padding(.top, 8)
+        .frame(height: height)
+        .padding(.top, 8))
     }
 }
 

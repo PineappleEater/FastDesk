@@ -75,14 +75,13 @@ struct TrackpadLayout {
     static let strip: CGFloat = 48
     /// Beside the pad and its strip.
     var margin: CGFloat { onRight ? 8 : 12 }
-    /// The strip in landscape ends this far from the pad's upper and lower end.
-    static func stripInset(_ height: CGFloat) -> CGFloat { min(68, max(0, height - 64) / 2) }
 
     /// What lies at this point of the canvas, apart from the picture and the open pad.
     func place(at point: CGPoint, in size: CGSize) -> PadPlace? {
         guard visible, point.x >= viewport.width || point.y >= viewport.height else { return nil }
         let end = size.width - margin - Self.strip
-        if point.x >= end - Self.gap / 2 {
+        let split = onRight ? end : (end - Self.gap / 2)
+        if point.x >= split {
             return .strip
         }
         guard !onRight, keys > 0, point.y >= size.height - keys else { return nil }

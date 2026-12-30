@@ -408,6 +408,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
         }
     }
     var externalScrollBezelWidth: CGFloat = 0
+    var onStripSource: ((Bool) -> Void)?
+    private var stripFromBezel = false
     var backdrop: StreamBackdrop = .gray {
         didSet {
             if oldValue != backdrop {
@@ -1464,7 +1466,14 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
             let loc = t.location(in: self)
             lastFinger = loc
             let tid = id(for: t)
-            if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let place = place(of: t, at: loc) { translator.land(tid, on: place) }
+            if phase == UInt8(FD_TOUCH_PHASE_BEGAN), let place = place(of: t, at: loc) {
+                translator.land(tid, on: place)
+                if place == .strip {
+                    let fromBezel = (t.view as? TouchRelayView)?.padPlace == .strip
+                    stripFromBezel = fromBezel
+                    onStripSource?(fromBezel)
+                }
+            }
             pts.append(FdTouchPoint(id: tid, x: Float(loc.x), y: Float(loc.y), phase: phase))
             if phase == UInt8(FD_TOUCH_PHASE_ENDED) || phase == UInt8(FD_TOUCH_PHASE_CANCELLED) {
                 let key = ObjectIdentifier(t)
@@ -1798,6 +1807,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
     var onThreeFingerTap: (() -> Void)? = nil
     var onPadLight: ((PadLight) -> Void)? = nil
     var onStripY: ((CGFloat?) -> Void)? = nil
+    var onStripSource: ((Bool) -> Void)? = nil
     var dismissOverlayMenuIfOpen: (() -> Bool)? = nil
     var onSelected: ((CGPoint) -> Void)? = nil
     var onViewCreated: ((VideoCanvasUIView) -> Void)? = nil
@@ -1817,6 +1827,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         v.onThreeFingerTap = onThreeFingerTap
         v.onPadLight = onPadLight
         v.onStripY = onStripY
+        v.onStripSource = onStripSource
         v.remoteMac = remoteMac
         v.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         v.onSelected = onSelected
@@ -1838,6 +1849,7 @@ struct MetalVideoCanvas: UIViewRepresentable {
         uiView.onThreeFingerTap = onThreeFingerTap
         uiView.onPadLight = onPadLight
         uiView.onStripY = onStripY
+        uiView.onStripSource = onStripSource
         uiView.remoteMac = remoteMac
         uiView.dismissOverlayMenuIfOpen = dismissOverlayMenuIfOpen
         uiView.onSelected = onSelected
