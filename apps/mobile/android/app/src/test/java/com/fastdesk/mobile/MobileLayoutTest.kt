@@ -321,15 +321,17 @@ class MobileLayoutTest {
             956f, 440f, true, 62f, 21f, mouseKey = true, folded = true,
             housingRight = 0f, rightScrollBezel = true, showAllDisplays = true
         )
-        val fixedAvoid = listOf(pmDock.allDisplays!!, pmDock.rotateKey!!)
+        val pmAll = pmDock.allDisplays!!
+        val pmRot = pmDock.rotateKey!!
+        val fixedAvoid = listOf(pmAll, pmRot)
         val snappedClear = DockLayout.snapOrbOrigin(
-            projectedX = pmDock.allDisplays.left, projectedY = 40f,
+            projectedX = pmAll.left, projectedY = 40f,
             width = 956f, height = 440f, bottom = 21f,
             leftBezel = 62f, rightBezel = 62f,
             cutoutRect = pmDock.cutoutRect, orbHeight = pmTabH, avoidRects = fixedAvoid
         )
         val snappedRect = Rect(snappedClear.x, snappedClear.y, snappedClear.x + 44f, snappedClear.y + pmTabH)
-        assertTrue("tall tab should bounce below rotateKey: $snappedRect", snappedRect.top >= pmDock.rotateKey.bottom + 6f)
+        assertTrue("tall tab should bounce below rotateKey: $snappedRect", snappedRect.top >= pmRot.bottom + 6f)
         for (r in fixedAvoid) assertFalse("tall tab collided with fixed control", snappedRect.overlaps(r))
 
         val pmIslandSnap = DockLayout.snapOrbOrigin(
