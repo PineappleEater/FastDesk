@@ -1754,18 +1754,31 @@ struct StreamView: View {
             }
             if let panel {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
-                let displayMaxHeight = min(dock.panel.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
+                let panelRect: CGRect = {
+                    guard showingTutorial else { return dock.panel }
+                    if landscape && size.width < 600 {
+                        return CGRect(x: dock.panel.minX, y: dock.panel.minY,
+                                      width: dock.panel.width, height: max(120, dock.panel.height - 58))
+                    }
+                    if !landscape && size.height < 580 {
+                        let shift = min(54, max(0, dock.panel.height - 120))
+                        return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
+                                      width: dock.panel.width, height: max(120, dock.panel.height - shift))
+                    }
+                    return dock.panel
+                }()
+                let displayMaxHeight = min(panelRect.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
                 PanelSurface(
                     maxHeight: panel == .display ? displayMaxHeight : nil,
                     scrollTargetId: panel == .display ? "display.filter" : nil,
                     scrollTrigger: panel == .display ? tutorialScrollToFilterToken : 0
                 ) { content(of: panel, dock: dock, landscape: landscape) }
                     .tutorialAnchor("panel.open")
-                    .frame(maxWidth: dock.panel.width, maxHeight: dock.panel.height,
+                    .frame(maxWidth: panelRect.width, maxHeight: panelRect.height,
                            alignment: landscape ? (openRight ? .topLeading : .topTrailing) : .bottom)
                     .transition(.opacity)
                     .id(panel)
-                    .modifier(Placed(dock.panel))
+                    .modifier(Placed(panelRect))
             }
         }
         .animation(.easeInOut(duration: 0.18), value: panel)
