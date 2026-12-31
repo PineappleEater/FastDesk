@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -109,7 +110,7 @@ internal fun StreamDock(
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1f))) {
         if (landscape) {
-            Column(modifier.glass(CircleShape).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(modifier.glass(CircleShape).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 items(Modifier.fillMaxWidth().weight(1f))
             }
         } else {
@@ -271,22 +272,25 @@ internal fun ControlPanel(
         { PanelTile(Icons.Outlined.ContentPaste, words("剪贴板", "Clipboard"), it) { open(StreamTool.CLIPBOARD) } },
         { PanelTile(Icons.Outlined.Memory, if (mac) words("活动监视器", "Activity Monitor") else words("任务管理器", "Task Manager"), it, onClick = tasks) }
     )
-    // Four equal columns, so the row at the bottom lines up with the tiles.
-    val large = LocalDensity.current.fontScale >= 1.5f
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        tiles.chunked(if (large) 2 else 4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
-        }
-        val sleep: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.SLEEP.button, it) { power(PowerAction.SLEEP) } }
-        val restart: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.RESTART.button, it) { power(PowerAction.RESTART) } }
-        val end: @Composable (Modifier) -> Unit = { BottomButton(words("断开", "Disconnect"), it, red = true, onClick = disconnect) }
-        if (large) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
-            end(Modifier.fillMaxWidth())
-        } else BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val one = (maxWidth - 24.dp) / 4
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                sleep(Modifier.width(one)); end(Modifier.weight(1f)); restart(Modifier.width(one))
+    // Four equal columns when there is room, or two columns on compact panels / large font.
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val large = fontScale >= 1.4f || (maxWidth.value / fontScale.coerceAtLeast(1f)) < 260f
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tiles.chunked(if (large) 2 else 4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+            }
+            val sleep: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.SLEEP.button, it) { power(PowerAction.SLEEP) } }
+            val restart: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.RESTART.button, it) { power(PowerAction.RESTART) } }
+            val end: @Composable (Modifier) -> Unit = { BottomButton(words("断开", "Disconnect"), it, red = true, onClick = disconnect) }
+            if (large) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
+                end(Modifier.fillMaxWidth())
+            } else {
+                val one = (maxWidth - 24.dp) / 4
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sleep(Modifier.width(one)); end(Modifier.weight(1f)); restart(Modifier.width(one))
+                }
             }
         }
     }
@@ -548,32 +552,30 @@ internal fun DisplayPanel(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-            Box(Modifier.weight(1f)) {
-                Segments(
-                    StreamQualityChoices.fpsOptions.map { "$it" },
-                    StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
-                ) { index ->
-                    val nextFps = StreamQualityChoices.fpsOptions[index]
-                    val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
-                    persist(next)
-                    onOptions { next }
-                    if (core) {
-                        val size = if (next.displayMode.isVirtualMode()) {
-                            fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
-                        } else {
-                            DesktopSize(next.width, next.height)
+            Segments(
+                StreamQualityChoices.fpsOptions.map { "$it" },
+                StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
+            ) { index ->
+                val nextFps = StreamQualityChoices.fpsOptions[index]
+                val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
+                persist(next)
+                onOptions { next }
+                if (core) {
+                    val size = if (next.displayMode.isVirtualMode()) {
+                        fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
+                    } else {
+                        DesktopSize(next.width, next.height)
+                    }
+                    val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                    val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                    scope.launch {
+                        val done = call {
+                            NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
                         }
-                        val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
-                        val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
-                        scope.launch {
-                            val done = call {
-                                NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
-                            }
-                            if (done?.ok != true) {
-                                notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
-                            }
+                        if (done?.ok != true) {
+                            notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
                         }
                     }
                 }

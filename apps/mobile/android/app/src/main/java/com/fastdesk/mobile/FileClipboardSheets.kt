@@ -11,17 +11,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -123,11 +128,12 @@ fun FileTransferSheet(
 
     LaunchedEffect(Unit) { loadDir("::desktop") }
 
+    val maxSheetH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.85f).dp
     GlassSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 620.dp)
+                .heightIn(max = maxSheetH)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -142,9 +148,13 @@ fun FileTransferSheet(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
                     modifier = Modifier.weight(1f),
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                     FilledTonalButton(
                         onClick = {
                             mediaUploadLauncher.launch(
@@ -190,7 +200,10 @@ fun FileTransferSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 listOf(words("桌面", "Desktop") to "::desktop", words("下载", "Downloads") to "::downloads", words("文档", "Documents") to "::documents").forEach { (lbl, p) ->
                     FilterChip(
                         selected = currentPath == p,
@@ -213,7 +226,8 @@ fun FileTransferSheet(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
 
@@ -230,7 +244,7 @@ fun FileTransferSheet(
                 LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                     items(listing?.entries ?: emptyList(), key = { it.path }) { entry ->
                         ListItem(
-                            headlineContent = { Text(entry.name, maxLines = 1) },
+                            headlineContent = { Text(entry.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                             supportingContent = { Text(entry.formattedSize(), fontSize = 12.sp) },
                             leadingContent = {
                                 Icon(
@@ -360,6 +374,7 @@ fun ClipboardSyncSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

@@ -208,7 +208,7 @@ internal fun JoinRequestDialog(devices: PersonalDevices, cfg: WorkspaceConfig, r
     AlertDialog(onDismissRequest = { devices.answer(row,null,cfg) },
         title = { Text(words("新设备想加入“我的设备”","A new device wants to join My devices")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(row.getJSONObject("profile").getString("name"))
                 Text(row.getString("request_id").take(8), style = MaterialTheme.typography.headlineSmall,
                     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
@@ -269,7 +269,14 @@ internal fun MyDevicesDialog(devices: PersonalDevices, cfg: WorkspaceConfig) {
                 if (devices.link.isNotEmpty()) {
                     if (devices.link.startsWith("fastdesk://")) {
                         val bitmap = remember(devices.link) { generateQrBitmap(devices.link, 720) }
-                        bitmap?.let { Image(it.asImageBitmap(), "QR", Modifier.fillMaxWidth()) }
+                        bitmap?.let {
+                            Image(
+                                it.asImageBitmap(),
+                                "QR",
+                                Modifier.fillMaxWidth().heightIn(max = 240.dp),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                            )
+                        }
                         Text(words("五分钟内扫码，在已有设备上确认。","Scan within five minutes, then approve."))
                     } else Text(words("恢复密钥请离线保管，切勿分享。","Store the recovery key offline. Never share it."))
                     TextButton(onClick = { clipboard.setText(AnnotatedString(devices.link)) }) { Text(words("复制","Copy")) }

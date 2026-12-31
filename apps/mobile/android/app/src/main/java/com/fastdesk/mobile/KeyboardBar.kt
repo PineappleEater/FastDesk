@@ -89,9 +89,12 @@ internal fun KeyboardBar(
                 if (before <= 20.dp.toPx() && travel > 20.dp.toPx()) dismiss()
             }
         }.padding(horizontal = 6.dp, vertical = 6.dp)) {
-            val wide = maxWidth >= 640.dp
+            val wide = maxWidth >= 720.dp
+            val narrowFn = !wide && function && maxWidth < 380.dp
             // The last column belongs to the key that hides the keyboard.
-            val columns = if (wide) 15 else if (function) 9 else 7
+            val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else 7
+            val rows = if (wide) 1 else if (narrowFn) 3 else 2
+            val hideH = (rows * 40 + (rows - 1) * 5).dp
             Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Column(Modifier.weight(columns.toFloat()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -138,7 +141,7 @@ internal fun KeyboardBar(
                     }
                 }
             }
-            Box(Modifier.weight(1f).height(if (wide) 40.dp else 85.dp).clip(Corner.small).background(scheme.primary)
+            Box(Modifier.widthIn(min = 40.dp).weight(1f).height(hideH).clip(Corner.small).background(scheme.primary)
                 .clickable(enabled = composing == null, role = Role.Button) {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     hide()

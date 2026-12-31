@@ -76,18 +76,22 @@ internal fun PanelTile(
 @Composable
 internal fun Segments(labels: List<String>, selected: Int, modifier: Modifier = Modifier, select: (Int) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val across = if (LocalDensity.current.fontScale < 1.5f || labels.size < 3) labels.size else labels.size / 2
-    Column(modifier.fillMaxWidth().selectableGroup().clip(Corner.medium)
-        .background(scheme.onSurface.copy(alpha = .08f)).padding(3.dp)) {
-        labels.indices.chunked(across).forEach { row ->
-            Row {
-                row.forEach { index ->
-                    val active = index == selected
-                    Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(Corner.medium)
-                        .background(if (active) scheme.primary else Color.Transparent)
-                        .selectable(active, role = Role.RadioButton) { select(index) }
-                        .padding(horizontal = 4.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
-                        FitText(labels[index], MaterialTheme.typography.labelLarge, color = if (active) scheme.onPrimary else scheme.onSurface)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val effW = maxWidth.value / fontScale.coerceAtLeast(1f)
+        val across = if (labels.size >= 3 && (fontScale >= 1.45f || effW < 235f)) (labels.size + 1) / 2 else labels.size
+        Column(Modifier.fillMaxWidth().selectableGroup().clip(Corner.medium)
+            .background(scheme.onSurface.copy(alpha = .08f)).padding(3.dp)) {
+            labels.indices.chunked(across).forEach { row ->
+                Row {
+                    row.forEach { index ->
+                        val active = index == selected
+                        Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(Corner.medium)
+                            .background(if (active) scheme.primary else Color.Transparent)
+                            .selectable(active, role = Role.RadioButton) { select(index) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            FitText(labels[index], MaterialTheme.typography.labelLarge, color = if (active) scheme.onPrimary else scheme.onSurface)
+                        }
                     }
                 }
             }
@@ -144,15 +148,30 @@ private fun SpeedRow(title: String, of: Any, range: ClosedFloatingPointRange<Flo
 internal fun PanelMenu(title: String, choices: List<String>, selected: Int, value: String = choices.getOrElse(selected) { "" }, select: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Corner.small)
-        .clickable(role = Role.DropdownList) { open = true },
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Box {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(value, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1)
-                Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth.value < 290f || fontScale >= 1.3f
+        val rowContent: @Composable () -> Unit = {
+            if (stacked) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                    Row(Modifier.widthIn(max = maxWidth * 0.56f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
+                    }
+                }
             }
+        }
+        Box(Modifier.fillMaxWidth().clip(Corner.small).clickable(role = Role.DropdownList) { open = true }) {
+            rowContent()
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 choices.forEachIndexed { index, choice ->
                     DropdownMenuItem(modifier = Modifier.semantics { this.selected = index == selected },

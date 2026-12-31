@@ -296,8 +296,9 @@ class MainActivity : ComponentActivity() {
             val appUpdates = rememberAppUpdateState(this@MainActivity)
             val colors = if (darkTheme) FastDeskDarkColors else FastDeskLightColors
             val remoteCanvas = activePeer != null || activeTerminalPeer != null
+            var streamDarkBars by remember { mutableStateOf(false) }
             SideEffect {
-                applySystemBars(darkTheme || activeTerminalPeer != null)
+                applySystemBars(darkTheme || activeTerminalPeer != null || (activePeer != null && streamDarkBars))
             }
             CompositionLocalProvider(LocalAppUpdates provides appUpdates) {
             MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
@@ -314,12 +315,14 @@ class MainActivity : ComponentActivity() {
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
                         trace = checkNotNull(activeTrace),
+                        onDarkBarsChanged = { streamDarkBars = it },
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             temporaryConfig = null
                             activePeer = null
                             activeTunnel = null
                             activeTrace = null
+                            streamDarkBars = false
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -341,8 +344,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
-                // In landscape, the camera can be at either side of the page.
-                } else Box(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+                // In landscape, camera cutout or 3-button nav bar can sit on either side of the page.
+                } else Box(
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                ) {
                     if (namespaceId != null && workspaceDraft == null) {
                         HomeScreen(
                             personal = personal,

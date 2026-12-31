@@ -277,7 +277,8 @@ internal fun DisplayOverview(
             Row(Modifier.fillMaxWidth().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.padding(start = 18.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.mobile_all_displays), Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium)
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(
                     onClick = { zoom = 1f; pan = Offset.Zero },
                     modifier = Modifier.onGloballyPositioned { coords ->
@@ -413,7 +414,7 @@ internal fun DisplayOverview(
                 Box(
                     Modifier
                         .align(AbsoluteAlignment.TopLeft)
-                        .offset(x = hitLeft.dp, y = hitTop.dp)
+                        .absoluteOffset(x = hitLeft.dp, y = hitTop.dp)
                         .size(hitW.dp, hitH.dp)
                         .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
                 )
@@ -438,7 +439,7 @@ internal fun DisplayOverview(
                     Box(
                         Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = spotLeft.dp, y = spotTop.dp)
+                            .absoluteOffset(x = spotLeft.dp, y = spotTop.dp)
                             .size((spotRight - spotLeft).dp, (spotBottom - spotTop).dp)
                             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
                     )

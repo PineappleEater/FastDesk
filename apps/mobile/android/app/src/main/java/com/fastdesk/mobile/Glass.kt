@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -91,7 +92,8 @@ internal fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
         }
         Column(Modifier.fillMaxWidth().clip(shape)
             .background(panelColor().copy(alpha = if (blurred) .83f else 1f))
-            // The sheet reaches the lower edge. Its content stays above the gesture bar and the keyboard.
+            // The sheet reaches the lower edge. Its content stays above the gesture bar, camera cutout, and keyboard.
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .navigationBarsPadding().imePadding()) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(vertical = if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480) 5.dp else 10.dp)
                 .size(36.dp, 4.dp).background(MaterialTheme.colorScheme.onSurface.copy(.22f), CircleShape))

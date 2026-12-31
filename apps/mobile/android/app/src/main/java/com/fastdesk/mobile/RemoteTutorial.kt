@@ -596,7 +596,7 @@ private fun LiveInteractiveOverlay(
 
         Box(
             Modifier
-                .offset(x = cardRect.left.dp, y = cardRect.top.dp)
+                .absoluteOffset(x = cardRect.left.dp, y = cardRect.top.dp)
                 .size(cardRect.width.dp, cardRect.height.dp),
             contentAlignment = if (wantsTop) Alignment.TopCenter else Alignment.Center
         ) {
@@ -833,31 +833,31 @@ private fun GuideCard(
                     Modifier
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onFinish)
-                        .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 7.dp)
+                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 7.dp)
                 ) {
-                    Text(words("跳过教程", "Skip tour"), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val nextLabel = when {
                     step == TutorialStep.WELCOME -> words("开始体验", "Start")
                     step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> words("继续 · 试滤镜", "Continue · Filters")
                     else -> words("继续", "Continue")
                 }
-                PrimaryPill(nextLabel) { onNext(shouldClose) }
+                PrimaryPill(nextLabel, compact = compact) { onNext(shouldClose) }
             }
         }
     }
 }
 
 @Composable
-private fun PrimaryPill(label: String, onClick: () -> Unit) {
+private fun PrimaryPill(label: String, compact: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 7.5.dp)
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 7.5.dp)
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1007,12 +1007,12 @@ private fun StepAuxiliary(
         TutorialStep.GESTURE_THREE_FINGER -> {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(words("三指轻点", "3-finger tap"), color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(62.dp))
-                    Text(words("随时呼出 / 收起键盘", "Toggle keyboard"), color = scheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text(words("三指轻点", "3-finger tap"), color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 52.dp, max = 108.dp))
+                    Text(words("随时呼出 / 收起键盘", "Toggle keyboard"), color = scheme.onSurfaceVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(words("三指滑动", "3-finger swipe"), color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(62.dp))
-                    Text(words("上滑多任务；Mac 切桌面 / Win 切窗口（手机四指切桌面）", "Overview; spaces & windows"), color = scheme.onSurfaceVariant, fontSize = 11.5.sp)
+                    Text(words("三指滑动", "3-finger swipe"), color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 52.dp, max = 108.dp))
+                    Text(words("上滑多任务；Mac 切桌面 / Win 切窗口（手机四指切桌面）", "Overview; spaces & windows"), color = scheme.onSurfaceVariant, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
                 }
             }
         }
@@ -1058,8 +1058,8 @@ private fun StepAuxiliary(
                     words("工具", "Tools") to words("防窥 · 锁屏解锁 · 文件相册 · 终端 · 剪贴板", "Privacy · Files · Term")
                 ).forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(k, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(46.dp))
-                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(k, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 46.dp, max = 96.dp))
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -1197,7 +1197,7 @@ private fun PreviewInteractiveOverlay(
                         step, stepIndex, total, null, false, isTablet, isLive = false, compact = false,
                         stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
                         onPreviewFilter = onPreviewFilter, onSetTouchMode = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
-                        modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
+                        modifier = Modifier.weight(1f, fill = false).widthIn(max = 340.dp).fillMaxWidth()
                     )
                     InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW - 36.dp, (maxH * 0.38f).coerceAtLeast(170.dp), onTriggerMock)
                 }

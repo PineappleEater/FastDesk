@@ -307,30 +307,31 @@ class MobileLayoutTest {
                         allBtn.top <= DockLayout.TOP_PAD + 0.5f
                     )
                     val rightControls = listOfNotNull(allBtn, rot, kb, fold, d.bar)
-                    val minRightX = rightControls.minOf { it.left }
-                    if (hr == 0f || folded) {
+                    if (hr == 0f) {
+                        val minRightX = rightControls.minOf { it.left }
                         assertTrue(
                             "$w x $h hl=$hl hr=$hr mk=$mouseKey scroll=$rightScrollBezel folded=$folded canvas overlaps right controls: ${d.canvas.right} > $minRightX",
                             d.canvas.right <= minRightX + 0.01f
                         )
-                    } else {
-                        val minBezelX = listOf(allBtn, rot, fold).minOf { it.left }
-                        assertTrue(
-                            "$w x $h hl=$hl hr=$hr folded=false bezel controls overlap canvas: ${d.canvas.right} > $minBezelX",
-                            d.canvas.right <= minBezelX + 0.01f
-                        )
-                    }
-                    for (r in rightControls) {
-                        assertTrue("$w x $h hl=$hl hr=$hr control not on right: $r", r.center.x > w * 0.5f)
-                        if (d.leftKey != null && d.rightKey != null) {
-                            assertFalse("$w x $h leftKey obstructed by $r", r.overlaps(d.leftKey))
-                            assertFalse("$w x $h rightKey obstructed by $r", r.overlaps(d.rightKey))
+                        for (r in rightControls) {
+                            assertTrue("$w x $h hl=$hl hr=$hr control not on right: $r", r.center.x > w * 0.5f)
+                            if (d.leftKey != null && d.rightKey != null) {
+                                assertFalse("$w x $h leftKey obstructed by $r", r.overlaps(d.leftKey))
+                                assertFalse("$w x $h rightKey obstructed by $r", r.overlaps(d.rightKey))
+                            }
+                        }
+                        assertEquals(allBtn.center.x, rot.center.x, 0.01f)
+                        assertEquals(allBtn.center.x, kb.center.x, 0.01f)
+                        assertEquals(allBtn.center.x, fold.center.x, 0.01f)
+                        assertEquals(10f, rot.top - allBtn.bottom, 0.5f)
+                    } else if (mouseKey) {
+                        for (r in listOfNotNull(fold, kb, d.bar)) {
+                            assertFalse("$w x $h hr=$hr folded=$folded orb stack overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
+                        }
+                        for (r in listOf(allBtn, rot)) {
+                            assertFalse("$w x $h hr=$hr folded=$folded right bezel button overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
                         }
                     }
-                    assertEquals(allBtn.center.x, rot.center.x, 0.01f)
-                    assertEquals(allBtn.center.x, kb.center.x, 0.01f)
-                    assertEquals(allBtn.center.x, fold.center.x, 0.01f)
-                    assertEquals(10f, rot.top - allBtn.bottom, 0.5f)
                     val controlTopY = if (d.bar != null && abs(d.bar.center.x - fold.center.x) <= 8f) {
                         assertEquals(fold.center.x, d.bar.center.x, 0.01f)
                         assertTrue("$w x $h bar should expand above fold", d.bar.bottom <= fold.top + 0.1f)
@@ -338,10 +339,12 @@ class MobileLayoutTest {
                     } else {
                         fold.top
                     }
-                    assertTrue(
-                        "$w x $h folded=$folded keyboard not directly above control: kb=$kb top=$controlTopY",
-                        kb.bottom <= controlTopY + 0.1f && controlTopY - kb.bottom <= 14.1f
-                    )
+                    if (hr == 0f) {
+                        assertTrue(
+                            "$w x $h folded=$folded keyboard not directly above control: kb=$kb top=$controlTopY",
+                            kb.bottom <= controlTopY + 0.1f && controlTopY - kb.bottom <= 14.1f
+                        )
+                    }
                 }
             }
         }
@@ -615,6 +618,118 @@ class MobileLayoutTest {
             val lkCard = TutorialCardLayout.place(w, h, 0f, 21f, depth, 0f, true, listOf(d.leftKey!!), minOf(284f, maxOf(226f, w * 0.31f)), 150f, preferTop = true)
             assertFalse("landscape preferTop leftKey overlap", lkCard.overlaps(d.leftKey!!))
             assertTrue("landscape preferTop leftKey card drifted down: $lkCard", lkCard.top <= 120f)
+        }
+    }
+
+    @Test fun allDeviceMatrixFoldablesCutoutsAndMultiWindow() {
+        fun Rect.holds(other: Rect) = left <= other.left + 0.01f && top <= other.top + 0.01f &&
+            right >= other.right - 0.01f && bottom >= other.bottom - 0.01f
+
+        val portraitMatrix = listOf(
+            // (w, h, top, bottom)
+            listOf(320f, 840f, 24f, 48f),   // narrow cover + 3-button nav
+            listOf(344f, 882f, 28f, 24f),   // Z Fold6 cover
+            listOf(360f, 640f, 24f, 48f),   // compact phone + 3-button nav
+            listOf(360f, 350f, 0f, 0f),     // split-screen short
+            listOf(412f, 380f, 0f, 0f),     // foldable half-open
+            listOf(500f, 400f, 0f, 0f),     // freeform window
+            listOf(674f, 841f, 24f, 24f),   // unfolded foldable portrait
+            listOf(600f, 960f, 24f, 24f),   // small tablet portrait
+            listOf(800f, 1280f, 24f, 24f),  // 10" tablet portrait
+            listOf(1000f, 1600f, 24f, 24f)  // large tablet portrait
+        )
+        for (spec in portraitMatrix) {
+            val (w, h, top, bot) = spec
+            val screen = Rect(0f, 0f, w, h)
+            val d = DockLayout(w, h, false, 0f, bot, mouseKey = true, folded = false, top = top, showAllDisplays = true)
+            val bar = d.bar!!
+            assertTrue("portrait $w x $h bar out of bounds: $bar", screen.holds(bar))
+            assertTrue("portrait $w x $h panel out of bounds: ${d.panel}", screen.holds(d.panel))
+            assertFalse("portrait $w x $h bar overlaps panel", bar.overlaps(d.panel))
+            assertFalse("portrait $w x $h bar overlaps canvas", bar.overlaps(d.canvas))
+            d.allDisplays?.let { allBtn ->
+                assertTrue("portrait $w x $h allDisplays out of bounds: $allBtn", screen.holds(allBtn))
+                assertFalse("portrait $w x $h allDisplays overlaps bar", allBtn.overlaps(bar))
+            }
+            val card = TutorialCardLayout.place(
+                w, h, top, bot, 0f, 0f, false, listOf(bar), minOf(334f, w - 36f), minOf(220f, h * 0.42f)
+            )
+            assertTrue("portrait $w x $h tutorial out of bounds: $card", screen.holds(card))
+            assertFalse("portrait $w x $h tutorial overlaps bar: $card vs $bar", card.overlaps(bar))
+        }
+
+        // Landscape matrix including cover, 3-button nav, multi-window, foldables, tablets, left/right/corner punch-holes
+        data class LSpec(val w: Float, val h: Float, val hl: Float, val hr: Float, val ct: Float?, val cb: Float?)
+        val landscapeMatrix = listOf(
+            LSpec(792f, 320f, 28f, 0f, 140f, 180f),
+            LSpec(792f, 320f, 0f, 28f, 140f, 180f),
+            LSpec(882f, 344f, 32f, 0f, 148f, 196f),
+            LSpec(882f, 344f, 0f, 32f, 148f, 196f),
+            LSpec(592f, 360f, 32f, 0f, 156f, 204f),
+            LSpec(592f, 360f, 0f, 32f, 156f, 204f),
+            // Corner punch-hole (top-left / top-right)
+            LSpec(852f, 393f, 38f, 0f, 8f, 44f),
+            LSpec(852f, 393f, 0f, 38f, 8f, 44f),
+            // Unfolded foldable & tablets
+            LSpec(841f, 701f, 0f, 0f, null, null),
+            LSpec(960f, 600f, 0f, 0f, null, null),
+            LSpec(1280f, 800f, 0f, 0f, null, null),
+            LSpec(1600f, 1000f, 0f, 0f, null, null),
+            // Compact freeform/split landscape
+            LSpec(500f, 400f, 0f, 0f, null, null)
+        )
+        for (s in landscapeMatrix) {
+            val screen = Rect(0f, 0f, s.w, s.h)
+            for (folded in listOf(false, true)) {
+                val d = DockLayout(
+                    s.w, s.h, true, s.hl, 21f, mouseKey = true, folded = folded,
+                    housingRight = s.hr, cutoutTop = s.ct, cutoutBottom = s.cb,
+                    rightScrollBezel = true, showAllDisplays = true
+                )
+                val allBtn = d.allDisplays!!
+                val rot = d.rotateKey!!
+                val kb = d.keyboardKey!!
+                val fold = d.fold!!
+                val controls = listOfNotNull(allBtn, rot, kb, fold, d.bar)
+                for (r in controls) {
+                    assertTrue("landscape $s folded=$folded out of bounds: $r", screen.holds(r))
+                }
+                for (i in controls.indices) for (j in i + 1 until controls.size) {
+                    assertFalse(
+                        "landscape $s folded=$folded overlap: ${controls[i]} vs ${controls[j]}",
+                        controls[i].overlaps(controls[j])
+                    )
+                }
+                d.cutoutRect?.let { c ->
+                    for (r in controls + listOf(d.panel)) {
+                        assertFalse("landscape $s folded=$folded cutout overlap: $r vs $c", r.overlaps(c))
+                    }
+                }
+                // Default right-cutout orb stack should sit on leftBezel instead of covering canvas
+                if (s.hr > 0f && s.hl == 0f && d.leftBezel >= DockLayout.LANDSCAPE_BAR_WIDTH) {
+                    for (r in listOfNotNull(d.bar, d.fold, d.keyboardKey)) {
+                        assertFalse(
+                            "landscape $s folded=$folded default control overlaps canvas: $r vs ${d.canvas}",
+                            r.overlaps(d.canvas)
+                        )
+                    }
+                }
+            }
+            // Top-center and bottom-center dragged orb should yield wide centered panel
+            for (fy in listOf(0f, 1f)) {
+                val d = DockLayout(
+                    s.w, s.h, true, s.hl, 21f, mouseKey = true, folded = false,
+                    housingRight = s.hr, cutoutTop = s.ct, cutoutBottom = s.cb,
+                    rightScrollBezel = true, orbXFraction = 0.5f, orbYFraction = fy, showAllDisplays = true
+                )
+                val minExpectedPanelW = minOf(260f, s.w - 24f)
+                assertTrue(
+                    "landscape $s fy=$fy panel too narrow: ${d.panel}",
+                    d.panel.width >= minExpectedPanelW - 0.5f
+                )
+                assertTrue("landscape $s fy=$fy panel out of bounds: ${d.panel}", screen.holds(d.panel))
+                d.bar?.let { assertFalse("landscape $s fy=$fy panel overlaps bar", d.panel.overlaps(it)) }
+            }
         }
     }
 }
