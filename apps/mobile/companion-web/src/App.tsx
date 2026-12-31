@@ -17,7 +17,12 @@ import type {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>("light");
-  const [layout, setLayout] = useState<FrameLayout>("portrait");
+  const [layout, setLayout] = useState<FrameLayout>(() => {
+    if (typeof window === "undefined") return "portrait";
+    return window.innerWidth <= 520 || window.matchMedia?.("(pointer: coarse)").matches
+      ? "responsive"
+      : "portrait";
+  });
 
   const [config, setConfig] = useState<WorkspaceConfig>({
     passphrase: "7K4QP-9MZ2X-H8RTV-3NW6D-B5YFC",

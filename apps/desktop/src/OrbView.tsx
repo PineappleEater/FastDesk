@@ -1111,7 +1111,7 @@ export default function OrbView() {
   function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
     cancelHoverIntent();
     setSubmenuSide(resolveSubmenuSide());
-    const maxBottom = 560;
+    const maxBottom = Math.max(220, window.innerHeight - 52);
     const h =
       key === "quality" && proCodecOpen
         ? 516
@@ -1119,7 +1119,7 @@ export default function OrbView() {
         ? 556
         : SUBMENU_HEIGHT[key];
     const desired = Math.max(0, el.offsetTop - 4);
-    const clamped = Math.max(0, Math.min(desired, maxBottom - h));
+    const clamped = Math.max(0, Math.min(desired, Math.max(0, maxBottom - Math.min(h, maxBottom))));
     setSubmenuTop(clamped);
     setSubmenu(key);
   }

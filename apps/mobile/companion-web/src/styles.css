@@ -83,17 +83,32 @@ select {
 .stage-shell {
   width: 100%;
   height: 100%;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: 16px;
   gap: 14px;
   overflow: auto;
 }
 
+.stage-shell > :first-child {
+  margin-top: auto;
+}
+
+.stage-shell > :last-child {
+  margin-bottom: auto;
+}
+
 .stage-shell.responsive-mode {
   padding: 0;
+}
+
+.stage-shell.responsive-mode > :first-child,
+.stage-shell.responsive-mode > :last-child {
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .stage-toolbar {
@@ -151,8 +166,9 @@ select {
 .iphone-bezel {
   position: relative;
   width: 396px;
+  max-width: calc(100vw - 32px);
   height: 824px;
-  max-height: calc(100vh - 88px);
+  max-height: calc(100dvh - 88px);
   background: var(--frame-shell);
   border-radius: 52px;
   padding: 12px;
@@ -191,11 +207,21 @@ select {
 .responsive-screen {
   position: relative;
   width: 100%;
-  height: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--bg-app);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+@media (min-width: 768px) {
+  .responsive-screen {
+    max-width: 560px;
+    margin: 0 auto;
+    border-inline: 1px solid var(--border);
+  }
 }
 
 .status-bar {
@@ -522,13 +548,15 @@ select {
 .stream-top-hud {
   position: absolute;
   top: 8px;
-  left: 10px;
-  right: 10px;
+  left: 8px;
+  right: 8px;
+  width: auto;
+  max-width: calc(100% - 16px);
   z-index: 30;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: 999px;
   background: linear-gradient(180deg, rgba(34, 38, 48, 0.72) 0%, rgba(20, 22, 28, 0.66) 100%);
   backdrop-filter: blur(26px) saturate(185%);
@@ -536,6 +564,23 @@ select {
   color: #eef0f4;
   border: 0.5px solid rgba(255, 255, 255, 0.24);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+@media (max-width: 400px) {
+  .stream-top-hud {
+    gap: 4px;
+    padding: 5px 6px;
+  }
+
+  .stream-top-hud .hud-icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+
+  .btn-row,
+  .device-actions-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hud-icon-btn {
@@ -667,7 +712,9 @@ select {
 
 .modal-card {
   width: 100%;
-  max-width: 344px;
+  max-width: min(344px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 20px;

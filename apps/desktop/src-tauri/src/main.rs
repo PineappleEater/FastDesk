@@ -8086,7 +8086,12 @@ async fn reconfigure_stream(
         let eff_priv = eff_mode.hides_physical_displays();
 
         let (tw, th) = if width == 0 || height == 0 {
-            get_main_screen_pixels()
+            state
+                .stream
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|h| h.current_monitor_pixels()))
+                .unwrap_or_else(get_main_screen_pixels)
         } else {
             (width, height)
         };
@@ -10680,8 +10685,72 @@ fn spawn_single_instance_listener(app: AppHandle, listener: TcpListener, expecte
 
 const WEBSITE: &str = "https://fastdesk.pages.dev";
 
+fn clamp_main_window_to_monitor(win: &tauri::WebviewWindow, default_w: f64, default_h: f64, force_resize: bool) {
+    let monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+    let Some(mon) = monitor else { return };
+    let sf = mon.scale_factor().max(1.0);
+    let wa = mon.work_area();
+    let wa_x = wa.position.x as f64 / sf;
+    let wa_y = wa.position.y as f64 / sf;
+    let wa_w = (wa.size.width as f64 / sf).max(320.0);
+    let wa_h = (wa.size.height as f64 / sf).max(240.0);
+
+    let max_w = (wa_w * 0.92).floor().max(wa_w.min(600.0)).min(wa_w);
+    let max_h = (wa_h * 0.92).floor().max(wa_h.min(500.0)).min(wa_h);
+    let target_w = default_w.min(max_w).max(wa_w.min(600.0)).min(wa_w);
+    let target_h = default_h.min(max_h).max(wa_h.min(500.0)).min(wa_h);
+
+    let needs_clamp = if force_resize {
+        true
+    } else {
+        let cur_pos = win.outer_position().ok().map(|p| (p.x as f64 / sf, p.y as f64 / sf));
+        let cur_size = win.outer_size().ok().map(|s| (s.width as f64 / sf, s.height as f64 / sf));
+        let Some((cx, cy)) = cur_pos else { return };
+        let Some((cw, ch)) = cur_size else { return };
+        let all_mons = win.available_monitors().unwrap_or_default();
+        let on_any = all_mons.iter().any(|m| {
+            let msf = m.scale_factor().max(1.0);
+            let mwa = m.work_area();
+            let mx = mwa.position.x as f64 / msf;
+            let my = mwa.position.y as f64 / msf;
+            let mw = mwa.size.width as f64 / msf;
+            let mh = mwa.size.height as f64 / msf;
+            cx + cw > mx + 60.0 && cx < mx + mw - 60.0 && cy + ch > my + 40.0 && cy < my + mh - 40.0
+        });
+        !on_any || cw > wa_w + 2.0 || ch > wa_h + 2.0
+    };
+
+    if needs_clamp {
+        let w = if force_resize {
+            target_w
+        } else {
+            win.outer_size()
+                .ok()
+                .map(|s| (s.width as f64 / sf).min(max_w).max(wa_w.min(600.0)).min(wa_w))
+                .unwrap_or(target_w)
+        };
+        let h = if force_resize {
+            target_h
+        } else {
+            win.outer_size()
+                .ok()
+                .map(|s| (s.height as f64 / sf).min(max_h).max(wa_h.min(500.0)).min(wa_h))
+                .unwrap_or(target_h)
+        };
+        let nx = (wa_x + (wa_w - w) * 0.5).round();
+        let ny = (wa_y + (wa_h - h) * 0.5).round();
+        let _ = win.set_size(tauri::LogicalSize::new(w.round(), h.round()));
+        let _ = win.set_position(tauri::LogicalPosition::new(nx, ny));
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        clamp_main_window_to_monitor(&win, 1000.0, 700.0, false);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -10948,6 +11017,7 @@ fn main() {
                 if (initial_zoom - 1.0).abs() > 0.001 {
                     let _ = main_win.set_zoom(initial_zoom);
                 }
+                clamp_main_window_to_monitor(&main_win, 1000.0, 700.0, true);
             }
             if !start_bg {
                 show_main_window(app.handle());
