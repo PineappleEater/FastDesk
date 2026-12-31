@@ -1758,7 +1758,7 @@ struct StreamView: View {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 let panelRect: CGRect = {
                     guard showingTutorial else { return dock.panel }
-                    if landscape {
+                    if dock.fold != nil {
                         let leftCorr = dock.panel.minX - max(edges.leading, 8) - 16
                         let rightCorr = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
                         if max(leftCorr, rightCorr) < 120 {

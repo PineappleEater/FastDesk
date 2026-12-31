@@ -605,12 +605,13 @@ struct RemoteTutorialOverlay: View {
             let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
             let leftCorridor = dock.panel.minX - max(edges.leading, 8) - 16
             let rightCorridor = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
-            let bannerAtTop = !landscape || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? false)
+            let useSideBanner = hasBezels && max(leftCorridor, rightCorridor) >= 120
+            let bannerAtTop = !hasBezels || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? true)
             return AnyView(
                 VStack(spacing: 0) {
                     if !bannerAtTop { Spacer(minLength: 0) }
                     HStack(spacing: 8) {
-                        if landscape && max(leftCorridor, rightCorridor) >= 120 {
+                        if useSideBanner {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(copy.title).font(.caption.weight(.semibold)).lineLimit(2)
                                 Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
@@ -647,12 +648,12 @@ struct RemoteTutorialOverlay: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .frame(maxWidth: landscape && max(leftCorridor, rightCorridor) >= 120 ? max(leftCorridor, rightCorridor) : dock.panel.width)
-                    .padding(.leading, landscape ? max(edges.leading, 8) : 10)
-                    .padding(.trailing, landscape ? max(edges.trailing, 8) : 10)
+                    .frame(maxWidth: useSideBanner ? max(leftCorridor, rightCorridor) : dock.panel.width)
+                    .padding(.leading, hasBezels ? max(edges.leading, 8) : 10)
+                    .padding(.trailing, hasBezels ? max(edges.trailing, 8) : 10)
                     .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
                     .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
-                    .frame(maxWidth: .infinity, alignment: (landscape && max(leftCorridor, rightCorridor) >= 120) ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .center)
+                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .center)
                     if bannerAtTop { Spacer(minLength: 0) }
                 }
                 .frame(width: size.width, height: size.height)
