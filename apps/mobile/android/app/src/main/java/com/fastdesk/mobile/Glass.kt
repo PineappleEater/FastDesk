@@ -90,7 +90,9 @@ internal fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
                 }
             } else onDispose {}
         }
-        Column(Modifier.fillMaxWidth().clip(shape)
+        Column(Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            .clip(shape)
             .background(panelColor().copy(alpha = if (blurred) .83f else 1f))
             // The sheet reaches the lower edge. Its content stays above the gesture bar, camera cutout, and keyboard.
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))

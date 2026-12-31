@@ -125,7 +125,7 @@ struct ConnectionTimeline: View {
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 420
-            let height = min(line, compact ? 34 : 46)
+            let height = max(compact ? 34 : 46, line)
             let limit = proxy.size.width >= 640 && !compact ? 5 : 4
             let count = min(limit, max(1, Int((proxy.size.height - 144) / height)))
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -434,7 +435,7 @@ private fun LiveInteractiveOverlay(
     onFinish: () -> Unit
 ) {
     if (step == TutorialStep.ORB_DISPLAYS_AND_DONE && ctx.showingOverview) {
-        Box(Modifier.fillMaxSize().displayCutoutPadding().padding(top = 8.dp, end = 14.dp), contentAlignment = Alignment.TopEnd) {
+        Box(Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding().padding(bottom = 18.dp), contentAlignment = Alignment.BottomCenter) {
             Row(
                 Modifier
                     .clip(CircleShape)
@@ -509,6 +510,38 @@ private fun LiveInteractiveOverlay(
         }
         val wantsTop = step.prefersTop(ctx.panel)
         val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, avoidRects, prefW, prefH, preferTop = wantsTop)
+        val openPanelTarget = ctx.panel != null && targets.any { !it.isCanvas && cardRect.overlaps(it.rect) }
+        val bannerMode = openPanelTarget && (
+            step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH ||
+                step == TutorialStep.DISPLAY_QUALITY || step == TutorialStep.DISPLAY_FILTER ||
+                step == TutorialStep.CONTROL_CENTER
+            )
+        if (bannerMode) {
+            val (bTitle, bDetail) = stepCopy(step, ctx, true, landscape)
+            val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
+            Box(
+                Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(bTitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(bDetail, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    PrimaryPill(words("继续", "Next"), compact = true) { onNext(shouldClose) }
+                }
+            }
+            return@BoxWithConstraints
+        }
         val arrowCardRect = measuredCardRect?.takeIf {
             it.width > 10f && it.height > 10f &&
                 Rect(cardRect.left - 4f, cardRect.top - 4f, cardRect.right + 4f, cardRect.bottom + 4f).contains(it.center)
@@ -596,6 +629,7 @@ private fun LiveInteractiveOverlay(
 
         Box(
             Modifier
+                .align(AbsoluteAlignment.TopLeft)
                 .absoluteOffset(x = cardRect.left.dp, y = cardRect.top.dp)
                 .size(cardRect.width.dp, cardRect.height.dp),
             contentAlignment = if (wantsTop) Alignment.TopCenter else Alignment.Center
@@ -795,13 +829,13 @@ private fun GuideCard(
                 color = scheme.primary,
                 trackColor = scheme.onSurface.copy(alpha = 0.08f)
             )
-            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.5.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
         }
 
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(if (tightPanel) 6.dp else 9.dp)
         ) {
+            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.5.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 detail,
                 color = scheme.onSurface.copy(alpha = 0.78f),
@@ -889,6 +923,7 @@ private fun LandscapeBezelDiagram(highlightTop: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Ltr) {
         Row(
             Modifier
                 .size(74.dp, 42.dp)
@@ -904,6 +939,7 @@ private fun LandscapeBezelDiagram(highlightTop: Boolean) {
                 Box(Modifier.size(12.dp, 15.dp).clip(RoundedCornerShape(3.dp)).background(if (!highlightTop) scheme.primary else scheme.onSurface.copy(alpha = 0.10f)))
             }
             Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(scheme.onSurface.copy(alpha = 0.08f)))
+        }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -1231,6 +1267,7 @@ private fun InteractivePreviewStage(
     val lBot = Rect(4f, h * 0.5f + 2f, bezelDp - 2f, h - 6f)
     val rStrip = Rect(w - bezelDp + 2f, 6f, w - 4f, h - 6f)
 
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides LayoutDirection.Ltr) {
     Box(
         Modifier
             .size(stageW, stageH)
@@ -1393,5 +1430,6 @@ private fun InteractivePreviewStage(
                 else -> Unit
             }
         }
+    }
     }
 }

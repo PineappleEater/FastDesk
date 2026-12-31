@@ -3632,7 +3632,7 @@ select {
   position: relative;
   min-width: 0;
   max-width: 54%;
-  flex-shrink: 0;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   -webkit-app-region: no-drag;
@@ -3669,13 +3669,20 @@ select {
   }
 
   .fd-header-title {
-    min-width: 72px;
+    min-width: 0;
   }
 
   .fd-header .fd-link-badge {
+    flex-shrink: 1;
+    min-width: 0;
     max-width: 112px;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .fd-header .fd-route-popover {
+    left: auto;
+    right: 0;
   }
 }
 
@@ -3758,6 +3765,8 @@ select {
 
   .fd-header-left {
     padding-bottom: 6px;
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
 
   .fd-route-picker-anchor {
@@ -4382,7 +4391,7 @@ select {
 
 @media (max-width: 620px) {
   :root[data-os="windows"] .fd-header {
-    padding: 0 4px;
+    padding: 6px 4px 0;
   }
 
   :root[data-os="windows"] .fd-header-left {

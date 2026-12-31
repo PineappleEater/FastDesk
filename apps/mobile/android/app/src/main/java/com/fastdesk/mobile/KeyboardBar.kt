@@ -7,7 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material3.*
@@ -95,9 +97,10 @@ internal fun KeyboardBar(
             val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else 7
             val rows = if (wide) 1 else if (narrowFn) 3 else 2
             val hideH = (rows * 40 + (rows - 1) * 5).dp
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Column(Modifier.weight(columns.toFloat()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 page(function, wide).chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         row.forEach { key ->
@@ -141,12 +144,13 @@ internal fun KeyboardBar(
                     }
                 }
             }
-            Box(Modifier.widthIn(min = 40.dp).weight(1f).height(hideH).clip(Corner.small).background(scheme.primary)
+            Box(Modifier.width(40.dp).height(hideH).clip(Corner.small).background(scheme.primary)
                 .clickable(enabled = composing == null, role = Role.Button) {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     hide()
                 }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.KeyboardHide, words("收起键盘", "Hide keyboard"), Modifier.size(24.dp), tint = scheme.onPrimary)
+            }
             }
             }
             // Letters of an unfinished Chinese or Japanese word. The text field itself is invisible,

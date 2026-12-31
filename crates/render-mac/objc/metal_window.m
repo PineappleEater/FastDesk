@@ -2370,18 +2370,16 @@ static NSRect fd_clamp_window_frame(NSRect desired, NSScreen *scr, CGFloat minW,
         BOOL expandH = _menuExpanded || _tooltipExpanded;
         CGFloat topY = NSMaxY(screenFrame);
         CGFloat visMinY = scr ? NSMinY(scr.visibleFrame) : 0.0;
-        CGFloat visMaxY = scr ? NSMaxY(scr.visibleFrame) : topY;
         CGFloat visMaxH = scr ? MAX(260.0, scr.visibleFrame.size.height - 16.0) : 720.0;
         CGFloat availBelow = topY - visMinY - 8.0;
         CGFloat h = kTopBarHeight;
         CGFloat y = topY - h;
         if (expandH) {
             CGFloat targetH = MIN(MAX(kTopBarHeight, _overlayHeight), visMaxH);
-            h = MIN(targetH, MAX(260.0, availBelow));
-            y = MAX(visMinY + 8.0, topY - h);
-            if (scr && y + h > visMaxY) {
-                y = MAX(visMinY, visMaxY - h);
-            }
+            // Keep the topbar anchored strictly to _streamWindow's top edge so hovering or opening
+            // Control Center never shifts buttons away from the cursor or clips FDOrbSurfaces.
+            h = MIN(targetH, MAX(kTopBarHeight, availBelow));
+            y = topY - h;
         }
         CGFloat x = screenFrame.origin.x + 74.0;
         CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
@@ -2529,10 +2527,12 @@ static NSRect fd_clamp_window_frame(NSRect desired, NSScreen *scr, CGFloat minW,
     if (_miniMode && _streamWindow.frame.size.width > 560.0) {
         _savedNormalFrame = _streamWindow.frame;
         NSRect cur = _streamWindow.frame;
-        targetFrame = NSMakeRect(cur.origin.x, NSMaxY(cur) - 340.0, 520.0, 340.0);
+        targetFrame = fd_clamp_window_frame(NSMakeRect(cur.origin.x, NSMaxY(cur) - 340.0, 520.0, 340.0),
+                                            _streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
         animateResize = YES;
     } else if (!_miniMode && _savedNormalFrame.size.width > 100.0 && _streamWindow.frame.size.width <= 560.0) {
-        targetFrame = _savedNormalFrame;
+        targetFrame = fd_clamp_window_frame(_savedNormalFrame,
+                                            _streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
         animateResize = YES;
     }
     if (animateResize) {
@@ -3456,10 +3456,12 @@ void fastdesk_mac_set_window_options(void *handle,
                 ctrl->_savedNormalFrame = ctrl->_streamWindow.frame;
                 NSRect cur = ctrl->_streamWindow.frame;
                 CGFloat topY = NSMaxY(cur);
-                targetFrame = NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0);
+                targetFrame = fd_clamp_window_frame(NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0),
+                                                    ctrl->_streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
                 animateResize = YES;
             } else if (!ctrl->_miniMode && oldMini && ctrl->_savedNormalFrame.size.width > 100.0) {
-                targetFrame = ctrl->_savedNormalFrame;
+                targetFrame = fd_clamp_window_frame(ctrl->_savedNormalFrame,
+                                                    ctrl->_streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
                 animateResize = YES;
             }
             if (animateResize) {

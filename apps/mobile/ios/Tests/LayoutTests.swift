@@ -222,7 +222,8 @@ enum LayoutTests {
                             if mouseKey {
                                 precondition(abs(baseDock.leftBezel - baseDock.rightBezel) < 0.01, "\(size) asymmetric bezels")
                             } else {
-                                precondition(abs(baseDock.leftBezel - hl) < 0.01, "\(size) directTouch leftBezel != housingLeft")
+                                let expectedLeftBezel = (hr > 0 && hl == 0) ? baseDock.rightBezel : hl
+                                precondition(abs(baseDock.leftBezel - expectedLeftBezel) < 0.01, "\(size) directTouch leftBezel != expected \(expectedLeftBezel)")
                                 precondition(baseDock.rightBezel >= min(max(max(hl, hr), 54), size.width * 0.14) - 0.01, "\(size) directTouch rightBezel too small")
                             }
                             precondition(baseDock.rightScroll != nil && baseDock.rightScroll!.minX >= baseDock.canvas.maxX - 0.01)
@@ -337,15 +338,15 @@ enum LayoutTests {
                                      "\(devSize) mk=\(mouseKey) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
                         precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
                                      "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
-                    } else if mouseKey {
-                        // Landscape-Right with trackpad bezels: controls stay strictly off the desktop canvas!
+                    } else {
+                        // Landscape-Right across ALL touch modes (including DirectTouch): controls stay strictly off canvas!
                         for r in [fold, kb] + (d.bar.map { [$0] } ?? []) {
                             precondition(!r.intersects(d.canvas),
-                                         "\(devSize) hr=\(hr) folded=\(folded) orb stack overlaps canvas: \(r) vs \(d.canvas)")
+                                         "\(devSize) hr=\(hr) mk=\(mouseKey) folded=\(folded) orb stack overlaps canvas: \(r) vs \(d.canvas)")
                         }
                         for r in [allBtn, rot] {
                             precondition(!r.intersects(d.canvas),
-                                         "\(devSize) hr=\(hr) folded=\(folded) right bezel button overlaps canvas: \(r) vs \(d.canvas)")
+                                         "\(devSize) hr=\(hr) mk=\(mouseKey) folded=\(folded) right bezel button overlaps canvas: \(r) vs \(d.canvas)")
                         }
                     }
                     let controlTopY: CGFloat
@@ -907,9 +908,28 @@ enum LayoutTests {
                 }
             }
         }
-        // Narrow Split View desktop size keeps sane aspect ratio under limit=1120
-        let splitSize = DesktopSize.matching(canvas: CGSize(width: 320, height: 926), landscape: false, separate: false, limit: 1120)!
-        precondition(splitSize.width >= 640 && splitSize.height <= 1120, "split DesktopSize unexpected: \(splitSize)")
-        print("Verified \(matrixChecks) all-device matrix checks + DesktopSize aspect clamp")
+        // Narrow Split View desktop size returns nil instead of >15% aspect distortion; normal phone returns valid size
+        precondition(DesktopSize.matching(canvas: CGSize(width: 320, height: 1366), landscape: false, separate: false, limit: 1280) == nil,
+                     "Slide Over 320x1366 should return nil to prevent aspect distortion")
+        let normalPhone = DesktopSize.matching(canvas: CGSize(width: 393, height: 780), landscape: false, separate: false, limit: 1920)!
+        precondition(normalPhone.width >= 640 && normalPhone.height <= 1920, "normal phone DesktopSize unexpected: \(normalPhone)")
+        // Explicit iPhone 12 (844x390, hr=47) & 12 mini (812x375, hr=50) notch clearance in Landscape-Right
+        for (label, sz, depth, notchBand) in [
+            ("iPhone 12", CGSize(width: 844, height: 390), CGFloat(47), CGRect(x: 797, y: 90.5, width: 47, height: 209)),
+            ("iPhone 12 mini", CGSize(width: 812, height: 375), CGFloat(50), CGRect(x: 762, y: 83, width: 50, height: 209)),
+        ] {
+            for mouseKey in [false, true] {
+                for folded in [false, true] {
+                    let d = DockLayout(in: sz, landscape: true, housingLeft: 0, housingRight: depth,
+                                       cutoutBand: nil, bottom: 21, mouseKey: mouseKey, rightScrollBezel: true,
+                                       folded: folded, showAllDisplays: true)
+                    for r in [d.allDisplays, d.rotateKey, d.keyboardKey, d.bar, d.fold].compactMap({ $0 }) {
+                        precondition(!r.intersects(notchBand), "\(label) mk=\(mouseKey) folded=\(folded) hit physical notch: \(r) vs \(notchBand)")
+                        precondition(!r.intersects(d.canvas), "\(label) mk=\(mouseKey) folded=\(folded) overlapped canvas: \(r) vs \(d.canvas)")
+                    }
+                }
+            }
+        }
+        print("Verified \(matrixChecks) all-device matrix checks + notch clearance + DesktopSize aspect guard")
     }
 }

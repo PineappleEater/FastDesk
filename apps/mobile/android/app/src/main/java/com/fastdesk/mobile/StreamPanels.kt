@@ -320,9 +320,11 @@ internal fun InputPanel(
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     if (mode != TouchControlMode.DIRECT_TOUCH) PointerSpeedRow(onChange = onPointerSpeed)
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        var styles by remember { mutableStateOf(false) }
-        Box(Modifier.weight(1f)) {
+    val cfg = LocalConfiguration.current
+    val twoCol = cfg.fontScale >= 1.4f || (cfg.screenWidthDp / cfg.fontScale.coerceAtLeast(1f)) < 260f
+    var styles by remember { mutableStateOf(false) }
+    val followTile: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
             PanelTile(Icons.Outlined.Mouse, follow?.title ?: words("跟随鼠标", "Follow the mouse"), on = follow != null,
                 onHold = { styles = true }) { onFollow(if (follow == null) lastFollow else null) }
             DropdownMenu(styles, onDismissRequest = { styles = false }) {
@@ -337,8 +339,21 @@ internal fun InputPanel(
                 }
             }
         }
-        PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
-        PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
+    }
+    if (twoCol) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                followTile(Modifier.weight(1f))
+                PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+            }
+            PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
+        }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            followTile(Modifier.weight(1f))
+            PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+            PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
+        }
     }
 }
 

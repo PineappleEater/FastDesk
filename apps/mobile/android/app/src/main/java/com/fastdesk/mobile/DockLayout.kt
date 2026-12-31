@@ -107,7 +107,9 @@ internal class DockLayout(
                     else -> 56f
                 }
                 val symmetricBezel = minOf(maxOf(cutoutDepth, baseBezel), w * 0.14f)
-                val lb: Float = if (mouseKey) symmetricBezel else housingLeft
+                // Reserve the unobstructed left bezel in Landscape-Right for DirectTouch too so
+                // default controls stay strictly off the desktop canvas and clear of the cutout.
+                val lb: Float = if (mouseKey || (housingRight > 0f && housingLeft == 0f)) symmetricBezel else housingLeft
                 val rb: Float = symmetricBezel
                 leftBezel = lb
                 rightBezel = rb
@@ -210,7 +212,8 @@ internal class DockLayout(
                 val controlsBottom = maxOf(foldFrame.bottom, if (folded) foldFrame.bottom else barFrame.bottom)
                 val roomAbove = controlsTop - 8f - 12f
                 val roomBelow = (h - 12f) - (controlsBottom + 8f)
-                panel = if (interiorHoriz && bestSideW < 300f && maxOf(roomAbove, roomBelow) >= 140f) {
+                val minFullBand = if (maxOf(sideLeftW, sideRightW) < 260f) 88f else 140f
+                panel = if (interiorHoriz && bestSideW < 300f && maxOf(roomAbove, roomBelow) >= minFullBand) {
                     val fullW = minOf(rightLimit - leftLimit, 400f).coerceAtLeast(1f)
                     val cx = maxOf(leftLimit, (leftLimit + rightLimit - fullW) * 0.5f)
                     if (roomBelow >= roomAbove) {
@@ -305,6 +308,9 @@ internal class DockLayout(
                         } else {
                             add(Offset(allDisplays.left, allDisplays.bottom + 10f) to false)
                             add(Offset(allDisplays.left, allDisplays.bottom + 8f) to false)
+                        }
+                        if (housingRight > 0f && housingLeft == 0f && lb >= LANDSCAPE_BAR_WIDTH) {
+                            add(Offset(leftRawX, topY) to false)
                         }
                         if (cutoutLeftX != null) add(Offset(cutoutLeftX, allDisplays.bottom + 10f) to false)
                         add(Offset(rightInwardX, allDisplays.bottom + 10f) to false)
@@ -466,7 +472,7 @@ internal class DockLayout(
             } else {
                 val half = when {
                     cutoutDepth >= 54f -> minOf(h * 0.22f, 70f)
-                    cutoutDepth >= 36f -> minOf(h * 0.27f, 74f)
+                    cutoutDepth >= 36f -> minOf(h * 0.28f, 108f)
                     else -> minOf(h * 0.15f, 36f)
                 }
                 minY = (h * 0.5f - half).coerceAtLeast(0f)

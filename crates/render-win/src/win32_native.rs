@@ -1379,15 +1379,12 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
             let max_h = (work.bottom - work.top - 2 * margin).max(min_h);
             let avail_below = work.bottom - pt.y - margin;
             let ch = if orb_expanded {
-                scaled_orb_h.min(max_h).min(avail_below.max(min_h))
+                // Keep topbar anchored at pt.y; Control Center scrolls internally inside avail_below.
+                scaled_orb_h.min(max_h).min(avail_below.max(scaled_topbar))
             } else {
                 scaled_orb_h
             };
-            let cy = if orb_expanded {
-                pt.y.min(work.bottom - margin - ch).max(work.top)
-            } else {
-                pt.y
-            };
+            let cy = pt.y;
             (cy, ch)
         };
         // CRITICAL: Use HWND_NOTOPMOST when returning to normal windowed mode so WS_EX_TOPMOST is cleared!

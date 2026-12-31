@@ -96,14 +96,15 @@ struct QRScannerSheet: View {
                 .accessibilityHidden(true)
         }
         .safeAreaInset(edge: .bottom) {
-            let compact = verticalSizeClass == .compact || typeSize >= .xxLarge
-            VStack(spacing: compact ? 6 : 10) {
+            let landscapeCompact = verticalSizeClass == .compact && !typeSize.isAccessibilitySize
+            let tight = verticalSizeClass == .compact || typeSize >= .xxLarge
+            VStack(spacing: tight ? 6 : 10) {
                 Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
-                    .font(compact ? .caption : .footnote)
+                    .font(tight ? .caption : .footnote)
                     .lineLimit(2)
                     .minimumScaleFactor(0.85)
                     .multilineTextAlignment(.center)
-                if compact {
+                if landscapeCompact {
                     HStack(spacing: 12) {
                         if importError != nil {
                             Button(mobileActionLabel("重新扫码", "Scan again")) {
@@ -141,7 +142,7 @@ struct QRScannerSheet: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(compact ? 8 : 12)
+            .padding(tight ? 8 : 12)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
             .padding(.horizontal, 12)
         }

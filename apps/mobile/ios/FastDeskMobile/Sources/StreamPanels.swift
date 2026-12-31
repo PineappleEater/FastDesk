@@ -812,11 +812,19 @@ struct DisplayPanel: View {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
             VStack(spacing: 10) {
                 if supportsVirtual {
-                    Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
+                    let shapePicker = Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
-                    .pickerStyle(.segmented)
+                    if typeSize >= .xxLarge || panelWidth < 310 {
+                        HStack {
+                            Text(mobileActionLabel("画面比例", "Picture shape")).font(.subheadline)
+                            Spacer()
+                            shapePicker.pickerStyle(.menu)
+                        }
+                    } else {
+                        shapePicker.pickerStyle(.segmented)
+                    }
                 }
                 let presetPicker = Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
@@ -975,10 +983,12 @@ struct DisplayPanel: View {
                 .background(Color.primary.opacity(0.08), in: shape)
                 .overlay { if active { shape.strokeBorder(Color.accentColor, lineWidth: 2) } }
             Text(name).font(.caption.weight(active ? .semibold : .regular))
+                .multilineTextAlignment(.center)
             Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .lineLimit(1)
-        .frame(width: 112)
+        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+        .frame(minWidth: 112, maxWidth: typeSize.isAccessibilitySize ? 180 : 112)
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

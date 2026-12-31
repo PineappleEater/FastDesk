@@ -149,16 +149,17 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
             height.constant = totalHeight
             invalidateIntrinsicContentSize()
             rebuild()
-            // Ask owning first responder to re-measure accessory bar height on live rotation / Stage Manager resize.
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                var v: UIView? = self.superview
-                while let cur = v {
-                    cur.setNeedsLayout()
-                    v = cur.superview
+            if window != nil {
+                // Ask owning first responder to re-measure accessory bar height without dismissing the keyboard.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.window != nil else { return }
+                    var v: UIView? = self.superview
+                    while let cur = v {
+                        cur.setNeedsLayout()
+                        v = cur.superview
+                    }
+                    self.findFirstResponder(in: self.window)?.reloadInputViews()
                 }
-                self.window?.endEditing(false)
-                self.findFirstResponder(in: self.window)?.reloadInputViews()
             }
         }
         let nextNarrowFn = !wide && functionKeys && area.width < 390

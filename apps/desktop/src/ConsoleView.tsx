@@ -5555,7 +5555,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("设备名称", "Device Name")}</span>
                             </div>
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                               <input
                                 className="fd-input"
                                 style={{ flex: 1, minWidth: 0 }}
@@ -6264,7 +6264,7 @@ export default function ConsoleView({
                                 </span>
                               )}
                             </div>
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                               <input
                                 className="fd-input fd-mono"
                                 style={{ flex: 1, minWidth: 0 }}
@@ -6321,7 +6321,7 @@ export default function ConsoleView({
                             placeholder={tr("留空使用默认 http://39.108.69.118:3341", "Blank = default http://39.108.69.118:3341")}
                           />
                           <span className="fd-field-label">{tr("访问令牌（可选）", "Invite Token (Optional)")}</span>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             <input
                               className="fd-input fd-mono"
                               style={{ flex: 1, minWidth: 0 }}
@@ -6813,7 +6813,7 @@ export default function ConsoleView({
                     {!wsConfig.device_group_id && <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr("旧版配对包含长期密钥，仅限自己的设备", "Legacy link includes a permanent key. Share only with your own devices.")}
                     </div>}
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
                       <button
                         className="fd-btn-primary"
                         disabled={!wsQrUri}

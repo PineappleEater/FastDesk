@@ -177,14 +177,14 @@ export function ControlCenterSheet({
 
         <div className="field-group">
           <span className="field-label">系统快捷指令</span>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-            <button className="secondary-btn" onClick={() => { onShortcut("ctrl_alt_del"); onClose(); }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(84px, 1fr))", gap: 6 }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("ctrl_alt_del"); onClose(); }}>
               Ctrl+Alt+Del
             </button>
-            <button className="secondary-btn" onClick={() => { onShortcut("taskmgr"); onClose(); }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("taskmgr"); onClose(); }}>
               任务管理器
             </button>
-            <button className="secondary-btn" onClick={() => { onShortcut("win_l"); onClose(); }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("win_l"); onClose(); }}>
               <Lock size={12} />
               <span>锁屏</span>
             </button>

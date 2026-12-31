@@ -190,7 +190,8 @@ class MobileLayoutTest {
                         if (mouseKey) {
                             assertEquals("$w x $h", base.leftBezel, base.rightBezel, 0.01f)
                         } else {
-                            assertEquals("$w x $h directTouch leftBezel", hl, base.leftBezel, 0.01f)
+                            val expectedLeft = if (hr > 0f && hl == 0f) base.rightBezel else hl
+                            assertEquals("$w x $h directTouch leftBezel", expectedLeft, base.leftBezel, 0.01f)
                             assertTrue("$w x $h directTouch rightBezel", base.rightBezel >= minOf(maxOf(maxOf(hl, hr), 54f), w * 0.14f) - 0.01f)
                         }
                         assertTrue(base.rightScroll != null && base.rightScroll!!.left >= base.canvas.right - 0.01f)
@@ -324,12 +325,12 @@ class MobileLayoutTest {
                         assertEquals(allBtn.center.x, kb.center.x, 0.01f)
                         assertEquals(allBtn.center.x, fold.center.x, 0.01f)
                         assertEquals(10f, rot.top - allBtn.bottom, 0.5f)
-                    } else if (mouseKey) {
+                    } else {
                         for (r in listOfNotNull(fold, kb, d.bar)) {
-                            assertFalse("$w x $h hr=$hr folded=$folded orb stack overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
+                            assertFalse("$w x $h hr=$hr mk=$mouseKey folded=$folded orb stack overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
                         }
                         for (r in listOf(allBtn, rot)) {
-                            assertFalse("$w x $h hr=$hr folded=$folded right bezel button overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
+                            assertFalse("$w x $h hr=$hr mk=$mouseKey folded=$folded right bezel button overlaps canvas: $r vs ${d.canvas}", r.overlaps(d.canvas))
                         }
                     }
                     val controlTopY = if (d.bar != null && abs(d.bar.center.x - fold.center.x) <= 8f) {

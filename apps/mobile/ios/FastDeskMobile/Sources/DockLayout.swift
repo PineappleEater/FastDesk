@@ -51,7 +51,7 @@ struct DockLayout {
     static func orbBounds(in size: CGSize, bottom: CGFloat, orbHeight: CGFloat = orbSize) -> (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
         let w = max(1, size.width)
         let h = max(1, size.height)
-        let bottomPad: CGFloat = bottom > 0 ? 10 : 8
+        let bottomPad: CGFloat = bottom > 0 ? 10 : (h < 340 ? 6 : 8)
         let minX = edgePad
         let maxX = max(minX, w - edgePad - orbSize)
         let minY = topPad
@@ -77,7 +77,7 @@ struct DockLayout {
             if cutoutDepth >= 54 {
                 half = min(h * 0.22, 70)
             } else if cutoutDepth >= 36 {
-                half = min(h * 0.27, 74)
+                half = min(h * 0.28, 108)
             } else {
                 half = min(h * 0.15, 36)
             }
@@ -263,7 +263,9 @@ struct DockLayout {
         let isTablet = min(w, h) >= 560
         let baseBezel: CGFloat = isTablet ? 56 : (w < 700 ? 54 : 56)
         let symmetricBezel = min(max(cutoutDepth, baseBezel), w * 0.14)
-        let lb: CGFloat = mouseKey ? symmetricBezel : housingLeft
+        // Reserve the unobstructed left bezel in Landscape-Right for DirectTouch too so default
+        // controls (bar / fold / keyboard) never get evicted onto the live desktop canvas.
+        let lb: CGFloat = (mouseKey || (housingRight > 0 && housingLeft == 0)) ? symmetricBezel : housingLeft
         let rb: CGFloat = symmetricBezel
         leftBezel = lb
         rightBezel = rb
@@ -369,7 +371,8 @@ struct DockLayout {
         let controlsBottom = max(foldFrame.maxY, folded ? foldFrame.maxY : barFrame.maxY)
         let roomAbove = controlsTop - 8 - 12
         let roomBelow = (h - 12) - (controlsBottom + 8)
-        if interiorHoriz && bestSideW < 300 && max(roomAbove, roomBelow) >= 140 {
+        let minFullBand: CGFloat = max(sideLeftW, sideRightW) < 260 ? 88 : 140
+        if interiorHoriz && bestSideW < 300 && max(roomAbove, roomBelow) >= minFullBand {
             // Orb docked near center top/bottom: center panel horizontally above or below controls with zero overlap!
             let fullW = max(1, min(rightLimit - leftLimit, 400))
             let cx = max(leftLimit, (leftLimit + rightLimit - fullW) * 0.5)
@@ -473,6 +476,10 @@ struct DockLayout {
                     (CGPoint(x: allRect.minX, y: allRect.maxY + 10), false),
                     (CGPoint(x: allRect.minX, y: allRect.maxY + 8), false),
                 ]
+            if housingRight > 0 && housingLeft == 0 && lb >= barW {
+                // On notched phones in Landscape-Right, place Rotate on the unobstructed left bezel rather than over canvas.
+                pass1.append((CGPoint(x: leftRawX, y: topY), false))
+            }
             if let cx = cutoutLeftX {
                 pass1.append((CGPoint(x: cx, y: allRect.maxY + 10), false))
             }

@@ -2851,7 +2851,8 @@ fun StreamScreen(
             terminal = { showTerminal = true }, back = onDisconnect)
 
         if (controlsReady && peer.isWindows() && streamStatus?.desktopState == "lock_screen") {
-            Box(Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }).fillMaxWidth().padding(top = 8.dp),
+            val topShift = if (!landscape && (canShowAllDisplays || micActive) && with(density) { rootSizePx.width.toDp().value } < 380f) 62.dp else 8.dp
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }, right = with(density) { (rootSizePx.width.toFloat() - canvas.right).coerceAtLeast(0f).toDp() }).fillMaxWidth().padding(top = topShift),
                 contentAlignment = Alignment.TopCenter) {
                 Row(Modifier.remoteSurface(CircleShape).clickable(role = Role.Button) { unlock(askAgain = false) }
                     .heightIn(min = 48.dp).padding(horizontal = 18.dp),
@@ -2872,7 +2873,7 @@ fun StreamScreen(
             modifier = Modifier
                 .align(AbsoluteAlignment.BottomRight)
                 .width(with(density) { keysWidth.toDp() })
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.displayCutout.only(if (keysBeside) WindowInsetsSides.Right else WindowInsetsSides.Horizontal))
                 .navigationBarsPadding()
                 .imePadding()
         ) {

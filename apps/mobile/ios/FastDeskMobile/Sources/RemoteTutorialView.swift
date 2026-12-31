@@ -591,6 +591,40 @@ struct RemoteTutorialOverlay: View {
             }
             return cardRect
         }()
+        let openPanelOverlaps = ctx.panel != nil && targets.contains(where: { !$0.isCanvas && cardRect.intersects($0.rect) })
+        if openPanelOverlaps && (
+            step == .modeTrackpadSwitch || step == .modeFullSwitch ||
+            step == .displayQuality || step == .displayFilter || step == .controlCenter
+        ) {
+            let copy = stepCopy(ctx: ctx, isLive: true)
+            let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
+            return AnyView(
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
+                            Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button(mobileActionLabel("继续", "Next")) {
+                            completeCurrentStep(closePanelOnAdvance: shouldClose)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, max(edges.bottom, 6))
+                }
+                .frame(width: size.width, height: size.height)
+            )
+        }
         let arrows = arrowTargets.map {
             TutorialCardLayout.arrowAnchor(from: arrowCardRect, toward: $0.rect, slotOffset: $0.slotOffset)
         }

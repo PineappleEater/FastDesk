@@ -1421,7 +1421,7 @@ struct StreamView: View {
                         .remoteSurface(Capsule(), interactive: true)
                     }
                     .buttonStyle(.plain)
-                    .padding(.top, 8)
+                    .padding(.top, (!landscape && canShowAllDisplays && micActive && size.width < 380) ? 62 : 8)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -2018,7 +2018,8 @@ struct StreamView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .position(x: canvas.minX + min(max(point.x, 44), max(44, canvas.width - 44)),
+        .position(x: canvas.minX + min(max(point.x, min(canvas.width * 0.4, max(44, copyHalfWidth))),
+                                        max(min(canvas.width * 0.4, max(44, copyHalfWidth)), canvas.width - min(canvas.width * 0.4, max(44, copyHalfWidth)))),
                   y: canvas.minY + min(max(y, 30), max(30, canvas.height - 30)))
         .transition(.opacity)
         .accessibilityIdentifier("stream.copy")
@@ -2386,73 +2387,83 @@ struct StreamView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
+    @ScaledMetric(relativeTo: .subheadline) private var copyHalfWidth: CGFloat = 48
+
     private var streamLoadingOverlay: some View {
         let raw = streamStartError ?? takenOver ?? streamStatus?.status_text
         let message = raw.map(Self.localizeStreamError) ?? mobileActionLabel("没有连上", "Could not connect")
-        return ZStack {
-            Color.black.opacity(0.28).allowsHitTesting(false)
-            VStack(spacing: 12) {
-                if streamEnded {
-                    Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
-                        .font(.title2)
-                        .foregroundColor(.orange)
-                    Text(message)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.center)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                                   action: retryManually)
-                            .mobileButton(prominent: true)
-                            .controlSize(.small)
-                            .lineLimit(1)
-
-                            Button(mobileActionLabel("打开终端", "Open terminal")) {
-                                tool = .terminal
+        return GeometryReader { geo in
+            ZStack {
+                Color.black.opacity(0.28).allowsHitTesting(false)
+                VStack(spacing: 12) {
+                    if streamEnded {
+                        ScrollView(.vertical, showsIndicators: true) {
+                            VStack(spacing: 10) {
+                                Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
+                                    .font(.title2)
+                                    .foregroundColor(.orange)
+                                Text(message)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.center)
                             }
-                            .mobileButton()
-                            .tint(.primary)
-                            .controlSize(.small)
-                            .lineLimit(1)
-
-                            Button(mobileActionLabel("返回", "Back"), action: disconnect)
-                            .mobileButton()
-                            .tint(.primary)
-                            .controlSize(.small)
-                            .lineLimit(1)
-                        }
-                        VStack(spacing: 8) {
-                            Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                                   action: retryManually)
-                            .mobileButton(prominent: true)
-                            .controlSize(.small)
                             .frame(maxWidth: .infinity)
+                        }
+                        .frame(maxHeight: max(80, geo.size.height - 180))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 12) {
+                                Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                       action: retryManually)
+                                .mobileButton(prominent: true)
+                                .controlSize(.small)
+                                .lineLimit(1)
 
-                            HStack(spacing: 8) {
                                 Button(mobileActionLabel("打开终端", "Open terminal")) {
                                     tool = .terminal
                                 }
                                 .mobileButton()
                                 .tint(.primary)
                                 .controlSize(.small)
+                                .lineLimit(1)
 
                                 Button(mobileActionLabel("返回", "Back"), action: disconnect)
                                 .mobileButton()
                                 .tint(.primary)
                                 .controlSize(.small)
+                                .lineLimit(1)
+                            }
+                            VStack(spacing: 8) {
+                                Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                       action: retryManually)
+                                .mobileButton(prominent: true)
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+
+                                HStack(spacing: 8) {
+                                    Button(mobileActionLabel("打开终端", "Open terminal")) {
+                                        tool = .terminal
+                                    }
+                                    .mobileButton()
+                                    .tint(.primary)
+                                    .controlSize(.small)
+
+                                    Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                                    .mobileButton()
+                                    .tint(.primary)
+                                    .controlSize(.small)
+                                }
                             }
                         }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .frame(maxWidth: 380, maxHeight: max(160, geo.size.height - 32))
+                .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
-            .frame(maxWidth: 380)
-            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
-            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     static func localizeStreamError(_ raw: String) -> String {

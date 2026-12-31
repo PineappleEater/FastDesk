@@ -95,30 +95,61 @@ struct FileTransferSheet: View {
 
             if !page {
                 // Quick upload action bar (Photos Album + iOS Files)
-                HStack(spacing: 10) {
-                    PhotosPicker(
-                        selection: $selectedPhotoItems,
-                        maxSelectionCount: 10,
-                        matching: .images
-                    ) {
-                        Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .mobileButton(prominent: true)
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 10,
+                            matching: .images
+                        ) {
+                            Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton(prominent: true)
+                        .controlSize(.small)
+                        .disabled(isUploading)
 
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton()
+                        .controlSize(.small)
+                        .disabled(isUploading)
                     }
-                    .mobileButton()
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                    VStack(spacing: 8) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 10,
+                            matching: .images
+                        ) {
+                            Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton(prominent: true)
+                        .controlSize(.small)
+                        .disabled(isUploading)
+
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton()
+                        .controlSize(.small)
+                        .disabled(isUploading)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

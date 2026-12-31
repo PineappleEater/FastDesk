@@ -570,11 +570,16 @@ select {
   .stream-top-hud {
     gap: 4px;
     padding: 5px 6px;
+    border-radius: 18px;
   }
 
   .stream-top-hud .hud-icon-btn {
     width: 24px;
     height: 24px;
+  }
+
+  .stream-top-hud .hud-link-badge {
+    display: none;
   }
 
   .btn-row,
