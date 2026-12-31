@@ -69,8 +69,9 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var narrowFn = false
     private var totalHeight: CGFloat {
-        let rows: CGFloat = wide ? 1 : 2
+        let rows: CGFloat = wide ? 1 : (narrowFn ? 3 : 2)
         return rows * Self.rowHeight + (rows - 1) * Self.spacing + 10
     }
 
@@ -148,22 +149,53 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
             height.constant = totalHeight
             invalidateIntrinsicContentSize()
             rebuild()
+            // Ask owning first responder to re-measure accessory bar height on live rotation / Stage Manager resize.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                var v: UIView? = self.superview
+                while let cur = v {
+                    cur.setNeedsLayout()
+                    v = cur.superview
+                }
+                self.window?.endEditing(false)
+                self.findFirstResponder(in: self.window)?.reloadInputViews()
+            }
         }
-        let columns = wide ? 16 : functionKeys ? 10 : 8
+        let nextNarrowFn = !wide && functionKeys && area.width < 390
+        let columns = wide ? 16 : functionKeys ? (nextNarrowFn ? 7 : 10) : 8
+        let rows = wide ? 1 : (nextNarrowFn ? 3 : 2)
+        if nextNarrowFn != narrowFn {
+            narrowFn = nextNarrowFn
+            height.constant = totalHeight
+            invalidateIntrinsicContentSize()
+            DispatchQueue.main.async { [weak self] in
+                self?.findFirstResponder(in: self?.window)?.reloadInputViews()
+            }
+        }
         let width = (area.width - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns)
-        // The last column of two rows belongs to the key that hides the keyboard.
+        // The last column belongs to the key that hides the keyboard.
         let perRow = wide ? columns : columns - 1
         for (index, item) in keys.enumerated() {
             let last = !wide && item.key == .dismiss
             let column = last ? perRow : index % perRow
-            // Fn takes what is left of its row, so it stays where it was on the first page.
             let span = !wide && item.key == .function ? perRow - column : 1
             item.button.frame = CGRect(x: area.minX + CGFloat(column) * (width + Self.spacing),
                                        y: 6 + (last ? 0 : CGFloat(index / perRow) * (Self.rowHeight + Self.spacing)),
                                        width: CGFloat(span) * (width + Self.spacing) - Self.spacing,
-                                       height: last ? 2 * Self.rowHeight + Self.spacing : Self.rowHeight)
+                                       height: last ? CGFloat(rows) * Self.rowHeight + CGFloat(rows - 1) * Self.spacing : Self.rowHeight)
         }
-        composingLabel.frame = area.insetBy(dx: 10, dy: 0)
+        composingLabel.adjustsFontSizeToFitWidth = true
+        composingLabel.minimumScaleFactor = 0.55
+        composingLabel.frame = area.insetBy(dx: 10, dy: 4)
+    }
+
+    private func findFirstResponder(in view: UIView?) -> UIResponder? {
+        guard let view else { return nil }
+        if view.isFirstResponder { return view }
+        for sub in view.subviews {
+            if let hit = findFirstResponder(in: sub) { return hit }
+        }
+        return nil
     }
 
     private func tap(_ key: Key) {

@@ -114,7 +114,19 @@ struct DesktopSize: Equatable {
                                   landscape: landscape).maximumViewport
         let scale = CGFloat(limit) / max(area.width, area.height)
         func aligned(_ length: CGFloat) -> Int { Int((length * scale / 8).rounded()) * 8 }
-        return Self(width: max(640, aligned(area.width)), height: max(480, aligned(area.height)))
+        var w = aligned(area.width)
+        var h = aligned(area.height)
+        if w < 640 && w > 0 {
+            let lift = 640.0 / Double(w)
+            w = 640
+            h = max(480, Int((Double(h) * lift / 8).rounded()) * 8)
+            if h > limit {
+                // Keep exact aspect inside limit when extreme narrow aspect forces height past budget.
+                h = Int((Double(limit) / 8).rounded(.down)) * 8
+                w = max(640, Int((Double(area.width) * (Double(h) / Double(max(1, area.height))) / 8).rounded()) * 8)
+            }
+        }
+        return Self(width: max(640, w), height: max(480, h))
     }
 }
 

@@ -262,7 +262,14 @@ struct MyDevicesSheet: View {
                 if !devices.link.isEmpty {
                     Section {
                         if devices.link.hasPrefix("fastdesk://"), let image = qr(devices.link) {
-                            Image(uiImage: image).interpolation(.none).resizable().scaledToFit().padding().background(.white)
+                            Image(uiImage: image)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 240, maxHeight: 240)
+                                .padding()
+                                .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .frame(maxWidth: .infinity)
                         }
                         Button(label("复制", "Copy")) {
                             UIPasteboard.general.setItems([["public.utf8-plain-text": devices.link]],
@@ -286,22 +293,30 @@ struct MyDevicesSheet: View {
                     }
                 }
                 ForEach(devices.data?.members ?? []) { m in
-                    HStack {
+                    HStack(spacing: 4) {
                         Button {
                             note = m.profile.note; group = m.profile.group; editing = m
                         } label: {
                             VStack(alignment: .leading) {
-                                Text(m.label)
+                                Text(m.label).lineLimit(1)
                                 Text([m.profile.platform, m.profile.group].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         Button { decide(m,"profile",["favorite":!m.profile.favorite]) } label: {
                             Image(systemName: m.profile.favorite ? "star.fill" : "star")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(m.profile.favorite ? label("取消收藏", "Unfavorite") : label("收藏", "Favorite"))
                         if !m.is_self {
-                            Button(role: .destructive) { removing = m } label: { Image(systemName: "trash") }
+                            Button(role: .destructive) { removing = m } label: {
+                                Image(systemName: "trash")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(label("移除设备", "Remove device"))
                         }
                     }.buttonStyle(.borderless)
                 }

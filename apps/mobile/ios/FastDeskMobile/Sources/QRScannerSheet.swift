@@ -6,6 +6,8 @@ struct QRScannerSheet: View {
     let onScannedURI: (String) -> String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var pasteInput: String = ""
     @State private var torchOn: Bool = false
@@ -94,27 +96,52 @@ struct QRScannerSheet: View {
                 .accessibilityHidden(true)
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 10) {
+            let compact = verticalSizeClass == .compact || typeSize >= .xxLarge
+            VStack(spacing: compact ? 6 : 10) {
                 Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
-                    .font(.footnote)
+                    .font(compact ? .caption : .footnote)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
                     .multilineTextAlignment(.center)
-                if importError != nil {
-                    Button(mobileActionLabel("重新扫码", "Scan again")) {
-                        importError = nil
-                        scanAttempt += 1
+                if compact {
+                    HStack(spacing: 12) {
+                        if importError != nil {
+                            Button(mobileActionLabel("重新扫码", "Scan again")) {
+                                importError = nil
+                                scanAttempt += 1
+                            }
+                            .mobileButton(prominent: true)
+                        } else {
+                            Button {
+                                torchOn.toggle()
+                            } label: {
+                                Label(torchOn ? mobileActionLabel("关灯", "Off") : mobileActionLabel("照明", "Light"), systemImage: "flashlight.on.fill")
+                                    .lineLimit(1)
+                            }
+                        }
+                        Button(mobileActionLabel("粘贴连接码", "Paste code"), action: enterLinkManually)
+                            .lineLimit(1)
                     }
-                    .mobileButton(prominent: true)
+                    .font(.caption.weight(.medium))
                 } else {
-                    Button {
-                        torchOn.toggle()
-                    } label: {
-                        Label(torchOn ? mobileActionLabel("关闭照明", "Light off") : mobileActionLabel("打开照明", "Light on"), systemImage: "flashlight.on.fill")
+                    if importError != nil {
+                        Button(mobileActionLabel("重新扫码", "Scan again")) {
+                            importError = nil
+                            scanAttempt += 1
+                        }
+                        .mobileButton(prominent: true)
+                    } else {
+                        Button {
+                            torchOn.toggle()
+                        } label: {
+                            Label(torchOn ? mobileActionLabel("关闭照明", "Light off") : mobileActionLabel("打开照明", "Light on"), systemImage: "flashlight.on.fill")
+                        }
                     }
+                    Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
                 }
-                Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
             }
             .frame(maxWidth: .infinity)
-            .padding(12)
+            .padding(compact ? 8 : 12)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
             .padding(.horizontal, 12)
         }
@@ -166,9 +193,19 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
     private var scanAttempt = 0
     private var lastTorchOn: Bool = false
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(deviceOrientationChanged),
+            name: UIDevice.orientationDidChangeNotification,
+            object: nil
+        )
 
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
@@ -243,6 +280,23 @@ private final class ScannerViewController: UIViewController, AVCaptureMetadataOu
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        updateVideoOrientation()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.updateVideoOrientation()
+        }) { [weak self] _ in
+            self?.updateVideoOrientation()
+        }
+    }
+
+    @objc private func deviceOrientationChanged() {
+        updateVideoOrientation()
+    }
+
+    private func updateVideoOrientation() {
         guard let connection = previewLayer?.connection,
               let orientation = view.window?.windowScene?.interfaceOrientation else { return }
         let angle: CGFloat

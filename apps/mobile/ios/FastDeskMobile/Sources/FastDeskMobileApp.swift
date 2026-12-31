@@ -8,7 +8,7 @@ final class AppOrientationDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         supportedInterfaceOrientationsFor window: UIWindow?
     ) -> UIInterfaceOrientationMask {
-        Self.allowedOrientations
+        UIDevice.current.userInterfaceIdiom == .pad ? .all : Self.allowedOrientations
     }
 
     @MainActor

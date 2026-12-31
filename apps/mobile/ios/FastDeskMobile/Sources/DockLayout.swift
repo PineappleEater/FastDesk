@@ -44,7 +44,8 @@ struct DockLayout {
     static func landscapeTabHeight(for height: CGFloat) -> CGFloat {
         if height >= 420 { return 68 }
         if height >= 385 { return 60 }
-        return 54
+        if height >= 360 { return 48 }
+        return 44
     }
 
     static func orbBounds(in size: CGSize, bottom: CGFloat, orbHeight: CGFloat = orbSize) -> (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
@@ -76,7 +77,7 @@ struct DockLayout {
             if cutoutDepth >= 54 {
                 half = min(h * 0.22, 70)
             } else if cutoutDepth >= 36 {
-                half = min(h * 0.27, 106)
+                half = min(h * 0.27, 74)
             } else {
                 half = min(h * 0.15, 36)
             }
@@ -279,11 +280,13 @@ struct DockLayout {
         let orb = Self.orbSize
         let tabH = Self.landscapeTabHeight(for: h)
         let barW = Self.landscapeBarWidth
-        let bottomPad: CGFloat = bottom > 0 ? 10 : 8
-        let usableH = max(1, h - Self.topPad - bottomPad - tabH - Self.collapseGap)
+        let bottomPad: CGFloat = bottom > 0 ? 10 : (h < 340 ? 6 : 8)
+        let localCollapseGap: CGFloat = h < 340 ? 4 : Self.collapseGap
+        let minBarH: CGFloat = h < 360 ? 114 : 128
+        let usableH = max(1, h - Self.topPad - bottomPad - tabH - localCollapseGap)
         // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live in the right column.
-        let preferredBarH = min(max(128, h * 0.34), 150)
-        let barH = usableH >= 128 ? min(preferredBarH, usableH) : max(116, usableH)
+        let preferredBarH = h < 360 ? 114 : (h < 385 ? 132 : min(max(132, h * 0.34), 150))
+        let barH = usableH >= minBarH ? min(preferredBarH, usableH) : max(114, usableH)
 
         // Shared column centerlines align 44pt circles/tabs and the 48pt bar with 0.0pt drift across modes.
         let rightColMidX = min(w - Self.edgePad - barW * 0.5,
@@ -304,9 +307,16 @@ struct DockLayout {
             rawOrbX = bounds.minX + (bounds.maxX - bounds.minX) * clampedFx
             rawOrbY = bounds.minY + (bounds.maxY - bounds.minY) * clampedFy
         } else {
-            // Default all landscape controls to the right edge with the tall control tab anchored bottom-right.
-            rawOrbX = rightRawX
-            rawOrbY = bounds.maxY
+            // Default controls to the right edge, unless the right edge holds a physical cutout in a
+            // two-bezel trackpad mode where moving the orb stack to the unobstructed left bezel keeps
+            // expanded bar + keyboard strictly off the desktop canvas and trackpad scroll strip.
+            if housingRight > 0 && housingLeft == 0 && lb >= barW {
+                rawOrbX = leftRawX
+                rawOrbY = bounds.maxY
+            } else {
+                rawOrbX = rightRawX
+                rawOrbY = bounds.maxY
+            }
         }
         let orbOrigin = Self.resolveOrbOrigin(rawX: rawOrbX, rawY: rawOrbY, in: all.size, bottom: bottom,
                                               cutoutRect: cutout, orbHeight: tabH)
@@ -317,8 +327,8 @@ struct DockLayout {
         let minBarX = Self.edgePad
         let maxBarX = max(minBarX, w - Self.edgePad - barW)
         let alignedX = min(max(foldFrame.midX - barW * 0.5, minBarX), maxBarX)
-        let belowY = foldFrame.maxY + Self.collapseGap
-        let aboveY = foldFrame.minY - Self.collapseGap - barH
+        let belowY = foldFrame.maxY + localCollapseGap
+        let aboveY = foldFrame.minY - localCollapseGap - barH
         let belowRect = CGRect(x: alignedX, y: belowY, width: barW, height: barH)
         let aboveRect = CGRect(x: alignedX, y: aboveY, width: barW, height: barH)
         let clearsCutout: (CGRect) -> Bool = { rect in
@@ -351,16 +361,36 @@ struct DockLayout {
         let rightLimit = w - max(rb, 12) - 8
         let anchorMidX = (controlsLeft + controlsRight) * 0.5
         let panelGap: CGFloat = 10
-        let px: CGFloat
-        let pw: CGFloat
-        if anchorMidX <= w * 0.5 {
-            px = controlsRight + panelGap
-            pw = max(1, min(rightLimit - px, 400))
+        let sideRightW = rightLimit - (controlsRight + panelGap)
+        let sideLeftW = (controlsLeft - panelGap) - leftLimit
+        let bestSideW = anchorMidX <= w * 0.5 ? sideRightW : sideLeftW
+        let interiorHoriz = (controlsLeft > leftLimit + 16) && (controlsRight < rightLimit - 16)
+        let controlsTop = min(foldFrame.minY, folded ? foldFrame.minY : barFrame.minY)
+        let controlsBottom = max(foldFrame.maxY, folded ? foldFrame.maxY : barFrame.maxY)
+        let roomAbove = controlsTop - 8 - 12
+        let roomBelow = (h - 12) - (controlsBottom + 8)
+        if interiorHoriz && bestSideW < 300 && max(roomAbove, roomBelow) >= 140 {
+            // Orb docked near center top/bottom: center panel horizontally above or below controls with zero overlap!
+            let fullW = max(1, min(rightLimit - leftLimit, 400))
+            let cx = max(leftLimit, (leftLimit + rightLimit - fullW) * 0.5)
+            if roomBelow >= roomAbove {
+                let py = controlsBottom + 8
+                panel = CGRect(x: cx, y: py, width: fullW, height: max(1, roomBelow))
+            } else {
+                panel = CGRect(x: cx, y: 12, width: fullW, height: max(1, roomAbove))
+            }
         } else {
-            pw = max(1, min(controlsLeft - panelGap - leftLimit, 400))
-            px = max(leftLimit, controlsLeft - panelGap - pw)
+            let px: CGFloat
+            let pw: CGFloat
+            if anchorMidX <= w * 0.5 {
+                px = controlsRight + panelGap
+                pw = max(1, min(sideRightW, 400))
+            } else {
+                pw = max(1, min(sideLeftW, 400))
+                px = max(leftLimit, controlsLeft - panelGap - pw)
+            }
+            panel = CGRect(x: px, y: 12, width: pw, height: max(1, h - 24))
         }
-        panel = CGRect(x: px, y: 12, width: pw, height: max(1, h - 24))
 
         fold = foldFrame
         bar = folded ? nil : barFrame
@@ -437,10 +467,12 @@ struct DockLayout {
         let cutoutLeftX: CGFloat? = (cutout != nil && cutout!.minX >= w * 0.5) ? (cutout!.minX - 6 - orb) : nil
         let rotFrame: CGRect
         if let allRect = allDisplays {
-            var pass1: [(CGPoint, Bool)] = [
-                (CGPoint(x: allRect.minX, y: allRect.maxY + 10), false),
-                (CGPoint(x: allRect.minX, y: allRect.maxY + 8), false),
-            ]
+            var pass1: [(CGPoint, Bool)] = h < 340
+                ? [(CGPoint(x: allRect.minX, y: allRect.maxY + 4), false)]
+                : [
+                    (CGPoint(x: allRect.minX, y: allRect.maxY + 10), false),
+                    (CGPoint(x: allRect.minX, y: allRect.maxY + 8), false),
+                ]
             if let cx = cutoutLeftX {
                 pass1.append((CGPoint(x: cx, y: allRect.maxY + 10), false))
             }
@@ -451,6 +483,7 @@ struct DockLayout {
 
             var pass2: [(CGPoint, Bool)] = [
                 (CGPoint(x: allRect.minX, y: allRect.maxY + 6), false),
+                (CGPoint(x: allRect.minX, y: allRect.maxY + 4), false),
             ]
             if let cx = cutoutLeftX {
                 pass2.append((CGPoint(x: cx, y: allRect.maxY + 8), false))
@@ -460,7 +493,7 @@ struct DockLayout {
             pass2.append((CGPoint(x: leftRawX, y: topY), true))
             pass2.append((CGPoint(x: leftRawX, y: circleBounds.maxY), true))
 
-            if let hit = pickSpot(pass1, orb, usedAfterAll, 6) ?? pickSpot(pass2, orb, usedAfterAll, 0) {
+            if let hit = pickSpot(pass1, orb, usedAfterAll, h < 340 ? 2 : 6) ?? pickSpot(pass2, orb, usedAfterAll, 0) {
                 rotFrame = hit
             } else {
                 let fb = Self.resolveOrbOrigin(rawX: leftRawX, rawY: topY, in: all.size, bottom: bottom, cutoutRect: cutout, orbHeight: orb)
@@ -497,11 +530,16 @@ struct DockLayout {
             (CGPoint(x: foldFrame.minX, y: primaryTopY - 10 - orb), false),
             (CGPoint(x: foldFrame.minX, y: foldFrame.minY - 10 - orb), false),
             (CGPoint(x: foldFrame.minX, y: primaryTopY - 6 - orb), false),
+            (CGPoint(x: foldFrame.minX, y: primaryTopY - 4 - orb), false),
+            (CGPoint(x: foldFrame.minX, y: primaryTopY - 2 - orb), false),
+            (CGPoint(x: foldFrame.minX, y: primaryTopY - orb), false),
             (CGPoint(x: barAlignedX, y: barFrame.minY - 10 - orb), false),
+            (CGPoint(x: barAlignedX, y: barFrame.minY - 4 - orb), false),
             (CGPoint(x: inwardX, y: primaryTopY), false),
             (CGPoint(x: inwardX, y: foldFrame.minY), false),
             (CGPoint(x: inwardX, y: max(circleBounds.minY, primaryTopY - orb - 6)), false),
             (CGPoint(x: foldFrame.minX, y: controlsRect.maxY + 10), false),
+            (CGPoint(x: foldFrame.minX, y: controlsRect.maxY + 4), false),
             (CGPoint(x: rightRawX, y: circleBounds.maxY), true),
             (CGPoint(x: rightInwardX, y: circleBounds.maxY), true),
             (CGPoint(x: rightInwardX, y: circleBounds.minY + (circleBounds.maxY - circleBounds.minY) * 0.5), true),
@@ -522,7 +560,7 @@ struct DockLayout {
     func barItemRect(index: Int, landscape: Bool) -> CGRect? {
         let count = landscape ? 3 : 5
         guard let bar, (0..<count).contains(index) else { return nil }
-        let inner = landscape ? bar.insetBy(dx: 0, dy: 4) : bar.insetBy(dx: 4, dy: 0)
+        let inner = landscape ? bar.insetBy(dx: 0, dy: 2) : bar.insetBy(dx: 4, dy: 0)
         guard inner.width > 0 && inner.height > 0 else { return nil }
         if landscape {
             let slotH = inner.height / CGFloat(count)
@@ -602,19 +640,19 @@ enum TutorialCardLayout {
 
         let scales: [(CGFloat, CGFloat)] = [
             (1.0, 1.0),
-            (0.85, 0.85),
-            (0.74, 0.82),
-            (0.66, 0.72),
-            (0.58, 0.64),
-            (0.48, 0.54),
+            (0.90, 0.90),
+            (0.82, 0.86),
+            (0.76, 0.82),
+            (0.72, 0.78),
+            (0.68, 0.74),
         ]
         var globalBest: (rect: CGRect, hardFlag: Int, hardArea: CGFloat, marginArea: CGFloat, gapBonus: CGFloat, dist: CGFloat)?
 
         for (passIdx, scale) in scales.enumerated() {
             let (sw, sh) = scale
             let isUltraCompact = passIdx == scales.count - 1
-            let minCardW = min(isUltraCompact ? 136 : 180, safe.width)
-            let minCardH = min(isUltraCompact ? 84 : 110, safe.height)
+            let minCardW = min(isUltraCompact ? 188 : 220, safe.width)
+            let minCardH = min(isUltraCompact ? 124 : 134, safe.height)
             let cw = min(safe.width, max(minCardW, baseW * sw))
             let ch = min(safe.height, max(minCardH, baseH * sh))
 

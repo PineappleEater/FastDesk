@@ -1092,12 +1092,12 @@ struct RemoteTutorialOverlay: View {
             }
         case .gestureThreeFinger:
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(mobileActionLabel("三指轻点", "3-finger tap")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).frame(width: 60, alignment: .leading)
+                HStack(alignment: .top, spacing: 6) {
+                    Text(mobileActionLabel("三指轻点", "3-finger tap")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: true, vertical: false)
                     Text(mobileActionLabel("随时呼出 / 收起键盘", "Toggle keyboard")).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 HStack(alignment: .top, spacing: 6) {
-                    Text(mobileActionLabel("三指滑动", "3-finger swipe")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).frame(width: 60, alignment: .leading)
+                    Text(mobileActionLabel("三指滑动", "3-finger swipe")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: true, vertical: false)
                     Text(mobileActionLabel("上滑多任务；Mac 切桌面 / Win 切窗口（手机四指切桌面）", "Overview; spaces & windows")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
@@ -1196,12 +1196,12 @@ struct RemoteTutorialOverlay: View {
                 .accessibilityIdentifier("tutorial.done")
             } else {
                 Button(action: onFinish) {
-                    Text(mobileActionLabel("跳过教程", "Skip tour"))
+                    Text(compact ? mobileActionLabel("跳过", "Skip") : mobileActionLabel("跳过教程", "Skip tour"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, compact ? 6 : 8)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, compact ? 4 : 8)
                         .frame(minHeight: 32)
                 }
                 .buttonStyle(.plain)
@@ -1209,17 +1209,20 @@ struct RemoteTutorialOverlay: View {
 
                 let nextLabel: String = {
                     if step == .welcome { return mobileActionLabel("开始体验", "Start") }
-                    if step == .displayQuality && ctx?.panel == .display { return mobileActionLabel("继续 · 试滤镜", "Continue · Filters") }
+                    if step == .displayQuality && ctx?.panel == .display {
+                        return compact ? mobileActionLabel("滤镜", "Filters") : mobileActionLabel("继续 · 试滤镜", "Continue · Filters")
+                    }
                     return mobileActionLabel("继续", "Continue")
                 }()
                 Button { goToNext(closePanel: shouldClose) } label: {
                     Text(nextLabel)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, compact ? 14 : 16)
+                        .padding(.horizontal, compact ? 10 : 16)
                         .frame(minHeight: 32)
                         .background(Color.accentColor, in: Capsule())
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.next")
@@ -1433,13 +1436,13 @@ struct RemoteTutorialOverlay: View {
                     Spacer(minLength: 8)
                 } else if wide {
                     HStack(alignment: .center, spacing: 18) {
-                        interactivePreviewStage(maxW: max(220, bounds.width * 0.50), maxH: max(180, bounds.height - 96))
+                        interactivePreviewStage(maxW: max(200, bounds.width * 0.48), maxH: max(160, bounds.height - 84))
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        guideCard(ctx: nil, compact: true, isLive: false)
-                            .frame(maxWidth: min(320, bounds.width * 0.42))
+                        guideCard(ctx: nil, compact: bounds.width < 680, isLive: false)
+                            .frame(maxWidth: min(320, bounds.width * 0.44))
                     }
-                    .padding(.horizontal, max(16, edges.leading + 10))
-                    .padding(.bottom, max(12, edges.bottom + 8))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 } else {
                     guideCard(ctx: nil, compact: false, isLive: false)
                         .frame(maxWidth: 340)

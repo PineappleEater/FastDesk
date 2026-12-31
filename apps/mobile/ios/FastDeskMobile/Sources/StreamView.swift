@@ -1185,6 +1185,7 @@ struct StreamView: View {
     @AppStorage("remote.fitWindow") private var fitWindow = true
     @State private var desktopWindow = CGSize.zero
     @State private var desktopCanvas = CGSize.zero
+    @State private var desktopLandscape = false
     @State private var requestedFit: DesktopSize?
     @State private var currentZoom: CGFloat = 1.0
     @State private var padLight: PadLight = []
@@ -1461,51 +1462,6 @@ struct StreamView: View {
             }
 
             controls(dock, landscape: landscape, typing: typing, size: size, edges: edges)
-            if showingTutorial {
-                let orbKey = "\(Int((dockOrbXFraction * 100).rounded()))_\(Int((dockOrbYFraction * 100).rounded()))"
-                RemoteTutorialOverlay(
-                    liveDock: dock,
-                    liveSize: size,
-                    landscape: landscape,
-                    safeEdges: edges,
-                    liveContext: TutorialLiveContext(
-                        panel: panel,
-                        touchMode: options.touchMode,
-                        backdrop: backdrop,
-                        fps: options.fps,
-                        preset: options.preset,
-                        bitrateKbps: options.bitrateKbps,
-                        fitWindow: fitWindow,
-                        dockFolded: dockFolded,
-                        orbFractionKey: orbKey,
-                        showingOverview: showingOverview,
-                        zoom: currentZoom,
-                        leftClickToken: tutorialLeftClickToken,
-                        rightClickToken: tutorialRightClickToken,
-                        scrollToken: tutorialScrollToken,
-                        moveToken: tutorialMoveToken,
-                        dragToken: tutorialDragToken,
-                        filterToken: tutorialFilterToken,
-                        keyboardToken: tutorialKeyboardToken,
-                        threeFingerToken: tutorialThreeFingerToken,
-                        measuredFrames: tutorialFrames
-                    ),
-                    onClosePanel: { closePanel() },
-                    onRevealFilter: { tutorialScrollToFilterToken &+= 1 },
-                    onRotate: { rotateStream(landscape: landscape) },
-                    onSetTouchMode: { mode in
-                        options.touchMode = mode
-                        savedTouchMode = mode.rawValue
-                    },
-                    onFinish: {
-                        tutorialCompleted = true
-                        tutorialScrollToFilterToken = 0
-                        withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
-                    }
-                )
-                .transition(.opacity)
-                .zIndex(50)
-            }
         }
         .frame(width: size.width, height: size.height)
         .coordinateSpace(name: "streamStage")
@@ -1572,23 +1528,14 @@ struct StreamView: View {
                     let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
                     let span = max(1, maxY - minY)
                     let baseY = minY + span * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
-                    let y = min(max(baseY + micDragOffsetY, minY), maxY)
-                    let nearLeftHousing = housingLeft && edges.leading > 16
-                        && abs(y - size.height * 0.5) < size.height * 0.24
-                    let leftInset: CGFloat = {
-                        if nearLeftHousing {
-                            return edges.leading + 4
-                        } else if dock.leftBezel >= 40 {
-                            return max(4, (dock.leftBezel - 36) / 2)
-                        } else {
-                            return 6
-                        }
-                    }()
+                    let micRect = landscapeMicFrame(dock, in: size, edges: edges)
                     liveMicPill
-                        .padding(.leading, leftInset)
-                        .offset(y: y - 18)
+                        .frame(width: micRect.width, height: micRect.height)
+                        .contentShape(Circle())
+                        .padding(.leading, micRect.minX)
+                        .offset(y: micRect.minY)
                         .highPriorityGesture(
-                            DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                            DragGesture(minimumDistance: 6, coordinateSpace: .named("streamStage"))
                                 .onChanged { value in
                                     micDragOffsetY = value.translation.height
                                 }
@@ -1615,6 +1562,53 @@ struct StreamView: View {
                                 size: size, edges: edges, landscape: landscape,
                                 closeHotspot: landscape ? dock.allDisplays : nil,
                                 stage: overview, dismiss: closeOverview, select: selectDisplay)
+            }
+        }
+        .overlay {
+            if showingTutorial {
+                let orbKey = "\(Int((dockOrbXFraction * 100).rounded()))_\(Int((dockOrbYFraction * 100).rounded()))"
+                RemoteTutorialOverlay(
+                    liveDock: dock,
+                    liveSize: size,
+                    landscape: landscape,
+                    safeEdges: edges,
+                    liveContext: TutorialLiveContext(
+                        panel: panel,
+                        touchMode: options.touchMode,
+                        backdrop: backdrop,
+                        fps: options.fps,
+                        preset: options.preset,
+                        bitrateKbps: options.bitrateKbps,
+                        fitWindow: fitWindow,
+                        dockFolded: dockFolded,
+                        orbFractionKey: orbKey,
+                        showingOverview: showingOverview,
+                        zoom: currentZoom,
+                        leftClickToken: tutorialLeftClickToken,
+                        rightClickToken: tutorialRightClickToken,
+                        scrollToken: tutorialScrollToken,
+                        moveToken: tutorialMoveToken,
+                        dragToken: tutorialDragToken,
+                        filterToken: tutorialFilterToken,
+                        keyboardToken: tutorialKeyboardToken,
+                        threeFingerToken: tutorialThreeFingerToken,
+                        measuredFrames: tutorialFrames
+                    ),
+                    onClosePanel: { closePanel() },
+                    onRevealFilter: { tutorialScrollToFilterToken &+= 1 },
+                    onRotate: { rotateStream(landscape: landscape) },
+                    onSetTouchMode: { mode in
+                        options.touchMode = mode
+                        savedTouchMode = mode.rawValue
+                    },
+                    onFinish: {
+                        tutorialCompleted = true
+                        tutorialScrollToFilterToken = 0
+                        withAnimation(.easeOut(duration: 0.2)) { showingTutorial = false }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(50)
             }
         }
     }
@@ -1744,10 +1738,13 @@ struct StreamView: View {
                 .offset(x: bar.minX, y: bar.minY)
                 .animation(dockSpring, value: dockFolded)
 
+                let micAvoid: [CGRect] = (micActive && panel == nil && !showingOverview)
+                    ? [landscapeMicFrame(dock, in: size, edges: edges)]
+                    : []
                 landscapeDockHandle(
                     expandedDock,
                     fold: fold,
-                    avoidRects: [dock.allDisplays, dock.rotateKey].compactMap { $0 },
+                    avoidRects: [dock.allDisplays, dock.rotateKey].compactMap { $0 } + micAvoid,
                     in: size,
                     edges: edges
                 )
@@ -1857,7 +1854,7 @@ struct StreamView: View {
         .frame(width: orbW, height: orbH)
         .offset(x: position.x, y: position.y)
         .highPriorityGesture(
-            DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            DragGesture(minimumDistance: 5, coordinateSpace: .named("streamStage"))
                 .updating($dockOrbGestureActive) { _, state, _ in
                     state = true
                 }
@@ -1905,6 +1902,26 @@ struct StreamView: View {
         .accessibilityIdentifier("stream.fold")
     }
 
+    private func landscapeMicFrame(_ dock: DockLayout, in size: CGSize, edges: EdgeInsets) -> CGRect {
+        let minY = max(edges.top, 8) + 22
+        let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
+        let baseY = minY + max(1, maxY - minY) * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
+        let y = min(max(baseY + micDragOffsetY, minY), maxY)
+        let micHit: CGFloat = 44
+        let cutout = dock.cutoutRect
+        let nearLeftHousing = cutout.map { $0.minX < size.width * 0.5 && (y + micHit * 0.5) >= $0.minY && (y - micHit * 0.5) <= $0.maxY } ?? false
+        let leftInset: CGFloat = {
+            if nearLeftHousing, let c = cutout {
+                return c.maxX + 4
+            } else if dock.leftBezel >= 44 {
+                return max(4, (dock.leftBezel - micHit) / 2)
+            } else {
+                return 8
+            }
+        }()
+        return CGRect(x: leftInset, y: y - micHit * 0.5, width: micHit, height: micHit)
+    }
+
     @ViewBuilder
     private func content(of panel: StreamPanel, dock: DockLayout, landscape: Bool) -> some View {
         switch panel {
@@ -1918,7 +1935,7 @@ struct StreamView: View {
                 setZoom: { inputSession.canvas?.setZoom($0) },
                 fill: { inputSession.canvas?.fillVideoArea() },
                 showAll: { closePanel(); showingOverview = true },
-                select: selectDisplay, restart: retryManually, notice: { flash($0) })
+                select: selectDisplay, panelWidth: dock.panel.width, restart: retryManually, notice: { flash($0) })
         case .controls:
             ControlPanel(
                 peer: peer, route: liveLinkBadgeText,
@@ -1931,11 +1948,12 @@ struct StreamView: View {
                 open: { closePanel(); tool = $0 },
                 unlock: { closePanel(); unlock(askAgain: $0) },
                 power: { closePanel(); pendingPower = $0 },
-                disconnect: disconnect, notice: { flash($0) })
+                disconnect: disconnect, notice: { flash($0) }, panelWidth: dock.panel.width)
         case .input:
             InputPanel(landscape: landscape, mode: $options.touchMode, zoomEnabled: $focusEnabled, zoomScale: $focusScale,
                        showGestures: { closePanel(); tool = .gestures },
-                       showTutorial: { closePanel(); withAnimation(.easeOut(duration: 0.2)) { showingTutorial = true } })
+                       showTutorial: { closePanel(); withAnimation(.easeOut(duration: 0.2)) { showingTutorial = true } },
+                       panelWidth: dock.panel.width)
         }
     }
 
@@ -2030,8 +2048,9 @@ struct StreamView: View {
             let before = dock(in: full, landscape: landscape, edges: resting, folded: dockFolded).canvas.size
             streamLayers(size: localQuarterTurn ? CGSize(width: size.height, height: size.width) : size,
                          landscape: landscape, typingWindow: inset > 0 ? before : nil, edges: edges, above: localQuarterTurn ? 0 : safe.top)
-                .onAppear { desktopWindow = full; desktopCanvas = area; findHousing() }
-                .onChange(of: full) { desktopWindow = $0; findHousing() }
+                .onAppear { desktopWindow = full; desktopCanvas = area; desktopLandscape = landscape; findHousing() }
+                .onChange(of: full) { desktopWindow = $0; desktopLandscape = landscape; findHousing() }
+                .onChange(of: landscape) { desktopLandscape = $0 }
                 .onChange(of: area) { desktopCanvas = $0 }
                 .frame(width: localQuarterTurn ? size.height : size.width,
                        height: localQuarterTurn ? size.width : size.height)
@@ -2040,7 +2059,15 @@ struct StreamView: View {
                 .onChange(of: physicalWide) { _ in
                     rotationRequest &+= 1
                     localQuarterTurn = false
+                    dockedKeyboardInset = 0
                     releaseInputState()
+                }
+                .onChange(of: systemKeyboardActive) { active in
+                    if !active {
+                        dockedKeyboardInset = 0
+                    } else if localQuarterTurn {
+                        localQuarterTurn = false
+                    }
                 }
         }
         .background {
@@ -2373,31 +2400,57 @@ struct StreamView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.center)
-                    HStack(spacing: 12) {
-                        Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                               action: retryManually)
-                        .mobileButton(prominent: true)
-                        .controlSize(.small)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                   action: retryManually)
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+                            .lineLimit(1)
 
-                        Button(mobileActionLabel("打开终端", "Open terminal")) {
-                            tool = .terminal
+                            Button(mobileActionLabel("打开终端", "Open terminal")) {
+                                tool = .terminal
+                            }
+                            .mobileButton()
+                            .tint(.primary)
+                            .controlSize(.small)
+                            .lineLimit(1)
+
+                            Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                            .mobileButton()
+                            .tint(.primary)
+                            .controlSize(.small)
+                            .lineLimit(1)
                         }
-                        .mobileButton()
-                        .tint(.primary)
-                        .controlSize(.small)
+                        VStack(spacing: 8) {
+                            Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                   action: retryManually)
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
 
-                        Button(mobileActionLabel("返回", "Back"), action: disconnect)
-                        .mobileButton()
-                        .tint(.primary)
-                        .controlSize(.small)
+                            HStack(spacing: 8) {
+                                Button(mobileActionLabel("打开终端", "Open terminal")) {
+                                    tool = .terminal
+                                }
+                                .mobileButton()
+                                .tint(.primary)
+                                .controlSize(.small)
+
+                                Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                                .mobileButton()
+                                .tint(.primary)
+                                .controlSize(.small)
+                            }
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
             .frame(maxWidth: 380)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
@@ -2922,7 +2975,7 @@ struct StreamView: View {
     private var adaptiveSize: DesktopSize? {
         guard fitWindow, options.displayMode.usesVirtualDisplay,
               displayChoices?.supports_virtual_display != false else { return nil }
-        return DesktopSize.matching(canvas: desktopCanvas, landscape: desktopWindow.width > desktopWindow.height,
+        return DesktopSize.matching(canvas: desktopCanvas, landscape: desktopLandscape,
                                     separate: options.touchMode == .trackpadRelative,
                                     limit: max(options.resolutionWidth, options.resolutionHeight))
     }

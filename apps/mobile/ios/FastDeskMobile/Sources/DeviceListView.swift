@@ -370,7 +370,7 @@ struct DeviceListView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(mobileActionLabel("\(peer.hostname) 的更多工具", "More tools for \(peer.hostname)"))
                 .accessibilityIdentifier("device.more")
-                Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
     }
@@ -1165,7 +1165,7 @@ private struct DesktopPreview: View {
             .disabled(busy || refreshing)
             .padding(8)
         }
-        .frame(maxWidth: maxHeight * ratio)
+        .frame(minWidth: 132, maxWidth: max(132, maxHeight * ratio))
         .frame(maxWidth: .infinity)
         .animation(.easeInOut(duration: 0.35), value: image == nil)
     }

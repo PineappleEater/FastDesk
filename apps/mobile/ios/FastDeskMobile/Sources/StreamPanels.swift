@@ -19,7 +19,7 @@ struct StreamDock: View {
         Group {
             if landscape {
                 VStack(spacing: 0) { dockItems }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
             } else {
                 HStack(spacing: 0) { dockItems }
                     .padding(.horizontal, 4)
@@ -294,9 +294,11 @@ struct ControlPanel: View {
     let power: (PowerAction) -> Void
     let disconnect: () -> Void
     let notice: (String) -> Void
+    var panelWidth: CGFloat = 360
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let compact = typeSize >= .xxLarge || panelWidth < 310
         VStack(spacing: 14) {
             VStack(spacing: 2) {
                 Text(peer.hostname).font(.headline).lineLimit(1)
@@ -305,19 +307,26 @@ struct ControlPanel: View {
             }
             .accessibilityElement(children: .combine)
             if let line {
-                Picker(mobileActionLabel("线路", "Route"), selection: Binding(get: { line.line }, set: pick)) {
+                let picker = Picker(mobileActionLabel("线路", "Route"), selection: Binding(get: { line.line }, set: pick)) {
                     ForEach(StreamLine.choices(addresses: peer.direct_addrs)) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
                 .accessibilityIdentifier("stream.line")
+                if compact {
+                    HStack {
+                        Text(mobileActionLabel("线路", "Route")).font(.subheadline)
+                        Spacer()
+                        picker.pickerStyle(.menu)
+                    }
+                } else {
+                    picker.pickerStyle(.segmented)
+                }
             }
             if core {
                 micRow
             }
-            // One grid of four columns, so the row at the bottom lines up with the tiles.
-            let large = typeSize.isAccessibilitySize
+            // One grid of four columns, or two columns under large text / narrow panels.
             Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                if large {
+                if compact {
                     GridRow { privacy; phoneSound }
                     GridRow { computerSound; lock }
                     GridRow { terminal; files }
@@ -359,7 +368,8 @@ struct ControlPanel: View {
                          : mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
                     Text(micActive
                          ? (micDevice.isEmpty
                             ? mobileActionLabel("点击关闭并恢复原麦克风", "Tap to stop and restore")
@@ -367,7 +377,7 @@ struct ControlPanel: View {
                          : mobileActionLabel("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
                 Spacer(minLength: 4)
                 if micBusy {
@@ -552,6 +562,7 @@ struct UnlockSheet: View {
     var refused = false
     let submit: (_ password: String, _ save: Bool) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var save = true
     @FocusState private var typing: Bool
@@ -586,7 +597,7 @@ struct UnlockSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .onAppear { typing = true }
     }
 
@@ -606,18 +617,29 @@ struct InputPanel: View {
     @Binding var zoomScale: Double
     let showGestures: () -> Void
     let showTutorial: () -> Void
+    var panelWidth: CGFloat = 360
     @AppStorage(TapMagnet.key) private var magnet = true
     @AppStorage(AutoFocus.followKey) private var follow = true
     @AppStorage(AutoFocus.followStyleKey) private var followStyle = FollowStyle.always
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let compact = typeSize >= .xxLarge || panelWidth < 310
         VStack(spacing: 14) {
-            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $mode) {
+            let modePicker = Picker(mobileActionLabel("操作方式", "Input mode"), selection: $mode) {
                 ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
                     Text(mode.name(landscape: landscape)).tag(mode)
                 }
             }
-            .pickerStyle(.segmented)
+            if compact {
+                HStack {
+                    Text(mobileActionLabel("操作方式", "Input mode")).font(.subheadline)
+                    Spacer()
+                    modePicker.pickerStyle(.menu)
+                }
+            } else {
+                modePicker.pickerStyle(.segmented)
+            }
             if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
@@ -762,6 +784,8 @@ struct DisplayPanel: View {
     let fill: () -> Void
     let showAll: () -> Void
     let select: (RemoteDisplayInfo) -> Void
+    var panelWidth: CGFloat = 360
+    @Environment(\.dynamicTypeSize) private var typeSize
     let restart: () -> Void
     let notice: (String) -> Void
     @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
@@ -794,12 +818,20 @@ struct DisplayPanel: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
+                let presetPicker = Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
                 .onChange(of: options.preset, perform: apply)
-                HStack(spacing: 12) {
+                if typeSize >= .xxLarge || panelWidth < 310 {
+                    HStack {
+                        Text(mobileActionLabel("画质", "Quality")).font(.subheadline)
+                        Spacer()
+                        presetPicker.pickerStyle(.menu)
+                    }
+                } else {
+                    presetPicker.pickerStyle(.segmented)
+                }
+                VStack(alignment: .leading, spacing: 6) {
                     Text(mobileActionLabel("帧率 (fps)", "Frame rate (fps)"))
                         .font(.subheadline)
                         .lineLimit(1)

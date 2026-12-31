@@ -1490,8 +1490,8 @@ final class VideoCanvasUIView: UIView, UIGestureRecognizerDelegate {
                 onStrip = false
                 translator.configureGesture(hold: touchDefaults.minimumPressDuration,
                     slop: touchDefaults.allowableMovement,
-                    edge: max(touchDefaults.allowableMovement * 2, safeAreaInsets.left,
-                              safeAreaInsets.right, safeAreaInsets.bottom),
+                    edge: max(touchDefaults.allowableMovement * 2,
+                              min(max(safeAreaInsets.left, safeAreaInsets.right, safeAreaInsets.bottom), 28)),
                     wheel: ScrollMomentum.wheelPerPoint(touchMode),
                     displayScale: traitCollection.displayScale, inputSize: inputSize)
                 translator.setPointerSpeed(PointerSpeed.value)

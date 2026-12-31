@@ -435,26 +435,51 @@ struct ClipboardSyncSheet: View {
                     } else if busy {
                         ProgressView(mobileActionLabel("正在同步…", "Syncing…"))
                     }
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await pushFromPasteboard() }
-                        } label: {
-                            Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
-                                .font(.caption.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .mobileButton(prominent: true)
-                        .controlSize(.small)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await pushFromPasteboard() }
+                            } label: {
+                                Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
 
-                        Button {
-                            Task { await pullFromHost() }
-                        } label: {
-                            Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
-                                .font(.caption.weight(.medium))
-                                .frame(maxWidth: .infinity)
+                            Button {
+                                Task { await pullFromHost() }
+                            } label: {
+                                Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton()
+                            .controlSize(.small)
                         }
-                        .mobileButton()
-                        .controlSize(.small)
+                        VStack(spacing: 8) {
+                            Button {
+                                Task { await pushFromPasteboard() }
+                            } label: {
+                                Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+
+                            Button {
+                                Task { await pullFromHost() }
+                            } label: {
+                                Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton()
+                            .controlSize(.small)
+                        }
                     }
                     .padding(.vertical, 4)
 

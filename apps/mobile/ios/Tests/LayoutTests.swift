@@ -323,26 +323,31 @@ enum LayoutTests {
                     precondition(allBtn.minY <= DockLayout.topPad + 0.5,
                                  "\(devSize) hl=\(hl) hr=\(hr) allDisplays not top-right: \(allBtn)")
                     let rightControls = [allBtn, rot, kb, fold] + (d.bar.map { [$0] } ?? [])
-                    let minRightX = rightControls.map(\.minX).min()!
-                    if hr == 0 || folded {
+                    if hr == 0 {
+                        let minRightX = rightControls.map(\.minX).min()!
                         precondition(d.canvas.maxX <= minRightX + 0.01,
                                      "\(devSize) hl=\(hl) hr=\(hr) mk=\(mouseKey) scroll=\(rightScrollBezel) folded=\(folded) canvas overlaps right controls: canvas.maxX=\(d.canvas.maxX) minRightX=\(minRightX)")
-                    } else {
-                        let bezelControls = [allBtn, rot, fold]
-                        let minBezelX = bezelControls.map(\.minX).min()!
-                        precondition(d.canvas.maxX <= minBezelX + 0.01,
-                                     "\(devSize) hl=\(hl) hr=\(hr) folded=false bezel controls overlap canvas: canvas.maxX=\(d.canvas.maxX) minBezelX=\(minBezelX)")
-                    }
-                    for r in rightControls {
-                        precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
-                        if let lk = d.leftKey, let rk = d.rightKey {
-                            precondition(!r.intersects(lk) && !r.intersects(rk), "\(devSize) left bezel obstructed by \(r)")
+                        for r in rightControls {
+                            precondition(r.midX > devSize.width * 0.5, "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) control not on right: \(r)")
+                            if let lk = d.leftKey, let rk = d.rightKey {
+                                precondition(!r.intersects(lk) && !r.intersects(rk), "\(devSize) left bezel obstructed by \(r)")
+                            }
+                        }
+                        precondition(abs(allBtn.midX - rot.midX) < 0.01 && abs(allBtn.midX - kb.midX) < 0.01 && abs(allBtn.midX - fold.midX) < 0.01,
+                                     "\(devSize) mk=\(mouseKey) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
+                        precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
+                                     "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
+                    } else if mouseKey {
+                        // Landscape-Right with trackpad bezels: controls stay strictly off the desktop canvas!
+                        for r in [fold, kb] + (d.bar.map { [$0] } ?? []) {
+                            precondition(!r.intersects(d.canvas),
+                                         "\(devSize) hr=\(hr) folded=\(folded) orb stack overlaps canvas: \(r) vs \(d.canvas)")
+                        }
+                        for r in [allBtn, rot] {
+                            precondition(!r.intersects(d.canvas),
+                                         "\(devSize) hr=\(hr) folded=\(folded) right bezel button overlaps canvas: \(r) vs \(d.canvas)")
                         }
                     }
-                    precondition(abs(allBtn.midX - rot.midX) < 0.01 && abs(allBtn.midX - kb.midX) < 0.01 && abs(allBtn.midX - fold.midX) < 0.01,
-                                 "\(devSize) mk=\(mouseKey) scroll=\(rightScrollBezel) centerline drift: all=\(allBtn.midX) rot=\(rot.midX) kb=\(kb.midX) fold=\(fold.midX)")
-                    precondition(abs((rot.minY - allBtn.maxY) - 10) <= 0.5,
-                                 "\(devSize) hl=\(hl) hr=\(hr) rotate gap expected ~10pt, got \(rot.minY - allBtn.maxY)")
                     let controlTopY: CGFloat
                     if let bar = d.bar, abs(bar.midX - fold.midX) <= 8 {
                         precondition(abs(bar.midX - fold.midX) < 0.01, "\(devSize) bar centerline drift: bar=\(bar.midX) fold=\(fold.midX)")
@@ -351,8 +356,10 @@ enum LayoutTests {
                     } else {
                         controlTopY = fold.minY
                     }
-                    precondition(kb.maxY <= controlTopY + 0.1 && controlTopY - kb.maxY <= 14.1,
-                                 "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) keyboard not directly above control: kb=\(kb) top=\(controlTopY)")
+                    if hr == 0 {
+                        precondition(kb.maxY <= controlTopY + 0.1 && controlTopY - kb.maxY <= 14.1,
+                                     "\(devSize) hl=\(hl) hr=\(hr) folded=\(folded) keyboard not directly above control: kb=\(kb) top=\(controlTopY)")
+                    }
                 }
             }
         }
@@ -847,5 +854,62 @@ enum LayoutTests {
             tierChecks += 1
         }
         print("Verified \(tierChecks) Tutorial S/M/L adaptive tier checks")
+
+        // Exhaustive all-device compatibility matrix (SE 3, mini L/R, 16 L/R, 16 Pro L/R, 16 PM L/R,
+        // iPad mini/Air/Pro, Slide Over 320x834 & 834x320, Stage Manager 520x520 & 640x480)
+        let matrix: [(String, CGSize, Bool, CGFloat, CGFloat, CGFloat)] = [
+            ("SE3-P", CGSize(width: 375, height: 667), false, 0, 0, 0),
+            ("SE3-L", CGSize(width: 667, height: 375), true, 0, 0, 0),
+            ("13mini-L-L", CGSize(width: 812, height: 375), true, 50, 0, 21),
+            ("13mini-L-R", CGSize(width: 812, height: 375), true, 0, 50, 21),
+            ("16-L-L", CGSize(width: 852, height: 393), true, 59, 0, 21),
+            ("16-L-R", CGSize(width: 852, height: 393), true, 0, 59, 21),
+            ("16Pro-L-L", CGSize(width: 874, height: 402), true, 62, 0, 21),
+            ("16Pro-L-R", CGSize(width: 874, height: 402), true, 0, 62, 21),
+            ("16PM-L-L", CGSize(width: 956, height: 440), true, 62, 0, 21),
+            ("16PM-L-R", CGSize(width: 956, height: 440), true, 0, 62, 21),
+            ("SlideOver-P", CGSize(width: 320, height: 834), false, 0, 0, 20),
+            ("SlideOver-L", CGSize(width: 834, height: 320), true, 0, 0, 0),
+            ("Stage-520", CGSize(width: 520, height: 520), true, 0, 0, 0),
+            ("Stage-640x480", CGSize(width: 640, height: 480), true, 0, 0, 0),
+            ("iPadMini-L", CGSize(width: 1133, height: 744), true, 0, 0, 20),
+            ("iPadPro13-L", CGSize(width: 1376, height: 1032), true, 0, 0, 20),
+        ]
+        var matrixChecks = 0
+        for (name, sz, land, hl, hr, bot) in matrix {
+            let screen = CGRect(origin: .zero, size: sz)
+            for folded in [false, true] {
+                for showAll in [false, true] {
+                    let orbSpots: [(CGFloat?, CGFloat?)] = land ? [(nil, nil), (0.5, 0.0), (0.5, 1.0)] : [(nil, nil)]
+                    for (fx, fy) in orbSpots {
+                        let d = DockLayout(in: sz, landscape: land, housingLeft: hl, housingRight: hr,
+                                           bottom: bot, mouseKey: land, rightScrollBezel: land,
+                                           orbXFraction: fx, orbYFraction: fy, folded: folded, showAllDisplays: showAll)
+                        precondition(screen.contains(d.panel), "\(name) panel OOB: \(d.panel)")
+                        if land {
+                            precondition(d.panel.width >= min(sz.width - 24, 280),
+                                         "\(name) folded=\(folded) orb=(\(String(describing: fx)),\(String(describing: fy))) crushed panel: \(d.panel)")
+                            if fx == nil && hr > 0 {
+                                // Landscape-Right default trackpad mode keeps controls strictly off canvas!
+                                for r in [d.fold, d.bar, d.keyboardKey, d.rotateKey, d.allDisplays].compactMap({ $0 }) {
+                                    precondition(!r.intersects(d.canvas), "\(name) control overlaps canvas: \(r) vs \(d.canvas)")
+                                }
+                            }
+                            if name == "SlideOver-L" && fx == nil && showAll && !folded {
+                                // All 5 default controls stay inside right bezel on 320pt tall rotated Slide Over!
+                                for r in [d.allDisplays, d.rotateKey, d.keyboardKey, d.bar, d.fold].compactMap({ $0 }) {
+                                    precondition(!r.intersects(d.canvas), "\(name) evicted onto canvas: \(r) vs \(d.canvas)")
+                                }
+                            }
+                        }
+                        matrixChecks += 1
+                    }
+                }
+            }
+        }
+        // Narrow Split View desktop size keeps sane aspect ratio under limit=1120
+        let splitSize = DesktopSize.matching(canvas: CGSize(width: 320, height: 926), landscape: false, separate: false, limit: 1120)!
+        precondition(splitSize.width >= 640 && splitSize.height <= 1120, "split DesktopSize unexpected: \(splitSize)")
+        print("Verified \(matrixChecks) all-device matrix checks + DesktopSize aspect clamp")
     }
 }

@@ -205,26 +205,37 @@ struct ToolsPage: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Corner.medium, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
-                if picture == nil {
-                    Group {
-                        if peer?.online == true, tunnel == nil, computer.problem.isEmpty { ProgressView() }
-                        else { Image(systemName: peer?.osSymbolName ?? "desktopcomputer").font(.title).foregroundStyle(.secondary) }
-                    }
-                    .transition(.opacity)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                headerThumb
+                VStack(alignment: .leading, spacing: 2) {
+                    ComputerPicker(peers: peers)
+                    status.font(.subheadline).foregroundStyle(.secondary)
                 }
-                FadingImage(image: picture)
             }
-            .frame(width: 152, height: 95)
-            .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 10) {
+                headerThumb
                 ComputerPicker(peers: peers)
                 status.font(.subheadline).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var headerThumb: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Corner.medium, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
+            if picture == nil {
+                Group {
+                    if peer?.online == true, tunnel == nil, computer.problem.isEmpty { ProgressView() }
+                    else { Image(systemName: peer?.osSymbolName ?? "desktopcomputer").font(.title).foregroundStyle(.secondary) }
+                }
+                .transition(.opacity)
+            }
+            FadingImage(image: picture)
+        }
+        .frame(width: 132, height: 82)
+        .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private var status: some View {

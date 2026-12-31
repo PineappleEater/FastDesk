@@ -485,7 +485,7 @@ struct HomeTitle: ToolbarContent {
             }
         }
         .lineLimit(1)
-        .fixedSize()
+        .minimumScaleFactor(0.75)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
