@@ -604,6 +604,49 @@ struct RemoteTutorialOverlay: View {
             targets.contains(where: { !$0.isCanvas && cardRect.intersects($0.rect) }) ||
             (isOpenPanelStep && avoidRects.contains(where: { cardRect.intersects($0) }))
         )
+        let trackpadHitsDock = step == .modeTrackpadTry && landscape &&
+            [dock.bar, dock.fold].compactMap { $0 }.contains(where: { cardRect.intersects($0) })
+        if trackpadHitsDock {
+            let copy = stepCopy(ctx: ctx, isLive: true)
+            let controls = [dock.bar, dock.fold].compactMap { $0 }
+            let ctrlMidY = controls.map(\.midY).reduce(0, +) / CGFloat(max(1, controls.count))
+            let bannerAtTop = ctrlMidY > size.height * 0.5
+            let safeLead = max(edges.leading, 8)
+            let padLeft = arrowTargets.first?.rect.minX ?? (size.width - max(edges.trailing, 8))
+            let maxBannerW = max(140, padLeft - 8 - safeLead)
+            return AnyView(
+                VStack(spacing: 0) {
+                    if !bannerAtTop { Spacer(minLength: 0) }
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
+                            Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        Button(mobileActionLabel("继续", "Next")) {
+                            completeCurrentStep(closePanelOnAdvance: false)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: maxBannerW)
+                    .padding(.leading, safeLead)
+                    .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
+                    .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if bannerAtTop { Spacer(minLength: 0) }
+                }
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(true)
+            )
+        }
         if openPanelOverlaps && (
             step == .modeTrackpadSwitch || step == .modeFullSwitch ||
             step == .displayQuality || step == .displayFilter || step == .controlCenter
@@ -616,7 +659,15 @@ struct RemoteTutorialOverlay: View {
             let leftCorridor = leftEdge - max(edges.leading, 8) - 16
             let rightCorridor = size.width - max(edges.trailing, 8) - 16 - rightEdge
             let useSideBanner = hasBezels && max(leftCorridor, rightCorridor) >= 120
-            let bannerAtTop = !hasBezels || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? true)
+            let controlsMinX = sideControls.map(\.minX).min() ?? size.width
+            let controlsMaxX = sideControls.map(\.maxX).max() ?? 0
+            let orbLeftCorr = controlsMinX - max(edges.leading, 8) - 16
+            let orbRightCorr = size.width - max(edges.trailing, 8) - 16 - controlsMaxX
+            let useOrbSideBanner = hasBezels && !useSideBanner && dock.panel.height < 145 && max(orbLeftCorr, orbRightCorr) >= 160
+            let bannerAtTop = useOrbSideBanner
+                ? (dock.panel.midY > size.height * 0.5)
+                : (!hasBezels || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? true))
+            let orbSideLeft = orbLeftCorr >= orbRightCorr
             return AnyView(
                 VStack(spacing: 0) {
                     if !bannerAtTop { Spacer(minLength: 0) }
@@ -658,12 +709,12 @@ struct RemoteTutorialOverlay: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .frame(maxWidth: useSideBanner ? max(leftCorridor, rightCorridor) : dock.panel.width)
-                    .padding(.leading, useSideBanner ? (leftCorridor >= rightCorridor ? max(edges.leading, 8) : 0) : dock.panel.minX)
-                    .padding(.trailing, useSideBanner ? (leftCorridor >= rightCorridor ? 0 : max(edges.trailing, 8)) : max(0, size.width - dock.panel.maxX))
+                    .frame(maxWidth: useSideBanner ? max(leftCorridor, rightCorridor) : (useOrbSideBanner ? max(orbLeftCorr, orbRightCorr) : dock.panel.width))
+                    .padding(.leading, useSideBanner ? (leftCorridor >= rightCorridor ? max(edges.leading, 8) : 0) : (useOrbSideBanner ? (orbSideLeft ? max(edges.leading, 8) : 0) : dock.panel.minX))
+                    .padding(.trailing, useSideBanner ? (leftCorridor >= rightCorridor ? 0 : max(edges.trailing, 8)) : (useOrbSideBanner ? (orbSideLeft ? 0 : max(edges.trailing, 8)) : max(0, size.width - dock.panel.maxX)))
                     .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
                     .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
-                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .leading)
+                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : (useOrbSideBanner ? (orbSideLeft ? .leading : .trailing) : .leading))
                     if bannerAtTop { Spacer(minLength: 0) }
                 }
                 .frame(width: size.width, height: size.height)

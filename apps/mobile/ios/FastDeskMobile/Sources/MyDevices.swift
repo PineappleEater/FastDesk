@@ -216,6 +216,7 @@ final class MyDevices: ObservableObject {
 
 struct MyDevicesSheet: View {
     @EnvironmentObject private var devices: MyDevices
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let config: WorkspaceConfig
     @State private var editing: SyncedDevice?
     @State private var removing: SyncedDevice?
@@ -293,17 +294,16 @@ struct MyDevicesSheet: View {
                     }
                 }
                 ForEach(devices.data?.members ?? []) { m in
-                    HStack(spacing: 4) {
-                        Button {
-                            note = m.profile.note; group = m.profile.group; editing = m
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(m.label).lineLimit(1)
-                                Text([m.profile.platform, m.profile.group].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
+                    let infoButton = Button {
+                        note = m.profile.note; group = m.profile.group; editing = m
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(m.label).lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                            Text([m.profile.platform, m.profile.group].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         }
-                        Spacer(minLength: 4)
+                    }
+                    let actions = HStack(spacing: 4) {
                         Button { decide(m,"profile",["favorite":!m.profile.favorite]) } label: {
                             Image(systemName: m.profile.favorite ? "star.fill" : "star")
                                 .frame(width: 44, height: 44)
@@ -317,6 +317,20 @@ struct MyDevicesSheet: View {
                                     .contentShape(Rectangle())
                             }
                             .accessibilityLabel(label("移除设备", "Remove device"))
+                        }
+                    }
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 6) {
+                                infoButton.frame(maxWidth: .infinity, alignment: .leading)
+                                HStack { Spacer(); actions }
+                            }
+                        } else {
+                            HStack(spacing: 4) {
+                                infoButton
+                                Spacer(minLength: 4)
+                                actions
+                            }
                         }
                     }.buttonStyle(.borderless)
                 }

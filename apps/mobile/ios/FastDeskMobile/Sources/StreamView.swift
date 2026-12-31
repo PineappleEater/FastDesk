@@ -1765,6 +1765,13 @@ struct StreamView: View {
                         let leftCorr = leftEdge - max(edges.leading, 8) - 16
                         let rightCorr = size.width - max(edges.trailing, 8) - 16 - rightEdge
                         if max(leftCorr, rightCorr) < 120 {
+                            let controlsMinX = sideControls.map(\.minX).min() ?? size.width
+                            let controlsMaxX = sideControls.map(\.maxX).max() ?? 0
+                            let orbLeftCorr = controlsMinX - max(edges.leading, 8) - 16
+                            let orbRightCorr = size.width - max(edges.trailing, 8) - 16 - controlsMaxX
+                            if dock.panel.height < 145 && max(orbLeftCorr, orbRightCorr) >= 160 {
+                                return dock.panel
+                            }
                             if dock.fold.map({ $0.minY >= dock.panel.maxY }) ?? false {
                                 let topClear = max(edges.top, 6) + 52
                                 let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 44))
