@@ -969,7 +969,7 @@ fun StreamScreen(
         if (Build.VERSION.SDK_INT >= 28 && (housingLeft > 0f || housingRight > 0f)) {
             val rects = rootView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
             val loc = IntArray(2)
-            rootView.getLocationOnScreen(loc)
+            rootView.getLocationInWindow(loc)
             val originX = loc[0] + safeLeftPx
             val originY = loc[1] + safeTopPx
             val band = rects.firstOrNull { r ->

@@ -146,7 +146,8 @@ struct ConnectionTimeline: View {
             let limit = proxy.size.width >= 640 && !compact ? 5 : 4
             let reserve: CGFloat = (compact ? 46 : 66) + headReserve * 1.2 + footReserve * 1.2 + (proxy.size.height < 340 ? 64 : 16)
             let count = min(limit, max(1, Int((proxy.size.height - reserve) / height)))
-            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            let capHeight = max(120, proxy.size.height - 16)
+            let cardBody = VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 10) {
                     if reduceMotion {
                         Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
@@ -191,7 +192,13 @@ struct ConnectionTimeline: View {
             }
             .padding(.horizontal, proxy.size.width < 360 ? 12 : 18)
             .padding(.vertical, compact ? 12 : 16)
-            .frame(maxHeight: max(120, proxy.size.height - 8))
+            ViewThatFits(in: .vertical) {
+                cardBody
+                ScrollView(.vertical, showsIndicators: true) { cardBody }
+            }
+            .dynamicTypeSize(proxy.size.height < 340 ? ...DynamicTypeSize.accessibility1 : (proxy.size.height < 420 ? ...DynamicTypeSize.accessibility3 : ...DynamicTypeSize.accessibility5))
+            .frame(maxHeight: capHeight)
+            .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             .frame(maxWidth: limit == 5 ? 460 : 420)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             .padding(.horizontal, 14)

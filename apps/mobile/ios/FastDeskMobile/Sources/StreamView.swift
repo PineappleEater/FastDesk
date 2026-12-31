@@ -1457,7 +1457,8 @@ struct StreamView: View {
                         .transition(.asymmetric(insertion: .identity, removal: .opacity))
                 }
             }
-            .frame(width: size.width, height: size.height, alignment: .center)
+            .frame(width: dock.canvas.width, height: dock.canvas.height, alignment: .center)
+            .position(x: dock.canvas.midX, y: dock.canvas.midY)
             .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.24), value: streamHasVideo)
             .task(id: streamHasVideo) {
                 guard streamHasVideo, trace.backdrop != nil else { return }

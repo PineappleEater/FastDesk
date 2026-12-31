@@ -179,9 +179,10 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.08))
+                .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
             }
 
-            if let cur = listing?.current_dir {
+            if let cur = listing?.current_dir, geo.size.height >= 260 {
                 HStack {
                     Text(cur)
                         .font(.system(.caption, design: .monospaced))
@@ -192,6 +193,7 @@ struct FileTransferSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
+                .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
             }
 
             if isLoading {
@@ -200,6 +202,14 @@ struct FileTransferSheet: View {
                 Spacer()
             } else {
                 List {
+                    if let cur = listing?.current_dir, geo.size.height < 260 {
+                        Section {
+                            Text(cur)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
                     ForEach(listing?.entries ?? []) { entry in
                         Button {
                             if entry.is_dir {
@@ -227,16 +237,25 @@ struct FileTransferSheet: View {
                             }
                         }
                     }
+                    if let statusText, geo.size.height < 260 {
+                        Section {
+                            Text(statusText)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
                 .listStyle(.insetGrouped)
             }
 
-            if let statusText {
+            if let statusText, geo.size.height >= 260 {
                 Text(statusText)
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .lineLimit(geo.size.height < 420 ? 2 : nil)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
+                    .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
             }
         }
         .task {

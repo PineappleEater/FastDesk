@@ -846,7 +846,12 @@ private fun GuideCard(
         }
 
         val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             if (stepIndex > 0) {
                 Box(
                     Modifier
@@ -859,17 +864,15 @@ private fun GuideCard(
                     Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
-            Spacer(Modifier.weight(1f))
             if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
                 PrimaryPill(words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
             } else {
                 val skipShort = compact || LocalDensity.current.fontScale >= 1.3f
                 Box(
                     Modifier
-                        .weight(1f, fill = false)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onFinish)
-                        .padding(horizontal = if (compact) 4.dp else 10.dp, vertical = 7.dp)
+                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 7.dp)
                 ) {
                     Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

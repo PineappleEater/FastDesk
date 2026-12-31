@@ -1489,9 +1489,9 @@ struct RemoteTutorialOverlay: View {
                         .frame(maxWidth: 340)
                         .padding(.horizontal, 18)
                     Spacer(minLength: 8)
-                } else if wide {
+                } else if wide && bounds.width >= 520 {
                     HStack(alignment: .center, spacing: 18) {
-                        interactivePreviewStage(maxW: max(200, bounds.width * 0.48), maxH: max(160, bounds.height - 84))
+                        interactivePreviewStage(maxW: min(bounds.width * 0.48, 390), maxH: max(140, bounds.height - 84))
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         guideCard(ctx: nil, compact: bounds.width < 680, isLive: false)
                             .frame(maxWidth: min(320, bounds.width * 0.44))
