@@ -940,16 +940,17 @@ private fun PrimaryPill(label: String, compact: Boolean = false, onClick: () -> 
 @Composable
 private fun GestureChip(key: String, value: String, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    Row(
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(
         modifier
             .clip(RoundedCornerShape(10.dp))
             .background(scheme.onSurface.copy(alpha = 0.06f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(key, color = scheme.onSurface, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(value, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(value, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1031,9 +1032,9 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.MODE_TRACKPAD_TRY -> {
-            val fs = LocalDensity.current.fontScale
+            val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (maxWidth < 216.dp || fs >= 1.3f) {
+                if (maxWidth.value / fs < 268f) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         GestureChip(words("轻点 (Tap)", "Tap"), words("单击", "Click"), Modifier.fillMaxWidth())
                         GestureChip(words("连点两下", "2× tap"), words("双击", "Double"), Modifier.fillMaxWidth())
@@ -1083,9 +1084,9 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> {
-            val fs = LocalDensity.current.fontScale
+            val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                if (maxWidth < 216.dp || fs >= 1.3f) {
+                if (maxWidth.value / fs < 268f) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         GestureChip(words("双指捏合", "Pinch"), words("缩放平移", "Zoom & pan"), Modifier.fillMaxWidth())
                         GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.fillMaxWidth())
@@ -1160,8 +1161,8 @@ private fun StepAuxiliary(
                     words("工具", "Tools") to words("防窥 · 锁屏解锁 · 文件相册 · 终端 · 剪贴板", "Privacy · Files · Term")
                 ).forEach { (k, v) ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(k, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 46.dp, max = 96.dp))
-                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(k, color = scheme.onSurface, fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 46.dp, max = 96.dp))
+                        Text(v, color = scheme.onSurfaceVariant, fontSize = 11.5.sp, lineHeight = 16.sp, letterSpacing = 0.sp, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -1350,17 +1351,18 @@ private fun InteractivePreviewStage(
         )
 
         if (step.isOpenCanvas(true)) {
+            val compactPill = h < 138f
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .offset(y = (-6).dp)
+                    .offset(y = (if (compactPill) -14 else -6).dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color.White.copy(alpha = 0.10f))
                     .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button, onClick = onTriggerMock)
-                    .padding(12.dp),
+                    .padding(horizontal = 10.dp, vertical = if (compactPill) 6.dp else 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compactPill) 2.dp else 4.dp)
             ) {
                 Icon(
                     when (step) {
@@ -1370,7 +1372,7 @@ private fun InteractivePreviewStage(
                     },
                     null, tint = Color.White.copy(alpha = 0.90f), modifier = Modifier.size(18.dp)
                 )
-                Text(words("轻点模拟操作", "Tap to simulate"), color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp)
+                Text(words("轻点模拟操作", "Tap to simulate"), color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp)
             }
         } else if (step == TutorialStep.MODE_TRACKPAD_TRY) {
             val padLeft = bezelDp + 8f
