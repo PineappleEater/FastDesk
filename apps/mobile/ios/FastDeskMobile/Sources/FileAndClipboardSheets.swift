@@ -100,7 +100,7 @@ struct FileTransferSheet: View {
                     .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
             }
 
-            if !page && geo.size.height >= 340 && !typeSize.isAccessibilitySize {
+            if !page && geo.size.height >= 460 && !typeSize.isAccessibilitySize {
                 // Quick upload action bar (Photos Album + iOS Files)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -163,7 +163,7 @@ struct FileTransferSheet: View {
                 .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             }
 
-            if isUploading && geo.size.height >= 260 {
+            if isUploading && geo.size.height >= 460 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         ProgressView()
@@ -182,10 +182,10 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.08))
-                .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
 
-            if let cur = listing?.current_dir, geo.size.height >= 360 {
+            if let cur = listing?.current_dir, geo.size.height >= 460 {
                 HStack {
                     Text(cur)
                         .font(.system(.caption, design: .monospaced))
@@ -212,7 +212,7 @@ struct FileTransferSheet: View {
                                 .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
                         }
                     }
-                    if isUploading && geo.size.height < 260 {
+                    if isUploading && geo.size.height < 460 {
                         Section {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
@@ -232,7 +232,14 @@ struct FileTransferSheet: View {
                             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         }
                     }
-                    if let cur = listing?.current_dir, geo.size.height < 360 {
+                    if let statusText {
+                        Section {
+                            Text(statusText)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if let cur = listing?.current_dir, geo.size.height < 460 {
                         Section {
                             Text(cur)
                                 .font(.system(.caption, design: .monospaced))
@@ -267,26 +274,9 @@ struct FileTransferSheet: View {
                             }
                         }
                     }
-                    if let statusText, geo.size.height < 360 {
-                        Section {
-                            Text(statusText)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
                 }
                 .listStyle(.insetGrouped)
                 .dynamicTypeSize(geo.size.height < 200 ? ...DynamicTypeSize.accessibility3 : ...DynamicTypeSize.accessibility5)
-            }
-
-            if let statusText, geo.size.height >= 360 {
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(geo.size.height < 640 ? 2 : 4)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
         }
         .task {

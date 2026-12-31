@@ -137,11 +137,11 @@ struct ConnectionTimeline: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let typeCap: DynamicTypeSize = proxy.size.height < 220
+            let typeCap: DynamicTypeSize = proxy.size.height < 290
                 ? .large
-                : (proxy.size.height < 340
+                : (proxy.size.height < 420
                     ? .accessibility1
-                    : (proxy.size.height < 420 ? .accessibility3 : .accessibility5))
+                    : (proxy.size.height < 580 ? .accessibility3 : .accessibility5))
             ConnectionTimelineCard(
                 trace: trace,
                 route: route,
@@ -180,24 +180,45 @@ private struct ConnectionTimelineCard: View {
         let compact = size.height < 420
         let height = max(compact ? 34 : 46, typeSize.isAccessibilitySize ? line * 1.25 : line)
         let limit = size.width >= 640 && !compact ? 5 : 4
-        let reserve: CGFloat = (compact ? 46 : 66) + headReserve * 1.2 + footReserve * 1.2 + (size.height < 340 ? 64 : 16)
+        let reserve: CGFloat = (compact ? 46 : 66) + headReserve * (typeSize.isAccessibilitySize ? 2.2 : 1.2) + footReserve * (typeSize.isAccessibilitySize ? 2.2 : 1.2) + (size.height < 340 ? 64 : 16)
         let count = min(limit, max(1, Int((size.height - reserve) / height)))
         let capHeight = max(120, size.height - 16)
         let cardBody = VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-            HStack(spacing: 10) {
-                if reduceMotion {
-                    Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            if reduceMotion {
+                                Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
+                            } else {
+                                ProgressView().controlSize(.small).tint(.accentColor)
+                            }
+                            Text(trace.title).font(.headline)
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                                .accessibilityAddTraits(.updatesFrequently)
+                        }
+                        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                            Text(String(format: "%.2f s", trace.elapsed))
+                                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        }
+                    }
                 } else {
-                    ProgressView().controlSize(.small).tint(.accentColor)
+                    HStack(spacing: 10) {
+                        if reduceMotion {
+                            Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
+                        } else {
+                            ProgressView().controlSize(.small).tint(.accentColor)
+                        }
+                        Text(trace.title).font(.headline)
+                            .lineLimit(1).minimumScaleFactor(0.78)
+                            .accessibilityAddTraits(.updatesFrequently)
+                        Spacer(minLength: 0)
+                        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                            Text(String(format: "%.2f s", trace.elapsed))
+                                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                        }.layoutPriority(1)
+                    }
                 }
-                Text(trace.title).font(.headline)
-                    .lineLimit(1).minimumScaleFactor(0.78)
-                    .accessibilityAddTraits(.updatesFrequently)
-                Spacer(minLength: 0)
-                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                    Text(String(format: "%.2f s", trace.elapsed))
-                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                }.layoutPriority(1)
             }
             let events = trace.events
             let end = events.count
@@ -217,12 +238,25 @@ private struct ConnectionTimelineCard: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: end)
             Divider()
             let link = route.isEmpty ? trace.route : route
-            HStack(spacing: 7) {
-                Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
-                Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
-                    .monospacedDigit().layoutPriority(1)
-                Spacer(minLength: 0)
-                Text(trace.name).truncationMode(.middle)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 7) {
+                            Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
+                            Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
+                                .monospacedDigit()
+                        }
+                        Text(trace.name).truncationMode(.middle).lineLimit(1)
+                    }
+                } else {
+                    HStack(spacing: 7) {
+                        Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
+                        Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
+                            .monospacedDigit().layoutPriority(1)
+                        Spacer(minLength: 0)
+                        Text(trace.name).truncationMode(.middle)
+                    }
+                }
             }
             .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }

@@ -291,6 +291,7 @@ struct RemoteTutorialOverlay: View {
 
     private var step: TutorialStep { TutorialStep(rawValue: stepIndex) ?? .welcome }
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var hasBezels: Bool { liveDock.map { $0.leftBezel > 0 || $0.rightBezel > 0 } ?? landscape }
 
     var body: some View {
         // CRITICAL: Never wrap live mode in GeometryReader — SwiftUI shifts GeometryReader by
@@ -565,7 +566,7 @@ struct RemoteTutorialOverlay: View {
         }
         let wantsTop = step.prefersTop(panel: ctx.panel)
         let preferred = preferredLiveCardSize(step: step, ctx: ctx, size: size, landscape: landscape)
-        let cardRect = TutorialCardLayout.place(
+        let rawCardRect = TutorialCardLayout.place(
             in: size,
             safeTop: edges.top,
             safeBottom: edges.bottom,
@@ -576,6 +577,18 @@ struct RemoteTutorialOverlay: View {
             preferredSize: preferred,
             preferTop: wantsTop
         )
+        let cardRect: CGRect = {
+            if step == .modeTrackpadTry,
+               let padTarget = arrowTargets.first?.rect,
+               rawCardRect.intersects(padTarget),
+               rawCardRect.minX < padTarget.minX {
+                let trimmedW = padTarget.minX - rawCardRect.minX - 14
+                if trimmedW >= 164 && rawCardRect.maxX - padTarget.minX <= 16 {
+                    return CGRect(x: rawCardRect.minX, y: rawCardRect.minY, width: trimmedW, height: rawCardRect.height)
+                }
+            }
+            return rawCardRect
+        }()
         let arrowCardRect: CGRect = {
             if let m = measuredCardRect, m.width > 10, m.height > 10,
                cardRect.insetBy(dx: -4, dy: -4).contains(CGPoint(x: m.midX, y: m.midY)) {
@@ -654,7 +667,7 @@ struct RemoteTutorialOverlay: View {
         return AnyView(
             ZStack(alignment: .topLeading) {
                 // Zero-dimming on open-canvas gesture steps so the main desktop picture stays 100% clear!
-                if !step.isOpenCanvas(landscape: landscape) {
+                if !step.isOpenCanvas(landscape: hasBezels) {
                     if !cutoutRects.isEmpty {
                         EvenOddCutoutShape(rects: cutoutRects)
                             .fill(Color.black.opacity(0.40), style: FillStyle(eoFill: true))
@@ -814,6 +827,7 @@ struct RemoteTutorialOverlay: View {
         let w = size.width
         let h = size.height
         let m = ctx.measuredFrames
+        let hasLandscapeBezels = dock.leftBezel > 0 || dock.rightBezel > 0
         func rectTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -2, radius: CGFloat = 14, showArrow: Bool = true) -> [TutorialTarget] {
             guard let r = m[key] ?? fallback else { return [] }
             return [TutorialTarget(rect: r.insetBy(dx: inset, dy: inset), cornerRadius: radius, slotOffset: 0, showScrollDot: false, isCanvas: false, showArrow: showArrow)]
@@ -865,39 +879,36 @@ struct RemoteTutorialOverlay: View {
             return list
         case .modeTrackpadSwitch, .modeFullSwitch:
             if ctx.panel == .input { return panelTarget(isDisplay: false, isInput: true) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return rectTarget("dock.input", fallback: dock.barItemRect(index: landscape ? 2 : 3, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.input", fallback: dock.barItemRect(index: hasLandscapeBezels ? 2 : 3, landscape: hasLandscapeBezels))
         case .rotateLandscape:
             if landscape { return [] }
             return rectTarget("dock.rotate", fallback: dock.barItemRect(index: 1, landscape: false))
         case .landscapeLeftKey:
-            guard landscape else { return [] }
-            let r = m["bezel.leftKey"] ?? dock.leftKey ?? CGRect(x: 0, y: 0, width: max(44, dock.leftBezel), height: h * 0.5)
+            guard hasLandscapeBezels, let r = m["bezel.leftKey"] ?? dock.leftKey else { return [] }
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: -10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightKey:
-            guard landscape else { return [] }
-            let r = m["bezel.rightKey"] ?? dock.rightKey ?? CGRect(x: 0, y: h * 0.5, width: max(44, dock.leftBezel), height: h * 0.5)
+            guard hasLandscapeBezels, let r = m["bezel.rightKey"] ?? dock.rightKey else { return [] }
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightScroll:
-            if landscape {
-                let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
+            if hasLandscapeBezels, let r = m["bezel.rightScroll"] ?? dock.rightScroll {
                 return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
             }
             let r = CGRect(x: dock.canvas.maxX - 48, y: dock.canvas.minY + 6, width: 44, height: max(80, dock.canvas.height - 12))
             return [TutorialTarget(rect: r, cornerRadius: 12, slotOffset: 0, showScrollDot: true, isCanvas: false)]
         case .displayQuality, .displayFilter:
             if ctx.panel == .display { return panelTarget(isDisplay: true, isInput: false) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: hasLandscapeBezels))
         case .controlCenter:
             if ctx.panel == .controls { return panelTarget(isDisplay: false, isInput: false) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return circleTarget("dock.controls", fallback: dock.barItemRect(index: landscape ? 1 : 2, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return circleTarget("dock.controls", fallback: dock.barItemRect(index: hasLandscapeBezels ? 1 : 2, landscape: hasLandscapeBezels))
         case .orbDisplaysAndDone:
             if let all = m["dock.allDisplays"] ?? dock.allDisplays {
                 return circleTarget("dock.allDisplays", fallback: all)
             }
-            if landscape, let fold = m["dock.orb"] ?? dock.fold {
+            if hasLandscapeBezels, let fold = m["dock.orb"] ?? dock.fold {
                 return circleTarget("dock.orb", fallback: fold)
             }
             return []
@@ -920,7 +931,7 @@ struct RemoteTutorialOverlay: View {
                 .foregroundStyle(Color.primary.opacity(0.76))
                 .fixedSize(horizontal: false, vertical: true)
 
-            stepAuxiliaryContent(ctx: ctx, compact: compact, isLive: isLive)
+            stepAuxiliaryContent(ctx: ctx, compact: compact, isLive: isLive, tiny: tiny)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1068,7 +1079,7 @@ struct RemoteTutorialOverlay: View {
     }
 
     @ViewBuilder
-    private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+    private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, tiny: Bool = false) -> some View {
         switch step {
         case .welcome:
             let items = [
@@ -1093,14 +1104,23 @@ struct RemoteTutorialOverlay: View {
                 }
             }
         case .modeTrackpadTry:
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
+            if tiny {
+                VStack(spacing: 4) {
                     gestureChip(mobileActionLabel("轻点 (Tap)", "Tap"), mobileActionLabel("单击", "Click"))
                     gestureChip(mobileActionLabel("连点两下", "2× tap"), mobileActionLabel("双击", "Double"))
-                }
-                HStack(spacing: 6) {
                     gestureChip(mobileActionLabel("双指轻点", "2-finger"), mobileActionLabel("右键", "Right"))
                     gestureChip(mobileActionLabel("单指滑动", "Slide"), mobileActionLabel("移指针/滚页", "Move/Scroll"))
+                }
+            } else {
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        gestureChip(mobileActionLabel("轻点 (Tap)", "Tap"), mobileActionLabel("单击", "Click"))
+                        gestureChip(mobileActionLabel("连点两下", "2× tap"), mobileActionLabel("双击", "Double"))
+                    }
+                    HStack(spacing: 6) {
+                        gestureChip(mobileActionLabel("双指轻点", "2-finger"), mobileActionLabel("右键", "Right"))
+                        gestureChip(mobileActionLabel("单指滑动", "Slide"), mobileActionLabel("移指针/滚页", "Move/Scroll"))
+                    }
                 }
             }
         case .modeFullSwitch:
@@ -1119,7 +1139,7 @@ struct RemoteTutorialOverlay: View {
                 .buttonStyle(.plain)
             }
         case .landscapeLeftKey, .landscapeRightKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 VStack(alignment: .leading, spacing: 8) {
                     landscapeBezelDiagram(highlightTop: step == .landscapeLeftKey)
                     Button(action: onRotate) {
@@ -1356,7 +1376,7 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeLeftKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 return (
                     mobileActionLabel("左键单击（竖屏 / 横屏）", "Left Click"),
                     mobileActionLabel(
@@ -1373,7 +1393,7 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeRightKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 return (
                     mobileActionLabel("右键单击（竖屏 / 横屏）", "Right Click"),
                     mobileActionLabel(
@@ -1392,7 +1412,7 @@ struct RemoteTutorialOverlay: View {
         case .landscapeRightScroll:
             return (
                 mobileActionLabel("右侧 · 惯性滚轮", "Right Edge · Scroll"),
-                isLive && !landscape
+                isLive && !hasBezels
                     ? mobileActionLabel(
                         "沿画面右侧边缘上下滑即可 120 Hz 惯性滚动，轻触即停；横屏时扩展至右侧边框。",
                         "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape."
@@ -1569,19 +1589,21 @@ struct RemoteTutorialOverlay: View {
             } else if step == .modeTrackpadTry {
                 let totalW = stageW - bezel * 2 - 16
                 let scrollW: CGFloat = 24
-                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: totalW, height: stageH * 0.40 - 30)
+                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: totalW, height: max(24, stageH * 0.40 - 30))
                 let scrollMidX = padRect.maxX - scrollW * 0.5
                 Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
                     HStack(spacing: 0) {
                         VStack(spacing: 0) {
                             Spacer()
-                            Divider().background(Color.white.opacity(0.28))
-                            HStack(spacing: 0) {
-                                Text(mobileActionLabel("左键", "L")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
-                                Divider().background(Color.white.opacity(0.28)).frame(height: 14)
-                                Text(mobileActionLabel("右键", "R")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                            if padRect.height >= 42 {
+                                Divider().background(Color.white.opacity(0.28))
+                                HStack(spacing: 0) {
+                                    Text(mobileActionLabel("左键", "L")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                                    Divider().background(Color.white.opacity(0.28)).frame(height: 14)
+                                    Text(mobileActionLabel("右键", "R")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                                }
+                                .frame(height: 20)
                             }
-                            .frame(height: 20)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 

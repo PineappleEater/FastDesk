@@ -3262,6 +3262,7 @@ fun StreamScreen(
             RemoteTutorialOverlay(
                 liveDock = tutorialDock,
                 landscape = landscape,
+                bottomInsetDp = indicator,
                 liveContext = TutorialLiveContext(
                     panel = panel,
                     touchMode = options.touchMode,

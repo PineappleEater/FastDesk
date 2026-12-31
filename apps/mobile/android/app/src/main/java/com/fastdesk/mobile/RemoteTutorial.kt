@@ -199,6 +199,7 @@ internal fun RemoteTutorialOverlay(
     liveDock: DockLayout?,
     landscape: Boolean,
     liveContext: TutorialLiveContext? = null,
+    bottomInsetDp: Float = 0f,
     onClosePanel: () -> Unit = {},
     onRevealFilter: () -> Unit = {},
     onRotate: () -> Unit = {},
@@ -391,6 +392,7 @@ internal fun RemoteTutorialOverlay(
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             },
             onBannerBottomClearance = onBannerBottomClearance,
+            bottomInsetDp = bottomInsetDp,
             onBack = onBack,
             onNext = onNext,
             onFinish = onFinish
@@ -434,6 +436,7 @@ private fun LiveInteractiveOverlay(
     onSetTouchMode: (TouchControlMode) -> Unit,
     onCompleteOverview: () -> Unit,
     onBannerBottomClearance: (Float) -> Unit = {},
+    bottomInsetDp: Float = 0f,
     onBack: () -> Unit,
     onNext: (Boolean) -> Unit,
     onFinish: () -> Unit
@@ -460,16 +463,17 @@ private fun LiveInteractiveOverlay(
     }
 
     val density = LocalDensity.current
-    val insets = WindowInsets.safeDrawing
     var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var measuredCardRect by remember(stepIndex, landscape) { mutableStateOf<Rect?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { overlayCoords = it }) {
         val wDp = maxWidth.value
         val hDp = maxHeight.value
-        val safeTop = insets.getTop(density) / density.density
-        val safeBottom = insets.getBottom(density) / density.density
-        val safeLeft = insets.getLeft(density, LayoutDirection.Ltr) / density.density
-        val safeRight = insets.getRight(density, LayoutDirection.Ltr) / density.density
+        // LiveInteractiveOverlay sits inside StreamScreen's safeInsets-padded Box, so top/left/right
+        // and 3-button bottom nav are already consumed; only the gesture indicator remains unconsumed.
+        val safeTop = 0f
+        val safeBottom = bottomInsetDp.coerceAtLeast(0f)
+        val safeLeft = 0f
+        val safeRight = 0f
 
         val targets = remember(dock, ctx, landscape, wDp, hDp, step) {
             liveTargets(dock, ctx, landscape, wDp, hDp, step)
@@ -944,7 +948,7 @@ private fun GestureChip(key: String, value: String, modifier: Modifier = Modifie
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(key, color = scheme.onSurface, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(key, color = scheme.onSurface, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1027,14 +1031,26 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.MODE_TRACKPAD_TRY -> {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GestureChip(words("轻点 (Tap)", "Tap"), words("单击", "Click"), Modifier.weight(1f))
-                    GestureChip(words("连点两下", "2× tap"), words("双击", "Double"), Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GestureChip(words("双指轻点", "2-finger"), words("右键", "Right"), Modifier.weight(1f))
-                    GestureChip(words("单指滑动", "Slide"), words("移指针/滚页", "Move/Scroll"), Modifier.weight(1f))
+            val fs = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth < 216.dp || fs >= 1.3f) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        GestureChip(words("轻点 (Tap)", "Tap"), words("单击", "Click"), Modifier.fillMaxWidth())
+                        GestureChip(words("连点两下", "2× tap"), words("双击", "Double"), Modifier.fillMaxWidth())
+                        GestureChip(words("双指轻点", "2-finger"), words("右键", "Right"), Modifier.fillMaxWidth())
+                        GestureChip(words("单指滑动", "Slide"), words("移指针/滚页", "Move/Scroll"), Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GestureChip(words("轻点 (Tap)", "Tap"), words("单击", "Click"), Modifier.weight(1f))
+                            GestureChip(words("连点两下", "2× tap"), words("双击", "Double"), Modifier.weight(1f))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GestureChip(words("双指轻点", "2-finger"), words("右键", "Right"), Modifier.weight(1f))
+                            GestureChip(words("单指滑动", "Slide"), words("移指针/滚页", "Move/Scroll"), Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -1067,14 +1083,26 @@ private fun StepAuxiliary(
             }
         }
         TutorialStep.GESTURE_ZOOM_AND_DRAG -> {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GestureChip(words("双指捏合", "Pinch"), words("缩放平移", "Zoom & pan"), Modifier.weight(1f))
-                    GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GestureChip(words("双指轻点", "2-finger"), words("任意右键", "Right click"), Modifier.weight(1f))
-                    GestureChip(words("单指连点", "2× tap"), words("双击打开", "Double click"), Modifier.weight(1f))
+            val fs = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth < 216.dp || fs >= 1.3f) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        GestureChip(words("双指捏合", "Pinch"), words("缩放平移", "Zoom & pan"), Modifier.fillMaxWidth())
+                        GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.fillMaxWidth())
+                        GestureChip(words("双指轻点", "2-finger"), words("任意右键", "Right click"), Modifier.fillMaxWidth())
+                        GestureChip(words("单指连点", "2× tap"), words("双击打开", "Double click"), Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GestureChip(words("双指捏合", "Pinch"), words("缩放平移", "Zoom & pan"), Modifier.weight(1f))
+                            GestureChip(words("双击按住", "Tap+hold"), words("轻震拖动", "Haptic drag"), Modifier.weight(1f))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GestureChip(words("双指轻点", "2-finger"), words("任意右键", "Right click"), Modifier.weight(1f))
+                            GestureChip(words("单指连点", "2× tap"), words("双击打开", "Double click"), Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -1252,8 +1280,8 @@ private fun PreviewInteractiveOverlay(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW * 0.50f, (maxH - 72.dp).coerceIn(104.dp, 260.dp), onTriggerMock)
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxWidth, (maxH - 72.dp).coerceIn(104.dp, 260.dp), onTriggerMock)
                     }
                     GuideCard(
                         step, stepIndex, total, null, true, isTablet, isLive = false, compact = true,
