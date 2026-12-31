@@ -1832,9 +1832,10 @@ fun StreamScreen(
     val keysWidth = with(density) { if (keysBeside) minOf(rootSizePx.width * 0.5f, 360.dp.toPx()).roundToInt() else rootSizePx.width }
     val hlPx = with(density) { housingLeft.dp.roundToPx() }
     val hrPx = with(density) { housingRight.dp.roundToPx() }
+    val barLift = (navBottom - navSpace - safeIme).coerceAtLeast(0)
     val canvas = if (keyboardVisible) {
-        if (keysBeside) android.graphics.Rect(hlPx, 0, (rootSizePx.width - keysWidth).coerceAtLeast(hlPx + 1), aboveIme)
-        else android.graphics.Rect(hlPx, 0, (rootSizePx.width - hrPx).coerceAtLeast(hlPx + 1), (aboveIme - accessoryHeightPx).coerceAtLeast(1))
+        if (keysBeside) android.graphics.Rect(hlPx, 0, (rootSizePx.width - hrPx - keysWidth).coerceAtLeast(hlPx + 1), aboveIme)
+        else android.graphics.Rect(hlPx, 0, (rootSizePx.width - hrPx).coerceAtLeast(hlPx + 1), (aboveIme - accessoryHeightPx - barLift).coerceAtLeast(1))
     } else dock.canvas.toPixels(density.density)
     val inputWidth = canvas.width()
     val inputHeight = canvas.height()
@@ -2885,6 +2886,7 @@ fun StreamScreen(
                 press = { vk, modifiers -> sendKeyTap(vk, modifiers) }, copy = { copySelection() }, paste = { paste() },
                 hide = { systemKeyboardActive = false }, tapSticky = { tapSticky(it) },
                 holdSticky = { setSticky(it, if (sticky[it] == StickyState.LOCKED) StickyState.OFF else StickyState.LOCKED) },
+                maxHeightDp = (aboveIme / density.density).coerceAtLeast(52f),
                 modifier = Modifier.onSizeChanged { accessoryHeightPx = it.height }
             )
         }

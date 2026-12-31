@@ -590,35 +590,56 @@ struct RemoteTutorialOverlay: View {
         ) {
             let copy = stepCopy(ctx: ctx, isLive: true)
             let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
+            let leftCorridor = dock.panel.minX - max(edges.leading, 8) - 16
+            let rightCorridor = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
+            let bannerAtTop = !landscape
             return AnyView(
-                VStack {
-                    Spacer(minLength: 0)
+                VStack(spacing: 0) {
+                    if !bannerAtTop { Spacer(minLength: 0) }
                     HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
-                            Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        if landscape && max(leftCorridor, rightCorridor) >= 120 {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(copy.title).font(.caption.weight(.semibold)).lineLimit(2)
+                                Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                                HStack(spacing: 8) {
+                                    Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Button(mobileActionLabel("继续", "Next")) {
+                                        completeCurrentStep(closePanelOnAdvance: shouldClose)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(maxWidth: max(leftCorridor, rightCorridor), alignment: .leading)
+                        } else {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                            Button(mobileActionLabel("继续", "Next")) {
+                                completeCurrentStep(closePanelOnAdvance: shouldClose)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.accentColor, in: Capsule())
+                            .foregroundStyle(.white)
                         }
-                        Spacer(minLength: 4)
-                        Button(mobileActionLabel("跳过", "Skip")) {
-                            onFinish()
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        Button(mobileActionLabel("继续", "Next")) {
-                            completeCurrentStep(closePanelOnAdvance: shouldClose)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor, in: Capsule())
-                        .foregroundStyle(.white)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .padding(.horizontal, 10)
-                    .padding(.bottom, max(edges.bottom, 6))
+                    .padding(.vertical, 7)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: landscape && max(leftCorridor, rightCorridor) >= 120 ? max(leftCorridor, rightCorridor) : dock.panel.width)
+                    .padding(.horizontal, landscape ? 8 : 10)
+                    .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
+                    .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
+                    .frame(maxWidth: .infinity, alignment: (landscape && max(leftCorridor, rightCorridor) >= 120) ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .center)
+                    if bannerAtTop { Spacer(minLength: 0) }
                 }
                 .frame(width: size.width, height: size.height)
             )

@@ -2370,16 +2370,25 @@ static NSRect fd_clamp_window_frame(NSRect desired, NSScreen *scr, CGFloat minW,
         BOOL expandH = _menuExpanded || _tooltipExpanded;
         CGFloat topY = NSMaxY(screenFrame);
         CGFloat visMinY = scr ? NSMinY(scr.visibleFrame) : 0.0;
+        CGFloat visMaxY = scr ? NSMaxY(scr.visibleFrame) : topY;
         CGFloat visMaxH = scr ? MAX(260.0, scr.visibleFrame.size.height - 16.0) : 720.0;
         CGFloat availBelow = topY - visMinY - 8.0;
         CGFloat h = kTopBarHeight;
         CGFloat y = topY - h;
         if (expandH) {
             CGFloat targetH = MIN(MAX(kTopBarHeight, _overlayHeight), visMaxH);
-            // Keep the topbar anchored strictly to _streamWindow's top edge so hovering or opening
-            // Control Center never shifts buttons away from the cursor or clips FDOrbSurfaces.
-            h = MIN(targetH, MAX(kTopBarHeight, availBelow));
-            y = topY - h;
+            if (_overlayHeight < 200.0) {
+                // Keep hover tooltips and slim banners strictly anchored at topY (zero flicker).
+                h = MIN(targetH, MAX(kTopBarHeight, availBelow));
+                y = topY - h;
+            } else {
+                // Ensure explicit Control Center menus always get >= 240pt scrollable height even near Dock.
+                h = MIN(targetH, MAX(240.0, availBelow));
+                y = MAX(visMinY + 8.0, topY - h);
+                if (scr && y + h > visMaxY) {
+                    y = MAX(visMinY, visMaxY - h);
+                }
+            }
         }
         CGFloat x = screenFrame.origin.x + 74.0;
         CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
@@ -3206,9 +3215,9 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
-        if (expanded && height <= 96.0) {
+        if (expanded && height <= 120.0) {
             ctrl->_tooltipExpanded = YES;
-            ctrl->_overlayHeight = (height > kTopBarHeight ? height : 84.0);
+            ctrl->_overlayHeight = (height > kTopBarHeight ? height : 108.0);
             [ctrl cancelFsHideTimer];
             ctrl->_fsTopBarVisible = YES;
             [ctrl layoutViews];

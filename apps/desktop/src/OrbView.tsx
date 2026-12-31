@@ -401,7 +401,7 @@ export default function OrbView() {
 
   // A click can dismiss a tip and open a menu in the same render. Give the
   // native child window one size per commit, with the menu taking priority.
-  const overlayHeight = menuOpen ? (voicePicker || agentPicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
+  const overlayHeight = menuOpen ? (voicePicker || agentPicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 108 : 38;
   useLayoutEffect(() => {
     void invoke("set_orb_expanded", {
       expanded: overlayHeight > 38, width: 0, height: overlayHeight,

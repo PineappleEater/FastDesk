@@ -1421,7 +1421,7 @@ struct StreamView: View {
                         .remoteSurface(Capsule(), interactive: true)
                     }
                     .buttonStyle(.plain)
-                    .padding(.top, (!landscape && canShowAllDisplays && micActive && size.width < 380) ? 62 : 8)
+                    .padding(.top, (!landscape && (canShowAllDisplays || micActive)) ? 66 : 8)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -1903,34 +1903,41 @@ struct StreamView: View {
     }
 
     private func landscapeMicFrame(_ dock: DockLayout, in size: CGSize, edges: EdgeInsets) -> CGRect {
-        let minY = max(edges.top, 8) + 22
-        let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
-        let baseY = minY + max(1, maxY - minY) * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
+        let minTop = max(edges.top, 8)
+        let maxTop = max(minTop, size.height - max(edges.bottom, 8) - 44)
+        let span = max(1, maxTop - minTop)
+        let desiredTop = min(max(minTop + span * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0)) + micDragOffsetY, minTop), maxTop)
         let micHit: CGFloat = 44
-        let cutout = dock.cutoutRect
-        let leftObstacles = [dock.rotateKey, dock.allDisplays, dock.fold, dock.bar, dock.keyboardKey]
+        let obstacles = [dock.rotateKey, dock.allDisplays, dock.fold, dock.bar, dock.keyboardKey, dock.cutoutRect]
             .compactMap { $0 }
-            .filter { $0.minX < size.width * 0.5 }
-        var topY = min(max(baseY + micDragOffsetY, minY), maxY) - micHit * 0.5
-        let probeLeft: CGFloat = dock.leftBezel >= 44 ? max(4, (dock.leftBezel - micHit) / 2) : 8
-        for obs in leftObstacles.sorted(by: { $0.minY < $1.minY }) {
-            let cand = CGRect(x: probeLeft, y: topY, width: micHit, height: micHit)
-            if cand.intersects(obs.insetBy(dx: -2, dy: -4)) {
-                topY = min(max(obs.maxY + 6, minY - micHit * 0.5), maxY - micHit * 0.5)
+        let leftX: CGFloat = dock.leftBezel >= micHit ? max(4, (dock.leftBezel - micHit) / 2) : 8
+        let rightX: CGFloat = dock.rightBezel >= micHit ? (size.width - dock.rightBezel + max(4, (dock.rightBezel - micHit) / 2)) : max(8, size.width - micHit - 8)
+        func clear(_ r: CGRect) -> Bool {
+            !obstacles.contains(where: { r.intersects($0.insetBy(dx: -2, dy: -4)) })
+        }
+        // Sample free vertical slots on the left bezel first, then opposite bezel, picking nearest non-overlapping slot.
+        let step: CGFloat = 8
+        var best: CGRect?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        for (colIdx, colX) in [leftX, rightX].enumerated() {
+            var y = minTop
+            while y <= maxTop + 0.5 {
+                let cy = min(y, maxTop)
+                let cand = CGRect(x: colX, y: cy, width: micHit, height: micHit)
+                if clear(cand) {
+                    let score = abs(cy - desiredTop) + CGFloat(colIdx) * 180
+                    if score < bestScore {
+                        bestScore = score
+                        best = cand
+                    }
+                }
+                y += step
             }
         }
-        let y = topY + micHit * 0.5
-        let nearLeftHousing = cutout.map { $0.minX < size.width * 0.5 && (y + micHit * 0.5) >= $0.minY && (y - micHit * 0.5) <= $0.maxY } ?? false
-        let leftInset: CGFloat = {
-            if nearLeftHousing, let c = cutout {
-                return c.maxX + 4
-            } else if dock.leftBezel >= 44 {
-                return max(4, (dock.leftBezel - micHit) / 2)
-            } else {
-                return 8
-            }
-        }()
-        return CGRect(x: leftInset, y: topY, width: micHit, height: micHit)
+        if let best { return best }
+        // Both bezels completely packed (e.g. 12 mini Zoom L-R with all controls open): tuck just inside left bezel top.
+        let inwardX = min(max(dock.leftBezel + 6, 8), max(8, size.width - micHit - 8))
+        return CGRect(x: inwardX, y: minTop, width: micHit, height: micHit)
     }
 
     @ViewBuilder

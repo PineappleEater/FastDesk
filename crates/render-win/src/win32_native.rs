@@ -657,7 +657,7 @@ impl NativeWinHost {
         unsafe {
             if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {
                 let _ = PostMessageW(Some(self.hwnd()), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
-                if was_full_menu && (!expanded || (h as i32) <= 96) {
+                if was_full_menu && (!expanded || (h as i32) <= 120) {
                     let _ = PostMessageW(Some(self.hwnd()), WM_FD_FOCUS_STREAM, WPARAM(0), LPARAM(0));
                 }
             }
@@ -1371,20 +1371,31 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
         let client_w = (cr.right - cr.left).max(64);
         let (ox, ow) = (pt.x, client_w);
         let (oy, clamped_orb_h) = if fs {
-            (pt.y, scaled_orb_h)
+            let mon = monitor_rect_for_window(hwnd);
+            let avail_fs = (mon.bottom - pt.y).max(scaled_topbar);
+            (pt.y, scaled_orb_h.min(avail_fs))
         } else {
             let work = monitor_work_rect_for_window(hwnd);
             let margin = (8.0 * scale).round() as i32;
-            let min_h = (260.0 * scale).round() as i32;
+            let min_h = (240.0 * scale).round() as i32;
             let max_h = (work.bottom - work.top - 2 * margin).max(min_h);
             let avail_below = work.bottom - pt.y - margin;
             let ch = if orb_expanded {
-                // Keep topbar anchored at pt.y; Control Center scrolls internally inside avail_below.
-                scaled_orb_h.min(max_h).min(avail_below.max(scaled_topbar))
+                if orb_logical_h < 200 {
+                    // Hover tooltips and slim banners never jump upward out from under the cursor.
+                    scaled_orb_h.min(avail_below.max(scaled_topbar))
+                } else {
+                    // Explicit Control Center opens with >= 240 logical px scrollable height even near taskbar.
+                    scaled_orb_h.min(max_h).min(avail_below.max(min_h))
+                }
             } else {
                 scaled_orb_h
             };
-            let cy = pt.y;
+            let cy = if orb_expanded && orb_logical_h >= 200 {
+                pt.y.min(work.bottom - margin - ch).max(work.top)
+            } else {
+                pt.y
+            };
             (cy, ch)
         };
         // CRITICAL: Use HWND_NOTOPMOST when returning to normal windowed mode so WS_EX_TOPMOST is cleared!

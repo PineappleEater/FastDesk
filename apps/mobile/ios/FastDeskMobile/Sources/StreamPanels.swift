@@ -190,6 +190,7 @@ struct PanelTile: View {
     let title: String
     var on = false
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button {
@@ -198,7 +199,7 @@ struct PanelTile: View {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.caption).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.7).multilineTextAlignment(.center)
             }
             .foregroundStyle(on ? Color.white : Color.primary)
             .padding(.horizontal, 4)
@@ -336,19 +337,27 @@ struct ControlPanel: View {
             if core {
                 micRow
             }
-            // One grid of four columns, or two columns under large text / narrow panels.
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                if compact {
-                    GridRow { privacy; phoneSound }
-                    GridRow { computerSound; lock }
-                    GridRow { terminal; files }
-                    GridRow { clipboard; tasks }
-                    GridRow { sleep; restart }
-                    GridRow { end.gridCellColumns(2) }
-                } else {
-                    GridRow { privacy; phoneSound; computerSound; lock }
-                    GridRow { terminal; files; clipboard; tasks }
-                    GridRow { sleep; end.gridCellColumns(2); restart }
+            // One grid of four columns, two under large text / narrow panels, or single column at AX3+ narrow.
+            if typeSize >= .accessibility3 && panelWidth < 340 {
+                VStack(spacing: 8) {
+                    privacy; phoneSound; computerSound; lock
+                    terminal; files; clipboard; tasks
+                    sleep; restart; end
+                }
+            } else {
+                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                    if compact {
+                        GridRow { privacy; phoneSound }
+                        GridRow { computerSound; lock }
+                        GridRow { terminal; files }
+                        GridRow { clipboard; tasks }
+                        GridRow { sleep; restart }
+                        GridRow { end.gridCellColumns(2) }
+                    } else {
+                        GridRow { privacy; phoneSound; computerSound; lock }
+                        GridRow { terminal; files; clipboard; tasks }
+                        GridRow { sleep; end.gridCellColumns(2); restart }
+                    }
                 }
             }
         }
@@ -655,25 +664,34 @@ struct InputPanel: View {
             if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
+            if typeSize >= .accessibility3 && panelWidth < 340 {
+                VStack(spacing: 8) {
                     PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
-                        .contextMenu {
-                            ForEach(FollowStyle.allCases, id: \.self) { style in
-                                Button {
-                                    followStyle = style
-                                    follow = true
-                                } label: {
-                                    if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
-                                    Text(style.detail)
-                                }
-                            }
-                        }
                     PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
-                }
-                HStack(spacing: 8) {
                     PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
                     PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                            .contextMenu {
+                                ForEach(FollowStyle.allCases, id: \.self) { style in
+                                    Button {
+                                        followStyle = style
+                                        follow = true
+                                    } label: {
+                                        if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
+                                        Text(style.detail)
+                                    }
+                                }
+                            }
+                        PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
+                    }
+                    HStack(spacing: 8) {
+                        PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                        PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                    }
                 }
             }
         }

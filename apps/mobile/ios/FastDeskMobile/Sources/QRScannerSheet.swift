@@ -79,73 +79,79 @@ struct QRScannerSheet: View {
     }
 
     private var cameraScanner: some View {
-        ZStack {
-            Color.black
-            CameraQRPreviewView(
-                torchOn: torchOn,
-                scanAttempt: scanAttempt,
-                onDetect: importLink,
-                onError: { cameraError = $0 }
-            )
-            RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
-                .strokeBorder(.white.opacity(0.85), lineWidth: 2)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 244)
-                .padding(16)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        .safeAreaInset(edge: .bottom) {
-            let landscapeCompact = verticalSizeClass == .compact
-            let tight = verticalSizeClass == .compact || typeSize >= .xxLarge
-            VStack(spacing: tight ? 6 : 10) {
-                Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
-                    .font(tight ? .caption : .footnote)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.85)
-                    .multilineTextAlignment(.center)
-                if landscapeCompact {
-                    HStack(spacing: 12) {
-                        if importError != nil {
-                            Button(mobileActionLabel("重新扫码", "Scan again")) {
-                                importError = nil
-                                scanAttempt += 1
-                            }
-                            .mobileButton(prominent: true)
-                        } else {
-                            Button {
-                                torchOn.toggle()
-                            } label: {
-                                Label(torchOn ? mobileActionLabel("关灯", "Off") : mobileActionLabel("照明", "Light"), systemImage: "flashlight.on.fill")
+        GeometryReader { geo in
+            let compact = verticalSizeClass == .compact || geo.size.height < 520
+            ZStack {
+                Color.black
+                CameraQRPreviewView(
+                    torchOn: torchOn,
+                    scanAttempt: scanAttempt,
+                    onDetect: importLink,
+                    onError: { cameraError = $0 }
+                )
+                RoundedRectangle(cornerRadius: Corner.large, style: .continuous)
+                    .strokeBorder(.white.opacity(0.85), lineWidth: 2)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 244)
+                    .padding(16)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .safeAreaInset(edge: .bottom) {
+                let tight = compact || typeSize >= .xxLarge
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: tight ? 6 : 10) {
+                        Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
+                            .font(tight ? .caption : .footnote)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.center)
+                        if compact {
+                            HStack(spacing: 12) {
+                                if importError != nil {
+                                    Button(mobileActionLabel("重新扫码", "Scan again")) {
+                                        importError = nil
+                                        scanAttempt += 1
+                                    }
+                                    .mobileButton(prominent: true)
+                                } else {
+                                    Button {
+                                        torchOn.toggle()
+                                    } label: {
+                                        Label(torchOn ? mobileActionLabel("关灯", "Off") : mobileActionLabel("照明", "Light"), systemImage: "flashlight.on.fill")
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Button(mobileActionLabel("粘贴连接码", "Paste code"), action: enterLinkManually)
                                     .lineLimit(1)
                             }
+                            .font(.caption.weight(.medium))
+                        } else {
+                            if importError != nil {
+                                Button(mobileActionLabel("重新扫码", "Scan again")) {
+                                    importError = nil
+                                    scanAttempt += 1
+                                }
+                                .mobileButton(prominent: true)
+                            } else {
+                                Button {
+                                    torchOn.toggle()
+                                } label: {
+                                    Label(torchOn ? mobileActionLabel("关闭照明", "Light off") : mobileActionLabel("打开照明", "Light on"), systemImage: "flashlight.on.fill")
+                                }
+                            }
+                            Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
                         }
-                        Button(mobileActionLabel("粘贴连接码", "Paste code"), action: enterLinkManually)
-                            .lineLimit(1)
                     }
-                    .font(.caption.weight(.medium))
-                } else {
-                    if importError != nil {
-                        Button(mobileActionLabel("重新扫码", "Scan again")) {
-                            importError = nil
-                            scanAttempt += 1
-                        }
-                        .mobileButton(prominent: true)
-                    } else {
-                        Button {
-                            torchOn.toggle()
-                        } label: {
-                            Label(torchOn ? mobileActionLabel("关闭照明", "Light off") : mobileActionLabel("打开照明", "Light on"), systemImage: "flashlight.on.fill")
-                        }
-                    }
-                    Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
+                    .frame(maxWidth: .infinity)
+                    .padding(tight ? 8 : 12)
                 }
+                .frame(maxHeight: max(96, geo.size.height * 0.42))
+                .fixedSize(horizontal: false, vertical: true)
+                .dynamicTypeSize(compact ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
+                .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+                .padding(.horizontal, 12)
             }
-            .dynamicTypeSize(landscapeCompact ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
-            .frame(maxWidth: .infinity)
-            .padding(tight ? 8 : 12)
-            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
-            .padding(.horizontal, 12)
         }
     }
 

@@ -128,18 +128,20 @@ fun FileTransferSheet(
 
     LaunchedEffect(Unit) { loadDir("::desktop") }
 
-    val maxSheetH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    val cfg = LocalConfiguration.current
+    val shortSheet = cfg.screenHeightDp < 480
+    val maxSheetH = (cfg.screenHeightDp * 0.85f).dp
     GlassSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxSheetH)
+                .then(if (shortSheet) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(bottom = if (shortSheet) 12.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortSheet) 6.dp else 10.dp)
         ) {
-            val cfg = LocalConfiguration.current
-            val headerStack = cfg.screenWidthDp < 360 || cfg.fontScale >= 1.3f
+            val headerStack = cfg.screenWidthDp < 360 || (!shortSheet && cfg.fontScale >= 1.3f)
             val uploadActions: @Composable () -> Unit = {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -253,13 +255,16 @@ fun FileTransferSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp),
+                        .heightIn(min = 64.dp, max = if (shortSheet) 96.dp else 160.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator()
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f, fill = false).heightIn(min = if (LocalConfiguration.current.screenHeightDp < 480) 112.dp else 0.dp)) {
+                LazyColumn(
+                    modifier = if (shortSheet) Modifier.fillMaxWidth().heightIn(min = 88.dp, max = (cfg.screenHeightDp * 0.50f).dp)
+                    else Modifier.weight(1f, fill = false)
+                ) {
                     items(listing?.entries ?: emptyList(), key = { it.path }) { entry ->
                         ListItem(
                             headlineContent = { Text(entry.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },

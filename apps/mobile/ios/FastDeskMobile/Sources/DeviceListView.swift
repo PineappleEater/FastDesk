@@ -359,11 +359,11 @@ struct DeviceListView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     OnlineDot(online: peer.online)
-                    Text(peer.hostname).font(.title3.weight(.semibold)).lineLimit(2).layoutPriority(1)
+                    Text(peer.hostname).font(.title3.weight(.semibold)).lineLimit(2)
                 }
                 Text(peer.device_id.hasPrefix("qr-") ? peer.os + " · " + mobileActionLabel("已配对", "Paired") : peer.os)
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if dynamicTypeSize.isAccessibilitySize {
+                if dynamicTypeSize >= .xLarge {
                     Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
@@ -381,8 +381,8 @@ struct DeviceListView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(mobileActionLabel("\(peer.hostname) 的更多工具", "More tools for \(peer.hostname)"))
                 .accessibilityIdentifier("device.more")
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                if dynamicTypeSize < .xLarge {
+                    Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
                 }
             }
         }

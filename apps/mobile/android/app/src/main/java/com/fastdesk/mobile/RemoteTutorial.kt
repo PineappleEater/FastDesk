@@ -1194,18 +1194,19 @@ private fun PreviewInteractiveOverlay(
             .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
-        val wide = maxWidth >= 520.dp && maxWidth > maxHeight
+        val wide = maxWidth > maxHeight && (maxWidth >= 520.dp || (maxHeight < 400.dp && maxWidth >= 440.dp))
         val maxW = maxWidth
         val maxH = maxHeight
+        val isShort = maxH < 450.dp
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = if (isShort) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isShort) 8.dp else 12.dp)
         ) {
             when {
                 step == TutorialStep.WELCOME || step == TutorialStep.ORB_DISPLAYS_AND_DONE ->
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         GuideCard(
-                            step, stepIndex, total, null, wide, isTablet, isLive = false, compact = wide,
+                            step, stepIndex, total, null, wide, isTablet, isLive = false, compact = wide || isShort,
                             stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
                             onPreviewFilter = onPreviewFilter, onSetTouchMode = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
                             modifier = Modifier.widthIn(max = 340.dp).fillMaxWidth()
@@ -1217,27 +1218,27 @@ private fun PreviewInteractiveOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW * 0.50f, (maxH - 96.dp).coerceAtLeast(170.dp), onTriggerMock)
+                        InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW * 0.50f, (maxH - 72.dp).coerceIn(104.dp, 260.dp), onTriggerMock)
                     }
                     GuideCard(
                         step, stepIndex, total, null, true, isTablet, isLive = false, compact = true,
                         stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
                         onPreviewFilter = onPreviewFilter, onSetTouchMode = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
-                        modifier = Modifier.widthIn(max = minOf(320.dp, maxW * 0.42f)).fillMaxWidth()
+                        modifier = Modifier.widthIn(max = minOf(320.dp, maxW * 0.44f)).fillMaxWidth()
                     )
                 }
                 else -> Column(
                     Modifier.fillMaxWidth().weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isShort) 8.dp else 14.dp)
                 ) {
                     GuideCard(
-                        step, stepIndex, total, null, false, isTablet, isLive = false, compact = false,
+                        step, stepIndex, total, null, false, isTablet, isLive = false, compact = isShort,
                         stepCompleted = stepCompleted, pulse = pulse, previewFilter = previewFilter,
                         onPreviewFilter = onPreviewFilter, onSetTouchMode = {}, onBack = onBack, onNext = onNext, onFinish = onFinish,
                         modifier = Modifier.weight(1f, fill = false).widthIn(max = 340.dp).fillMaxWidth()
                     )
-                    InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW - 36.dp, (maxH * 0.38f).coerceAtLeast(170.dp), onTriggerMock)
+                    InteractivePreviewStage(isTablet, step, progress, pulse, scrollDemo, maxW - 36.dp, (maxH * 0.34f).coerceIn(104.dp, 170.dp), onTriggerMock)
                 }
             }
         }

@@ -77,7 +77,7 @@ struct DockLayout {
             if cutoutDepth >= 54 {
                 half = min(h * 0.22, 70)
             } else if cutoutDepth >= 36 {
-                half = min(h * 0.28, 108)
+                half = min(h * 0.305, 118) + 6
             } else {
                 half = min(h * 0.15, 36)
             }

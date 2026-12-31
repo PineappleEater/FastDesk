@@ -73,7 +73,7 @@ private fun page(function: Boolean, wide: Boolean): List<BarKey> {
 internal fun KeyboardBar(
     mac: Boolean, sticky: Map<StickyKey, StickyState>, composing: String?,
     press: (vk: Int, modifiers: Int) -> Unit, copy: () -> Unit, paste: () -> Unit, hide: () -> Unit,
-    tapSticky: (StickyKey) -> Unit, holdSticky: (StickyKey) -> Unit, modifier: Modifier = Modifier
+    tapSticky: (StickyKey) -> Unit, holdSticky: (StickyKey) -> Unit, maxHeightDp: Float = 999f, modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
     val scheme = MaterialTheme.colorScheme
@@ -96,7 +96,8 @@ internal fun KeyboardBar(
             // The last column belongs to the key that hides the keyboard.
             val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else if (maxWidth < 300.dp) 4 else 7
             val rows = if (wide) 1 else ((page(function, wide).size + columns - 1) / columns)
-            val hideH = (minOf(rows, 3) * 40 + (minOf(rows, 3) - 1) * 5).dp
+            val naturalHideH = (minOf(rows, 3) * 40 + (minOf(rows, 3) - 1) * 5).dp
+            val hideH = minOf(naturalHideH, (maxHeightDp - 12f).coerceAtLeast(40f).dp)
             CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {

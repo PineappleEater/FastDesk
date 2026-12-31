@@ -2307,6 +2307,10 @@ select {
   min-width: 0;
 }
 
+.stream-topbar.fs-capsule .topbar-drag-fill {
+  container: display-status / inline-size;
+}
+
 @container display-status (max-width: 210px) {
   .topbar-time-slot { display: none; }
 }
@@ -5306,22 +5310,27 @@ select {
 }
 
 @media (max-width: 900px) {
-  :root[data-os="windows"] .fd-header {
+  .fd-header {
     flex-direction: column-reverse;
     align-items: stretch;
     gap: 4px;
     padding-top: 6px;
   }
-  :root[data-os="windows"] .fd-header-actions {
+  .fd-header-actions {
     justify-content: flex-end;
   }
-  :root[data-os="windows"] .fd-header-left {
+  .fd-header-left {
     padding-bottom: 6px;
   }
 }
 
-@media (max-height: 90px) {
-  .topbar-hover-tip,
+@media (max-height: 76px) {
+  .topbar-hover-tip {
+    display: none !important;
+  }
+}
+
+@media (max-height: 86px) {
   .route-upgrade-banner {
     display: none !important;
   }
