@@ -137,9 +137,11 @@ struct ConnectionTimeline: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let typeCap: DynamicTypeSize = proxy.size.height < 340
-                ? .accessibility1
-                : (proxy.size.height < 420 ? .accessibility3 : .accessibility5)
+            let typeCap: DynamicTypeSize = proxy.size.height < 220
+                ? .large
+                : (proxy.size.height < 340
+                    ? .accessibility1
+                    : (proxy.size.height < 420 ? .accessibility3 : .accessibility5))
             ConnectionTimelineCard(
                 trace: trace,
                 route: route,

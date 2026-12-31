@@ -97,7 +97,7 @@ struct FileTransferSheet: View {
                 // Quick directory shortcuts
                 dirBar
                     .modifier(BarSurface(on: !page))
-                    .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : (geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5))
+                    .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
             }
 
             if !page && geo.size.height >= 340 && !typeSize.isAccessibilitySize {
@@ -182,7 +182,7 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.08))
-                .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : (geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5))
+                .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
             }
 
             if let cur = listing?.current_dir, geo.size.height >= 360 {
@@ -196,7 +196,7 @@ struct FileTransferSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
-                .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
 
             if isLoading {
@@ -283,10 +283,10 @@ struct FileTransferSheet: View {
                 Text(statusText)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                    .lineLimit(geo.size.height < 420 ? 2 : nil)
+                    .lineLimit(geo.size.height < 640 ? 2 : 4)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
         }
         .task {

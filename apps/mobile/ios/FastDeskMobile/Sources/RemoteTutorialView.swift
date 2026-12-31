@@ -744,7 +744,8 @@ struct RemoteTutorialOverlay: View {
 
                 // Content-hugging Apple TipKit popover card (centered unless step operates/alters the screen).
                 let cardAlign: Alignment = wantsTop ? .top : .center
-                guideCard(ctx: ctx, compact: landscape, isLive: true)
+                let isTinyCard = cardRect.width < 205 || cardRect.height < 165
+                guideCard(ctx: ctx, compact: landscape || cardRect.width < 236 || cardRect.height < 185, isLive: true, tiny: isTinyCard)
                     .frame(width: cardRect.width)
                     .frame(maxHeight: cardRect.height, alignment: cardAlign)
                     .frame(width: cardRect.width, height: cardRect.height, alignment: cardAlign)
@@ -905,17 +906,17 @@ struct RemoteTutorialOverlay: View {
 
     // MARK: - Content-Hugging Apple TipKit Card (Integrated Progress Bar)
 
-    private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+    private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, tiny: Bool = false) -> some View {
         let copy = stepCopy(ctx: ctx, isLive: isLive)
         let isWaitingAction = isInteractiveWaiting(ctx: ctx, isLive: isLive)
         let tightPanel = isLive && !compact && ctx?.panel != nil
-        let pad: CGFloat = tightPanel ? 12 : (compact ? 14 : 16)
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let pad: CGFloat = tiny ? 9 : (tightPanel ? 12 : (compact ? 14 : 16))
+        let shape = RoundedRectangle(cornerRadius: tiny ? 16 : 20, style: .continuous)
         let progress = Double(stepIndex + 1) / Double(TutorialStep.total)
-        let bodyStack = VStack(alignment: .leading, spacing: tightPanel ? 6 : 9) {
+        let bodyStack = VStack(alignment: .leading, spacing: tiny ? 5 : (tightPanel ? 6 : 9)) {
             Text(copy.detail)
-                .font(tightPanel || compact ? .system(size: 13.5) : .system(size: 14.5))
-                .lineSpacing(tightPanel ? 2.0 : 3.0)
+                .font(tiny ? .system(size: 12.5) : (tightPanel || compact ? .system(size: 13.5) : .system(size: 14.5)))
+                .lineSpacing(tiny ? 1.5 : (tightPanel ? 2.0 : 3.0))
                 .foregroundStyle(Color.primary.opacity(0.76))
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -923,8 +924,8 @@ struct RemoteTutorialOverlay: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        return VStack(alignment: .leading, spacing: tightPanel ? 7 : (compact ? 9 : 11)) {
-            VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: tiny ? 5 : (tightPanel ? 7 : (compact ? 9 : 11))) {
+            VStack(alignment: .leading, spacing: tiny ? 3 : 5) {
                 HStack(spacing: 6) {
                     Text(step.chapterLabel)
                         .font(.system(size: 11, weight: .semibold))
@@ -964,20 +965,21 @@ struct RemoteTutorialOverlay: View {
                 }
                 .frame(height: 3)
                 Text(copy.title)
-                    .font(.system(size: compact ? 15.5 : 17, weight: .semibold))
+                    .font(.system(size: tiny ? 13.5 : (compact ? 15.5 : 17), weight: .semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .padding(.top, 1)
+                    .lineLimit(tiny ? 1 : 2)
+                    .minimumScaleFactor(tiny ? 0.8 : 1.0)
+                    .padding(.top, tiny ? 0 : 1)
             }
 
             ViewThatFits(in: .vertical) {
                 bodyStack
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical, showsIndicators: tiny || compact) {
                     bodyStack
                 }
             }
 
-            footerRow(ctx: ctx, compact: compact, isLive: isLive, isWaitingAction: isWaitingAction)
+            footerRow(ctx: ctx, compact: compact, isLive: isLive, isWaitingAction: isWaitingAction, tiny: tiny)
         }
         .padding(pad)
         .remoteSurface(shape)
@@ -1218,15 +1220,16 @@ struct RemoteTutorialOverlay: View {
         }
     }
 
-    private func footerRow(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, isWaitingAction: Bool) -> some View {
+    private func footerRow(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, isWaitingAction: Bool, tiny: Bool = false) -> some View {
         let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
-        return HStack(spacing: 8) {
+        let btnH: CGFloat = tiny ? 26 : 32
+        return HStack(spacing: tiny ? 5 : 8) {
             if stepIndex > 0 {
                 Button(action: goToBack) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: tiny ? 12 : 13, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: btnH, height: btnH)
                         .background(Color.primary.opacity(0.07), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -1240,11 +1243,11 @@ struct RemoteTutorialOverlay: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onFinish()
                 } label: {
-                    Text(mobileActionLabel("完成并开始使用", "Done"))
+                    Text(tiny ? mobileActionLabel("完成", "Done") : mobileActionLabel("完成并开始使用", "Done"))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 34)
+                        .padding(.horizontal, tiny ? 12 : 18)
+                        .frame(minHeight: tiny ? 26 : 34)
                         .background(Color.accentColor, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1256,8 +1259,8 @@ struct RemoteTutorialOverlay: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .padding(.horizontal, compact ? 4 : 8)
-                        .frame(minHeight: 32)
+                        .padding(.horizontal, tiny ? 3 : (compact ? 4 : 8))
+                        .frame(minHeight: btnH)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.skip")
@@ -1267,14 +1270,14 @@ struct RemoteTutorialOverlay: View {
                     if step == .displayQuality && ctx?.panel == .display {
                         return compact ? mobileActionLabel("滤镜", "Filters") : mobileActionLabel("继续 · 试滤镜", "Continue · Filters")
                     }
-                    return mobileActionLabel("继续", "Continue")
+                    return tiny ? mobileActionLabel("继续", "Next") : mobileActionLabel("继续", "Continue")
                 }()
                 Button { goToNext(closePanel: shouldClose) } label: {
                     Text(nextLabel)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, compact ? 10 : 16)
-                        .frame(minHeight: 32)
+                        .padding(.horizontal, tiny ? 9 : (compact ? 10 : 16))
+                        .frame(minHeight: btnH)
                         .background(Color.accentColor, in: Capsule())
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)

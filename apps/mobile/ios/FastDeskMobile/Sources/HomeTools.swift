@@ -75,22 +75,27 @@ struct ComputerState: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            if computer.peer == nil {
-                Text(mobileActionLabel("先在「设备」页添加一台电脑。", "Add a computer on the Devices page first."))
-            } else if computer.peer?.online == false {
-                Text(mobileActionLabel("这台电脑离线。可以在「设备」页唤醒它。", "This computer is offline. You can wake it on the Devices page."))
-            } else if !computer.problem.isEmpty {
-                Text(verbatim: computer.problem)
-                Button(mobileActionLabel("重试", "Try again"), action: retry).mobileButton()
-            } else {
-                ProgressView()
+        GeometryReader { geo in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: geo.size.height < 180 ? 10 : 14) {
+                    if computer.peer == nil {
+                        Text(mobileActionLabel("先在「设备」页添加一台电脑。", "Add a computer on the Devices page first."))
+                    } else if computer.peer?.online == false {
+                        Text(mobileActionLabel("这台电脑离线。可以在「设备」页唤醒它。", "This computer is offline. You can wake it on the Devices page."))
+                    } else if !computer.problem.isEmpty {
+                        Text(verbatim: computer.problem)
+                        Button(mobileActionLabel("重试", "Try again"), action: retry).mobileButton()
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(geo.size.height < 180 ? 12 : 24)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
+            .dynamicTypeSize(geo.size.height < 190 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
         }
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
