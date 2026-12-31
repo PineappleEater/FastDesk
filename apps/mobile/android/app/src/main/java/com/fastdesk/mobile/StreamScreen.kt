@@ -956,8 +956,14 @@ fun StreamScreen(
         else WindowInsets(0)
     val cfg = LocalConfiguration.current
     val navHorizDp = with(density) { (nav.getLeft(density, LayoutDirection.Ltr) + nav.getRight(density, LayoutDirection.Ltr)).toDp().value }
-    val effWindowWDp = cfg.screenWidthDp - navHorizDp
-    val effWindowHDp = cfg.screenHeightDp - with(density) { (statusBar.getTop(density) + navSpace).toDp().value }
+    // On API 35+ edge-to-edge, Configuration screenWidthDp/screenHeightDp include system bars;
+    // on API < 35 they already exclude navigation and visible status bars.
+    val effWindowWDp = if (Build.VERSION.SDK_INT >= 35) cfg.screenWidthDp - navHorizDp else cfg.screenWidthDp.toFloat()
+    val effWindowHDp = if (Build.VERSION.SDK_INT >= 35) {
+        cfg.screenHeightDp - with(density) { (statusBar.getTop(density) + navSpace).toDp().value }
+    } else {
+        cfg.screenHeightDp.toFloat()
+    }
     // Keep horizontal cutouts unconsumed only when DockLayout enters its side-bezel landscape mode.
     val useBezelCutouts = effWindowWDp > effWindowHDp && effWindowWDp >= 480f
     val safeCutout = if (useBezelCutouts) WindowInsets.displayCutout.only(WindowInsetsSides.Vertical) else WindowInsets.displayCutout
@@ -2924,11 +2930,31 @@ fun StreamScreen(
                         dock.leftBezel >= 44f -> maxOf(4f, (dock.leftBezel - micHitDp) / 2f)
                         else -> 8f
                     }
+                    val micSizeDp = 36f
+                    val micHalfDp = micSizeDp * 0.5f
+                    val minYDp = minYPx / density.density
+                    val maxYDp = maxYPx / density.density
+                    val leftObstacles = listOfNotNull(dock.rotateKey, dock.keyboardKey, dock.bar, dock.fold, dock.allDisplays, dock.cutoutRect)
+                        .filter { it.left < leftInsetDp + micSizeDp + 2f && it.right > leftInsetDp - 2f }
+                    fun micClearAt(cy: Float): Boolean {
+                        val r = Rect(leftInsetDp, cy - micHalfDp, leftInsetDp + micSizeDp, cy + micHalfDp)
+                        return leftObstacles.none { it.overlaps(r) }
+                    }
+                    val resolvedYDp = if (micClearAt(yDp)) {
+                        yDp
+                    } else {
+                        val edgeCandidates = leftObstacles.flatMap { listOf(it.bottom + 6f + micHalfDp, it.top - 6f - micHalfDp) }
+                            .filter { it in minYDp..maxYDp && micClearAt(it) }
+                        edgeCandidates.minByOrNull { abs(it - yDp) } ?: run {
+                            val grid = generateSequence(minYDp) { it + 8f }.takeWhile { it <= maxYDp }.toList()
+                            grid.filter { micClearAt(it) }.minByOrNull { abs(it - yDp) } ?: yDp
+                        }
+                    }
                     Modifier
                         .align(AbsoluteAlignment.TopLeft)
+                        .zIndex(25f)
                         .absolutePadding(left = leftInsetDp.dp)
-                        .offset { IntOffset(0, (baseYPx - halfTouchPx).toInt()) }
-                        .graphicsLayer { translationY = clampedDeltaPx }
+                        .offset { IntOffset(0, ((resolvedYDp - micHalfDp) * density.density).toInt()) }
                         .pointerInput(rootSizePx.height) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
