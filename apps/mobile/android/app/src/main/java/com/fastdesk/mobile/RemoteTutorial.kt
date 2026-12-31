@@ -468,12 +468,13 @@ private fun LiveInteractiveOverlay(
     BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { overlayCoords = it }) {
         val wDp = maxWidth.value
         val hDp = maxHeight.value
-        // LiveInteractiveOverlay sits inside StreamScreen's safeInsets-padded Box, so top/left/right
-        // and 3-button bottom nav are already consumed; only the gesture indicator remains unconsumed.
+        // LiveInteractiveOverlay sits inside StreamScreen's safeInsets-padded Box, so top, 3-button
+        // bottom nav, and lateral nav bars are already consumed; horizontal cutouts and the
+        // bottom gesture indicator remain unconsumed.
         val safeTop = 0f
         val safeBottom = bottomInsetDp.coerceAtLeast(0f)
-        val safeLeft = 0f
-        val safeRight = 0f
+        val safeLeft = dock.cutoutRect?.takeIf { it.center.x < wDp * 0.5f }?.right?.coerceAtLeast(0f) ?: 0f
+        val safeRight = dock.cutoutRect?.takeIf { it.center.x >= wDp * 0.5f }?.let { (wDp - it.left).coerceAtLeast(0f) } ?: 0f
 
         val targets = remember(dock, ctx, landscape, wDp, hDp, step) {
             liveTargets(dock, ctx, landscape, wDp, hDp, step)
@@ -481,6 +482,7 @@ private fun LiveInteractiveOverlay(
         val arrowTargets = targets.filter { !it.isCanvas && it.showArrow }
         val avoidRects = buildList {
             addAll(targets.map { it.rect })
+            dock.cutoutRect?.let { add(it) }
             if (step == TutorialStep.MODE_TRACKPAD_TRY && landscape) {
                 dock.bar?.let { add(it) }
                 dock.fold?.let { add(it) }
