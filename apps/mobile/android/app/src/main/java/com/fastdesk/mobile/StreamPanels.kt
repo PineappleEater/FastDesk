@@ -121,6 +121,8 @@ internal fun StreamDock(
     }
 }
 
+private val LocalFilterAnchorReporter = staticCompositionLocalOf<((LayoutCoordinates) -> Unit)?> { null }
+
 /** One layer beside the bar. It is as tall as its content and scrolls only when the window is short. */
 @Composable
 internal fun PanelSurface(
@@ -131,15 +133,29 @@ internal fun PanelSurface(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var filterCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     LaunchedEffect(scrollToEndToken, bottomClearanceDp) {
         if (scrollToEndToken > 0) {
             delay(80)
-            scrollState.animateScrollTo(scrollState.maxValue)
+            val root = contentCoords
+            val target = filterCoords
+            if (root != null && target != null && root.isAttached && target.isAttached) {
+                val relTop = root.localBoundingBoxOf(target, clipBounds = false).top
+                val padPx = with(density) { 12.dp.roundToPx() }
+                scrollState.animateScrollTo((relTop.roundToInt() - padPx).coerceIn(0, scrollState.maxValue))
+            }
         }
     }
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+    val onReportFilter = remember { { coords: LayoutCoordinates -> filterCoords = coords } }
+    CompositionLocalProvider(
+        LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        LocalFilterAnchorReporter provides onReportFilter
+    ) {
         Column(modifier.fillMaxWidth().remoteSurface(Corner.large).semantics { paneTitle = title }
             .verticalScroll(scrollState)
+            .onGloballyPositioned { contentCoords = it }
             .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + bottomClearanceDp.coerceAtLeast(0f).dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
@@ -673,7 +689,11 @@ internal fun DisplayPanel(
             }
         }
         if (PictureFilter.available) {
-            Column(Modifier.fillMaxWidth().onGloballyPositioned { onAnchor("display.filter", it) }) {
+            val reportFilter = LocalFilterAnchorReporter.current
+            Column(Modifier.fillMaxWidth().onGloballyPositioned {
+                reportFilter?.invoke(it)
+                onAnchor("display.filter", it)
+            }) {
                 FilterRows()
             }
         }

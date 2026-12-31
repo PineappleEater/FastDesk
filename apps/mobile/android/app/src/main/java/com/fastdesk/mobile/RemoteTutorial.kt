@@ -525,8 +525,10 @@ private fun LiveInteractiveOverlay(
                 step == TutorialStep.CONTROL_CENTER
             )
         var measuredBannerDp by remember { mutableFloatStateOf(0f) }
-        val reportedBannerClearance = if (bannerMode) {
-            maxOf(measuredBannerDp, 12f + maxOf(34f, (15f + 13.5f) * fs)) + 20f
+        val estBannerH = maxOf(measuredBannerDp, 12f + maxOf(34f, (15f + 13.5f) * fs))
+        val bannerTopDp = hDp - safeBottom - 6f - estBannerH
+        val reportedBannerClearance = if (bannerMode && dock.panel.bottom > bannerTopDp) {
+            dock.panel.bottom - bannerTopDp + 12f
         } else 0f
         LaunchedEffect(reportedBannerClearance) { onBannerBottomClearance(reportedBannerClearance) }
         if (bannerMode) {
@@ -1016,9 +1018,9 @@ private fun StepAuxiliary(
                 ).forEachIndexed { idx, label ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         Box(
-                            Modifier.size(18.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.12f)),
+                            Modifier.sizeIn(minWidth = 18.dp, minHeight = 18.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.12f)).padding(horizontal = 3.dp),
                             contentAlignment = Alignment.Center
-                        ) { Text("${idx + 1}", color = scheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                        ) { Text("${idx + 1}", color = scheme.primary, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold) }
                         Text(label, color = scheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
@@ -1361,13 +1363,13 @@ private fun InteractivePreviewStage(
                     if (padH >= 28f) {
                     Column(Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = Color.White.copy(alpha = 0.28f))
-                        Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Text(words("左键", "L"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                                Text(words("左键", "L"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, lineHeight = 11.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
                             }
                             VerticalDivider(Modifier.height(14.dp), color = Color.White.copy(alpha = 0.28f))
                             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                                Text(words("右键", "R"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                                Text(words("右键", "R"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, lineHeight = 11.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
