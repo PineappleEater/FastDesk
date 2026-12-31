@@ -160,7 +160,7 @@ struct FileTransferSheet: View {
                 .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             }
 
-            if isUploading {
+            if isUploading && geo.size.height >= 260 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         ProgressView()
@@ -182,7 +182,7 @@ struct FileTransferSheet: View {
                 .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
             }
 
-            if let cur = listing?.current_dir, geo.size.height >= 260 {
+            if let cur = listing?.current_dir, geo.size.height >= 360 {
                 HStack {
                     Text(cur)
                         .font(.system(.caption, design: .monospaced))
@@ -202,7 +202,27 @@ struct FileTransferSheet: View {
                 Spacer()
             } else {
                 List {
-                    if let cur = listing?.current_dir, geo.size.height < 260 {
+                    if isUploading && geo.size.height < 260 {
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text(uploadLabel)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(Int(uploadProgress * 100))%")
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
+                                ProgressView(value: uploadProgress)
+                                    .tint(.accentColor)
+                            }
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        }
+                    }
+                    if let cur = listing?.current_dir, geo.size.height < 360 {
                         Section {
                             Text(cur)
                                 .font(.system(.caption, design: .monospaced))
@@ -237,7 +257,7 @@ struct FileTransferSheet: View {
                             }
                         }
                     }
-                    if let statusText, geo.size.height < 260 {
+                    if let statusText, geo.size.height < 360 {
                         Section {
                             Text(statusText)
                                 .font(.caption)
@@ -248,7 +268,7 @@ struct FileTransferSheet: View {
                 .listStyle(.insetGrouped)
             }
 
-            if let statusText, geo.size.height >= 260 {
+            if let statusText, geo.size.height >= 360 {
                 Text(statusText)
                     .font(.caption)
                     .foregroundColor(.secondary)

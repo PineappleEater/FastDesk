@@ -452,6 +452,7 @@ fun StreamScreen(
     var tutorialDragToken by remember { mutableIntStateOf(0) }
     var tutorialFilterToken by remember { mutableIntStateOf(0) }
     var tutorialScrollToFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialBannerClearanceDp by remember { mutableFloatStateOf(0f) }
     var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
     var tutorialThreeFingerToken by remember { mutableIntStateOf(0) }
     var tutorialLeftHeld by remember { mutableStateOf(false) }
@@ -3154,6 +3155,7 @@ fun StreamScreen(
                     prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
                 },
                 displayScrollToken = tutorialScrollToFilterToken,
+                bottomContentPaddingDp = if (showTutorial && !showTerminal && panel != null) tutorialBannerClearanceDp else 0f,
                 onAnchor = { key, coords -> recordAnchor(key, coords) }
             ) { kind ->
                 when (kind) {
@@ -3289,9 +3291,11 @@ fun StreamScreen(
                     options = options.copy(touchMode = mode)
                     prefs.edit().putInt("remote.touch.layout", mode.code).apply()
                 },
+                onBannerBottomClearance = { tutorialBannerClearanceDp = it },
                 onFinish = {
                     tutorialCompleted = true
                     tutorialScrollToFilterToken = 0
+                    tutorialBannerClearanceDp = 0f
                     showTutorial = false
                     prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
                 }
@@ -3553,6 +3557,7 @@ private fun BoxScope.StreamControls(
     keyboard: () -> Unit,
     fold: () -> Unit,
     displayScrollToken: Int = 0,
+    bottomContentPaddingDp: Float = 0f,
     onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     content: @Composable (StreamPanel) -> Unit
 ) {
@@ -3766,6 +3771,7 @@ private fun BoxScope.StreamControls(
                 PanelSurface(
                     kind.title,
                     scrollToEndToken = if (kind == StreamPanel.DISPLAY) displayScrollToken else 0,
+                    bottomClearanceDp = bottomContentPaddingDp,
                     modifier = (if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier)
                         .onGloballyPositioned { onAnchor("panel.open", it) }
                 ) {

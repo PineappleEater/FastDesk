@@ -134,74 +134,19 @@ struct ConnectionTimeline: View {
     var route = ""
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var line: CGFloat = 35
-    @ScaledMetric(relativeTo: .headline) private var headReserve: CGFloat = 24
-    @ScaledMetric(relativeTo: .footnote) private var footReserve: CGFloat = 20
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.height < 420
-            let height = max(compact ? 34 : 46, typeSize.isAccessibilitySize ? line * 1.25 : line)
-            let limit = proxy.size.width >= 640 && !compact ? 5 : 4
-            let reserve: CGFloat = (compact ? 46 : 66) + headReserve * 1.2 + footReserve * 1.2 + (proxy.size.height < 340 ? 64 : 16)
-            let count = min(limit, max(1, Int((proxy.size.height - reserve) / height)))
-            let capHeight = max(120, proxy.size.height - 16)
-            let cardBody = VStack(alignment: .leading, spacing: compact ? 6 : 10) {
-                HStack(spacing: 10) {
-                    if reduceMotion {
-                        Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
-                    } else {
-                        ProgressView().controlSize(.small).tint(.accentColor)
-                    }
-                    Text(trace.title).font(.headline)
-                        .lineLimit(1).minimumScaleFactor(0.78)
-                        .accessibilityAddTraits(.updatesFrequently)
-                    Spacer(minLength: 0)
-                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                        Text(String(format: "%.2f s", trace.elapsed))
-                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                    }.layoutPriority(1)
-                }
-                let events = trace.events
-                let end = events.count
-                ZStack(alignment: .bottom) {
-                    ForEach(max(0, end - count - 1)..<end, id: \.self) { index in
-                        let age = end - index - 1
-                        ConnectionRow(event: events[index])
-                            .frame(height: height)
-                            .offset(y: -CGFloat(age) * height)
-                            .opacity([1, 0.78, 0.56, 0.36, 0.22, 0][age])
-                            .accessibilityHidden(age > 0)
-                            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: height * CGFloat(count), alignment: .bottom)
-                .clipped()
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: end)
-                Divider()
-                let link = route.isEmpty ? trace.route : route
-                HStack(spacing: 7) {
-                    Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
-                    Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
-                        .monospacedDigit().layoutPriority(1)
-                    Spacer(minLength: 0)
-                    Text(trace.name).truncationMode(.middle)
-                }
-                .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, proxy.size.width < 360 ? 12 : 18)
-            .padding(.vertical, compact ? 12 : 16)
-            ViewThatFits(in: .vertical) {
-                cardBody
-                ScrollView(.vertical, showsIndicators: true) { cardBody }
-            }
-            .dynamicTypeSize(proxy.size.height < 340 ? ...DynamicTypeSize.accessibility1 : (proxy.size.height < 420 ? ...DynamicTypeSize.accessibility3 : ...DynamicTypeSize.accessibility5))
-            .frame(maxHeight: capHeight)
-            .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
-            .frame(maxWidth: limit == 5 ? 460 : 420)
-            .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
-            .padding(.horizontal, 14)
+            let typeCap: DynamicTypeSize = proxy.size.height < 340
+                ? .accessibility1
+                : (proxy.size.height < 420 ? .accessibility3 : .accessibility5)
+            ConnectionTimelineCard(
+                trace: trace,
+                route: route,
+                size: proxy.size,
+                reduceMotion: reduceMotion
+            )
+            .dynamicTypeSize(...typeCap)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background {
@@ -216,6 +161,80 @@ struct ConnectionTimeline: View {
                 }
             }.ignoresSafeArea()
         }
+    }
+}
+
+private struct ConnectionTimelineCard: View {
+    @ObservedObject var trace: ConnectionTrace
+    let route: String
+    let size: CGSize
+    let reduceMotion: Bool
+    @ScaledMetric(relativeTo: .subheadline) private var line: CGFloat = 35
+    @ScaledMetric(relativeTo: .headline) private var headReserve: CGFloat = 24
+    @ScaledMetric(relativeTo: .footnote) private var footReserve: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let compact = size.height < 420
+        let height = max(compact ? 34 : 46, typeSize.isAccessibilitySize ? line * 1.25 : line)
+        let limit = size.width >= 640 && !compact ? 5 : 4
+        let reserve: CGFloat = (compact ? 46 : 66) + headReserve * 1.2 + footReserve * 1.2 + (size.height < 340 ? 64 : 16)
+        let count = min(limit, max(1, Int((size.height - reserve) / height)))
+        let capHeight = max(120, size.height - 16)
+        let cardBody = VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            HStack(spacing: 10) {
+                if reduceMotion {
+                    Image(systemName: "desktopcomputer").foregroundStyle(Color.accentColor)
+                } else {
+                    ProgressView().controlSize(.small).tint(.accentColor)
+                }
+                Text(trace.title).font(.headline)
+                    .lineLimit(1).minimumScaleFactor(0.78)
+                    .accessibilityAddTraits(.updatesFrequently)
+                Spacer(minLength: 0)
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    Text(String(format: "%.2f s", trace.elapsed))
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                }.layoutPriority(1)
+            }
+            let events = trace.events
+            let end = events.count
+            ZStack(alignment: .bottom) {
+                ForEach(max(0, end - count - 1)..<end, id: \.self) { index in
+                    let age = end - index - 1
+                    ConnectionRow(event: events[index])
+                        .frame(height: height)
+                        .offset(y: -CGFloat(age) * height)
+                        .opacity([1, 0.78, 0.56, 0.36, 0.22, 0][age])
+                        .accessibilityHidden(age > 0)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 10)))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: height * CGFloat(count), alignment: .bottom)
+            .clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.17), value: end)
+            Divider()
+            let link = route.isEmpty ? trace.route : route
+            HStack(spacing: 7) {
+                Circle().fill(link.isEmpty ? Color.secondary : .green).frame(width: 6, height: 6)
+                Text(link.isEmpty ? mobileActionLabel("自动选择", "Automatic") : link)
+                    .monospacedDigit().layoutPriority(1)
+                Spacer(minLength: 0)
+                Text(trace.name).truncationMode(.middle)
+            }
+            .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(.horizontal, size.width < 360 ? 12 : 18)
+        .padding(.vertical, compact ? 12 : 16)
+        ViewThatFits(in: .vertical) {
+            cardBody
+            ScrollView(.vertical, showsIndicators: true) { cardBody }
+        }
+        .frame(maxHeight: capHeight)
+        .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+        .frame(maxWidth: limit == 5 ? 460 : 420)
+        .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+        .padding(.horizontal, 14)
     }
 }
 

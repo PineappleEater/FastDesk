@@ -102,14 +102,18 @@ struct FilesPage: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ComputerPicker(peers: peers).padding(.horizontal, 20)
-                Divider()
-                if let tunnel = computer.tunnel, let peer = computer.peer {
-                    FileTransferSheet(hostName: peer.hostname, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, page: true)
-                        .id(tunnel.session_id)
-                } else {
-                    ComputerState(computer: computer, retry: retry)
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    ComputerPicker(peers: peers)
+                        .padding(.horizontal, 20)
+                        .dynamicTypeSize(geo.size.height < 380 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
+                    Divider()
+                    if let tunnel = computer.tunnel, let peer = computer.peer {
+                        FileTransferSheet(hostName: peer.hostname, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, page: true)
+                            .id(tunnel.session_id)
+                    } else {
+                        ComputerState(computer: computer, retry: retry)
+                    }
                 }
             }
             .navigationTitle(mobileActionLabel("文件", "Files"))

@@ -126,11 +126,12 @@ internal fun StreamDock(
 internal fun PanelSurface(
     title: String,
     scrollToEndToken: Int = 0,
+    bottomClearanceDp: Float = 0f,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scrollState = rememberScrollState()
-    LaunchedEffect(scrollToEndToken) {
+    LaunchedEffect(scrollToEndToken, bottomClearanceDp) {
         if (scrollToEndToken > 0) {
             delay(80)
             scrollState.animateScrollTo(scrollState.maxValue)
@@ -138,7 +139,8 @@ internal fun PanelSurface(
     }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(modifier.fillMaxWidth().remoteSurface(Corner.large).semantics { paneTitle = title }
-            .verticalScroll(scrollState).padding(16.dp),
+            .verticalScroll(scrollState)
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + bottomClearanceDp.coerceAtLeast(0f).dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }

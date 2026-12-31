@@ -1478,33 +1478,47 @@ struct RemoteTutorialOverlay: View {
 
     private func previewBody(in bounds: CGSize, edges: EdgeInsets) -> some View {
         let wide = bounds.width > bounds.height
+        let short = bounds.height < 420
         return ZStack {
             Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
-            VStack(spacing: 12) {
-                Spacer(minLength: max(8, edges.top))
-
-                if step == .welcome || step == .orbDisplaysAndDone {
-                    Spacer(minLength: 4)
-                    guideCard(ctx: nil, compact: wide, isLive: false)
-                        .frame(maxWidth: 340)
-                        .padding(.horizontal, 18)
-                    Spacer(minLength: 8)
-                } else if wide && bounds.width >= 520 {
-                    HStack(alignment: .center, spacing: 18) {
-                        interactivePreviewStage(maxW: min(bounds.width * 0.48, 390), maxH: max(140, bounds.height - 84))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        guideCard(ctx: nil, compact: bounds.width < 680, isLive: false)
-                            .frame(maxWidth: min(320, bounds.width * 0.44))
+            if step == .welcome || step == .orbDisplaysAndDone {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        Spacer(minLength: max(8, edges.top))
+                        guideCard(ctx: nil, compact: wide || short, isLive: false)
+                            .frame(maxWidth: 340)
+                            .padding(.horizontal, 18)
+                        Spacer(minLength: max(10, edges.bottom + 8))
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
-                } else {
-                    guideCard(ctx: nil, compact: false, isLive: false)
-                        .frame(maxWidth: 340)
+                    .frame(minHeight: bounds.height)
+                    .frame(maxWidth: .infinity)
+                }
+            } else if wide && bounds.width >= 440 {
+                HStack(alignment: .center, spacing: short ? 14 : 18) {
+                    interactivePreviewStage(maxW: min(bounds.width * 0.46, 390), maxH: max(104, bounds.height - (short ? 40 : 84)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    guideCard(ctx: nil, compact: bounds.width < 680 || short, isLive: false)
+                        .frame(maxWidth: min(320, bounds.width * 0.44))
+                }
+                .padding(.top, max(8, edges.top))
+                .padding(.horizontal, 16)
+                .padding(.bottom, max(10, edges.bottom + 6))
+            } else {
+                ScrollView(.vertical, showsIndicators: short) {
+                    VStack(spacing: short ? 8 : 12) {
+                        Spacer(minLength: max(8, edges.top))
+                        guideCard(ctx: nil, compact: short, isLive: false)
+                            .frame(maxWidth: 340)
+                            .padding(.horizontal, 18)
+                        interactivePreviewStage(
+                            maxW: max(220, bounds.width - 36),
+                            maxH: short ? max(104, min(140, bounds.height * 0.44)) : max(180, bounds.height * 0.38)
+                        )
                         .padding(.horizontal, 18)
-                    interactivePreviewStage(maxW: max(240, bounds.width - 36), maxH: max(180, bounds.height * 0.38))
-                        .padding(.horizontal, 18)
-                    Spacer(minLength: max(10, edges.bottom + 6))
+                        Spacer(minLength: max(10, edges.bottom + 6))
+                    }
+                    .frame(minHeight: bounds.height)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -202,6 +203,7 @@ internal fun RemoteTutorialOverlay(
     onRevealFilter: () -> Unit = {},
     onRotate: () -> Unit = {},
     onSetTouchMode: (TouchControlMode) -> Unit = {},
+    onBannerBottomClearance: (Float) -> Unit = {},
     onFinish: () -> Unit
 ) {
     BackHandler { onFinish() }
@@ -388,6 +390,7 @@ internal fun RemoteTutorialOverlay(
                 stepCompleted = true
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             },
+            onBannerBottomClearance = onBannerBottomClearance,
             onBack = onBack,
             onNext = onNext,
             onFinish = onFinish
@@ -430,11 +433,14 @@ private fun LiveInteractiveOverlay(
     onRotate: () -> Unit,
     onSetTouchMode: (TouchControlMode) -> Unit,
     onCompleteOverview: () -> Unit,
+    onBannerBottomClearance: (Float) -> Unit = {},
     onBack: () -> Unit,
     onNext: (Boolean) -> Unit,
     onFinish: () -> Unit
 ) {
+    DisposableEffect(Unit) { onDispose { onBannerBottomClearance(0f) } }
     if (step == TutorialStep.ORB_DISPLAYS_AND_DONE && ctx.showingOverview) {
+        LaunchedEffect(Unit) { onBannerBottomClearance(0f) }
         Box(Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding().padding(bottom = 18.dp), contentAlignment = Alignment.BottomCenter) {
             Row(
                 Modifier
@@ -485,28 +491,30 @@ private fun LiveInteractiveOverlay(
             TutorialStep.CONTROL_CENTER -> if (ctx.panel == StreamPanel.CONTROLS) 1 else 0
             else -> 0
         }
+        val fs = density.fontScale.coerceIn(1f, 1.8f)
+        val isCompact = landscape || hDp < 450f
         val hasPortraitOpenPanel = !landscape && ctx.panel != null && (
             step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH ||
                 step == TutorialStep.DISPLAY_QUALITY || step == TutorialStep.DISPLAY_FILTER ||
                 step == TutorialStep.CONTROL_CENTER
             )
-        val prefW = if (hasPortraitOpenPanel) minOf(334f, wDp - 40f) else if (landscape) when (tier) {
-            0 -> minOf(244f, maxOf(206f, wDp * 0.28f))
+        val prefW = if (hasPortraitOpenPanel) minOf(334f, wDp - 36f) else if (landscape) when (tier) {
+            0 -> minOf(if (fs >= 1.3f) 268f else 244f, maxOf(216f, wDp * 0.30f))
             1 -> minOf(296f, maxOf(236f, wDp * 0.35f))
             else -> minOf(326f, maxOf(254f, wDp * 0.38f))
         } else when (tier) {
-            0 -> minOf(268f, wDp - 72f)
-            1 -> minOf(312f, wDp - 48f)
+            0 -> minOf(if (fs >= 1.3f) 304f else 268f, wDp - 36f)
+            1 -> minOf(312f, wDp - 36f)
             else -> minOf(334f, wDp - 36f)
         }
-        val prefH = if (hasPortraitOpenPanel) minOf(216f, maxOf(168f, hDp * 0.26f)) else if (landscape) when (tier) {
-            0 -> minOf(186f, maxOf(136f, hDp * 0.56f))
-            1 -> minOf(256f, maxOf(168f, hDp * 0.70f))
-            else -> minOf(272f, maxOf(180f, hDp * 0.74f))
+        val prefH = if (hasPortraitOpenPanel) minOf(228f, maxOf(176f, hDp * 0.28f + (fs - 1f) * 32f)) else if (landscape) when (tier) {
+            0 -> minOf(220f, maxOf(164f, hDp * 0.56f + (fs - 1f) * 32f))
+            1 -> minOf(266f, maxOf(176f, hDp * 0.70f + (fs - 1f) * 28f))
+            else -> minOf(280f, maxOf(188f, hDp * 0.74f + (fs - 1f) * 28f))
         } else when (tier) {
-            0 -> minOf(194f, maxOf(142f, hDp * 0.28f))
-            1 -> minOf(266f, maxOf(172f, hDp * 0.38f))
-            else -> minOf(298f, maxOf(196f, hDp * 0.42f))
+            0 -> minOf(216f, maxOf(168f, hDp * 0.30f + (fs - 1f) * 44f))
+            1 -> minOf(276f, maxOf(184f, hDp * 0.40f + (fs - 1f) * 40f))
+            else -> minOf(308f, maxOf(206f, hDp * 0.44f + (fs - 1f) * 40f))
         }
         val wantsTop = step.prefersTop(ctx.panel)
         val cardRect = TutorialCardLayout.place(wDp, hDp, safeTop, safeBottom, safeLeft, safeRight, landscape, avoidRects, prefW, prefH, preferTop = wantsTop)
@@ -516,9 +524,15 @@ private fun LiveInteractiveOverlay(
                 step == TutorialStep.DISPLAY_QUALITY || step == TutorialStep.DISPLAY_FILTER ||
                 step == TutorialStep.CONTROL_CENTER
             )
+        var measuredBannerDp by remember { mutableFloatStateOf(0f) }
+        val reportedBannerClearance = if (bannerMode) {
+            maxOf(measuredBannerDp, 12f + maxOf(34f, (15f + 13.5f) * fs)) + 20f
+        } else 0f
+        LaunchedEffect(reportedBannerClearance) { onBannerBottomClearance(reportedBannerClearance) }
         if (bannerMode) {
             val (bTitle, bDetail) = stepCopy(step, ctx, true, landscape)
             val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
+            val d = density.density.coerceAtLeast(0.1f)
             Box(
                 Modifier.fillMaxSize().displayCutoutPadding().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.BottomCenter
@@ -526,16 +540,25 @@ private fun LiveInteractiveOverlay(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { measuredBannerDp = it.height / d }
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                         .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(bTitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(bDetail, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(bTitle, fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(bDetail, fontSize = 10.5.sp, lineHeight = 13.5.sp, letterSpacing = 0.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onFinish)
+                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                    ) {
+                        Text(words("跳过", "Skip"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                     }
                     PrimaryPill(words("继续", "Next"), compact = true) { onNext(shouldClose) }
                 }
@@ -642,7 +665,7 @@ private fun LiveInteractiveOverlay(
                 landscape = landscape,
                 isTablet = isTablet,
                 isLive = true,
-                compact = landscape,
+                compact = isCompact,
                 stepCompleted = stepCompleted,
                 pulse = pulse,
                 previewFilter = previewFilter,
@@ -796,12 +819,12 @@ private fun GuideCard(
             .clip(cardShape)
             .background(scheme.surface.copy(alpha = 0.94f))
             .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
-            .padding(if (tightPanel) 12.dp else if (compact) 14.dp else 16.dp),
-        verticalArrangement = Arrangement.spacedBy(if (tightPanel) 7.dp else if (compact) 9.dp else 11.dp)
+            .padding(if (tightPanel || compact) 12.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (tightPanel || compact) 6.dp else 10.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (stepCompleted) {
                     Row(
                         Modifier
@@ -812,14 +835,14 @@ private fun GuideCard(
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
-                        Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         if (waiting) {
                             Box(Modifier.size(5.5.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
                         }
-                        Text("${stepIndex + 1}/$total", color = scheme.onSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text("${stepIndex + 1}/$total", color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -833,19 +856,21 @@ private fun GuideCard(
 
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(if (tightPanel) 6.dp else 9.dp)
+            verticalArrangement = Arrangement.spacedBy(if (tightPanel || compact) 6.dp else 9.dp)
         ) {
-            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.5.sp else 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.sp else 17.sp, lineHeight = if (compact) 19.sp else 21.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 detail,
                 color = scheme.onSurface.copy(alpha = 0.78f),
                 fontSize = if (tightPanel || compact) 13.5.sp else 14.5.sp,
-                lineHeight = if (tightPanel) 18.5.sp else if (compact) 19.5.sp else 21.sp
+                lineHeight = if (tightPanel || compact) 18.sp else 21.sp,
+                letterSpacing = 0.sp
             )
             StepAuxiliary(step, ctx, landscape, isTablet, isLive, previewFilter, onPreviewFilter, onRotate, onSetTouchMode)
         }
 
         val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
+        val skipShort = compact || LocalDensity.current.fontScale >= 1.3f
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(
             Modifier.fillMaxWidth(),
@@ -855,26 +880,25 @@ private fun GuideCard(
             if (stepIndex > 0) {
                 Box(
                     Modifier
-                        .size(32.dp)
+                        .size(if (compact) 28.dp else 32.dp)
                         .clip(CircleShape)
                         .background(scheme.onSurface.copy(alpha = 0.08f))
                         .clickable(role = Role.Button, onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
                 }
             }
             if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
-                PrimaryPill(words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
+                PrimaryPill(if (skipShort) words("完成", "Done") else words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
             } else {
-                val skipShort = compact || LocalDensity.current.fontScale >= 1.3f
                 Box(
                     Modifier
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onFinish)
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 7.dp)
+                        .padding(horizontal = if (compact) 5.dp else 10.dp, vertical = if (compact) 5.dp else 7.dp)
                 ) {
-                    Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.sp else 13.sp, lineHeight = if (compact) 14.sp else 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val nextLabel = when {
                     step == TutorialStep.WELCOME -> words("开始体验", "Start")
@@ -894,9 +918,9 @@ private fun PrimaryPill(label: String, compact: Boolean = false, onClick: () -> 
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 7.5.dp)
+            .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = if (compact) 5.5.dp else 7.5.dp)
     ) {
-        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = MaterialTheme.colorScheme.onPrimary, fontSize = if (compact) 12.sp else 13.sp, lineHeight = if (compact) 15.sp else 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -911,8 +935,8 @@ private fun GestureChip(key: String, value: String, modifier: Modifier = Modifie
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(key, color = scheme.onSurface, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-        Text(value, color = scheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(key, color = scheme.onSurface, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(value, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
