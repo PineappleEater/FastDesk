@@ -96,7 +96,7 @@ struct QRScannerSheet: View {
                 .accessibilityHidden(true)
         }
         .safeAreaInset(edge: .bottom) {
-            let landscapeCompact = verticalSizeClass == .compact && !typeSize.isAccessibilitySize
+            let landscapeCompact = verticalSizeClass == .compact
             let tight = verticalSizeClass == .compact || typeSize >= .xxLarge
             VStack(spacing: tight ? 6 : 10) {
                 Text(importError ?? mobileActionLabel("把电脑上 FastDesk 显示的二维码放进取景框。", "Point the camera at the code FastDesk shows on your computer."))
@@ -141,6 +141,7 @@ struct QRScannerSheet: View {
                     Button(mobileActionLabel("粘贴连接码", "Paste connection code"), action: enterLinkManually)
                 }
             }
+            .dynamicTypeSize(landscapeCompact ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
             .frame(maxWidth: .infinity)
             .padding(tight ? 8 : 12)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))

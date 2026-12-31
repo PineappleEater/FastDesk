@@ -1179,6 +1179,7 @@ fun TerminalScreen(
                     }
 
                     else -> {
+                        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
@@ -1194,6 +1195,7 @@ fun TerminalScreen(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = DEFAULT_FONT_SP.sp,
                                     lineHeight = (DEFAULT_FONT_SP * 1.32f).sp,
+                                    style = androidx.compose.ui.text.TextStyle(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -1211,6 +1213,7 @@ fun TerminalScreen(
                             item(key = "bottom_anchor") {
                                 Spacer(modifier = Modifier.height(6.dp))
                             }
+                        }
                         }
 
                         // Subtle CJK IME composing preview pill (only visible during active pre-edit)
@@ -1265,7 +1268,8 @@ fun TerminalScreen(
 
             HorizontalDivider(color = TermBorder, thickness = 0.5.dp)
 
-            // Single-row Coder Keybar docked directly above soft keyboard
+            // Single-row Coder Keybar docked directly above soft keyboard (always LTR so arrows stay physical).
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1301,6 +1305,7 @@ fun TerminalScreen(
                         sendRawData(txt.replace("\r\n", "\r").replace('\n', '\r'))
                     }
                 }
+            }
             }
         }
     }

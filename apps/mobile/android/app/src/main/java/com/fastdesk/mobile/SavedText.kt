@@ -1,6 +1,8 @@
 package com.fastdesk.mobile
 
 import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -53,7 +55,7 @@ internal fun SavedText(type: (String) -> Unit) {
         onDismissRequest = { adding = false }, shape = Corner.large,
         title = { Text(words("添加常用文字", "Add saved text")) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(words("要输入的文字", "Text to type")) })
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(words("名称，可不填", "Name (optional)")) })
             }

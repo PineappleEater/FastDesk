@@ -253,13 +253,13 @@ fun FileTransferSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp),
+                        .height(160.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator()
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                LazyColumn(modifier = Modifier.weight(1f, fill = false).heightIn(min = if (LocalConfiguration.current.screenHeightDp < 480) 112.dp else 0.dp)) {
                     items(listing?.entries ?: emptyList(), key = { it.path }) { entry ->
                         ListItem(
                             headlineContent = { Text(entry.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
@@ -400,10 +400,9 @@ fun ClipboardSyncSheet(
             Text(words("剪贴板 · $hostName", "Clipboard · $hostName"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             if (!sessionReady) Text(words("等待连接…", "Waiting for the connection…"), style = MaterialTheme.typography.bodySmall)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            val clipCfg = LocalConfiguration.current
+            val clipStack = clipCfg.screenWidthDp < 360 || clipCfg.fontScale >= 1.3f
+            val sendBtn: @Composable (Modifier) -> Unit = { m ->
                 Button(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -413,11 +412,12 @@ fun ClipboardSyncSheet(
                         else sendText(text, fromEditor = false)
                     },
                     enabled = ready,
-                    modifier = Modifier.weight(1f)
+                    modifier = m
                 ) {
                     Text(words("发到电脑", "Send to the computer"), style = MaterialTheme.typography.labelLarge)
                 }
-
+            }
+            val getBtn: @Composable (Modifier) -> Unit = { m ->
                 OutlinedButton(
                     onClick = {
                         if (busy || !sessionReady) return@OutlinedButton
@@ -452,9 +452,20 @@ fun ClipboardSyncSheet(
                         }
                     },
                     enabled = ready,
-                    modifier = Modifier.weight(1f)
+                    modifier = m
                 ) {
                     Text(words("从电脑取回", "Get from the computer"), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            if (clipStack) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sendBtn(Modifier.fillMaxWidth())
+                    getBtn(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    sendBtn(Modifier.weight(1f))
+                    getBtn(Modifier.weight(1f))
                 }
             }
 

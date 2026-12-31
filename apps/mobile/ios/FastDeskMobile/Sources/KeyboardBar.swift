@@ -143,7 +143,8 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
     override func layoutSubviews() {
         super.layoutSubviews()
         let area = bounds.inset(by: UIEdgeInsets(top: 0, left: max(6, safeAreaInsets.left), bottom: 0, right: max(6, safeAreaInsets.right)))
-        let nextWide = area.width >= 640
+        let winH = window?.bounds.height ?? 999
+        let nextWide = area.width >= 640 || (winH <= 340 && area.width >= 500)
         if nextWide != wide {
             wide = nextWide
             height.constant = totalHeight

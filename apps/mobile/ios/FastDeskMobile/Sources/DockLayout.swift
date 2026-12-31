@@ -234,11 +234,14 @@ struct DockLayout {
         let all = CGRect(x: 0, y: 0, width: w, height: h)
         guard !typing else {
             (bar, leftKey, rightKey, rightScroll, fold, allDisplays, rotateKey, keyboardKey) = (nil, nil, nil, nil, nil, nil, nil, nil)
-            (leftBezel, rightBezel) = (0, 0)
-            (canvas, panel, cutoutRect) = (all, all, nil)
+            let lb = landscape ? housingLeft : 0
+            let rb = landscape ? housingRight : 0
+            (leftBezel, rightBezel) = (lb, rb)
+            let safeCanvas = CGRect(x: lb, y: 0, width: max(1, w - lb - rb), height: h)
+            (canvas, panel, cutoutRect) = (safeCanvas, safeCanvas, nil)
             return
         }
-        guard landscape else {
+        guard landscape && h >= 320 && w > 420 else {
             // The buttons may reach into the wide margin around the home indicator, not over it.
             let y = max(1, h - max(gap, bottom - 10) - Self.thickness)
             let width = max(1, min(w - 24, 400))

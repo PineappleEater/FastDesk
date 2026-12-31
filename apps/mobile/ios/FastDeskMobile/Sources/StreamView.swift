@@ -1906,9 +1906,20 @@ struct StreamView: View {
         let minY = max(edges.top, 8) + 22
         let maxY = max(minY, size.height - max(edges.bottom, 8) - 22)
         let baseY = minY + max(1, maxY - minY) * CGFloat(min(max(micLandscapeYFraction, 0.0), 1.0))
-        let y = min(max(baseY + micDragOffsetY, minY), maxY)
         let micHit: CGFloat = 44
         let cutout = dock.cutoutRect
+        let leftObstacles = [dock.rotateKey, dock.allDisplays, dock.fold, dock.bar, dock.keyboardKey]
+            .compactMap { $0 }
+            .filter { $0.minX < size.width * 0.5 }
+        var topY = min(max(baseY + micDragOffsetY, minY), maxY) - micHit * 0.5
+        let probeLeft: CGFloat = dock.leftBezel >= 44 ? max(4, (dock.leftBezel - micHit) / 2) : 8
+        for obs in leftObstacles.sorted(by: { $0.minY < $1.minY }) {
+            let cand = CGRect(x: probeLeft, y: topY, width: micHit, height: micHit)
+            if cand.intersects(obs.insetBy(dx: -2, dy: -4)) {
+                topY = min(max(obs.maxY + 6, minY - micHit * 0.5), maxY - micHit * 0.5)
+            }
+        }
+        let y = topY + micHit * 0.5
         let nearLeftHousing = cutout.map { $0.minX < size.width * 0.5 && (y + micHit * 0.5) >= $0.minY && (y - micHit * 0.5) <= $0.maxY } ?? false
         let leftInset: CGFloat = {
             if nearLeftHousing, let c = cutout {
@@ -1919,7 +1930,7 @@ struct StreamView: View {
                 return 8
             }
         }()
-        return CGRect(x: leftInset, y: y - micHit * 0.5, width: micHit, height: micHit)
+        return CGRect(x: leftInset, y: topY, width: micHit, height: micHit)
     }
 
     @ViewBuilder
@@ -2229,11 +2240,14 @@ struct StreamView: View {
     }
 
     private func findHousing() {
-        // The scene reports its new orientation just after the rotation starts.
-        DispatchQueue.main.async {
+        // Re-check immediately and after transition settles so 180-degree flips never stick on stale orientation.
+        func sample() {
             guard let scene = inputSession.canvas?.window?.windowScene else { return }
             housingLeft = scene.interfaceOrientation != .landscapeLeft
         }
+        DispatchQueue.main.async { sample() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { sample() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { sample() }
     }
 
     private func rotateStream(landscape: Bool) {

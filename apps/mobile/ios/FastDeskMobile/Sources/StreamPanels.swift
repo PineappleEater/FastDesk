@@ -218,27 +218,39 @@ private struct PanelMenu<Value: Hashable>: View {
     let value: String
     @Binding var selection: Value
     let choices: [(Value, String)]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(title)
-            Spacer(minLength: 0)
-            Menu {
-                Picker(title, selection: $selection) {
-                    ForEach(choices, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(verbatim: value).monospacedDigit().lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption)
-                }
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        let menu = Menu {
+            Picker(title, selection: $selection) {
+                ForEach(choices, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(value)
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: value).monospacedDigit().lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    menu
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text(title)
+                    Spacer(minLength: 0)
+                    menu
+                }
+            }
         }
         .font(.subheadline)
     }

@@ -1389,15 +1389,16 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
         };
         // CRITICAL: Use HWND_NOTOPMOST when returning to normal windowed mode so WS_EX_TOPMOST is cleared!
         let z_insert = if fs || top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        let _ = SetWindowPos(
-            ctx.orb_hwnd,
-            Some(z_insert),
-            ox,
-            oy,
-            ow,
-            clamped_orb_h,
-            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
-        );
+        let dpi_differs = GetDpiForWindow(ctx.orb_hwnd) != GetDpiForWindow(hwnd);
+        let flags = if dpi_differs {
+            SWP_NOACTIVATE
+        } else {
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE
+        };
+        let _ = SetWindowPos(ctx.orb_hwnd, Some(z_insert), ox, oy, ow, clamped_orb_h, flags);
+        if dpi_differs {
+            let _ = SetWindowPos(ctx.orb_hwnd, Some(z_insert), ox, oy, ow, clamped_orb_h, SWP_NOACTIVATE);
+        }
         let _ = ShowWindowAsync(ctx.orb_hwnd, SW_SHOWNOACTIVATE);
         emit_orb_state_if_changed(ctx, fs, true);
         // Keep the controls reachable on entry even before the first mouse move.

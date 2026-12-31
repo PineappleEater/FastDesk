@@ -82,6 +82,19 @@ class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(base: Context) = super.attachBaseContext(AppLanguage.wrap(base))
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val language = AppLanguage.current(this)
+        val locale = if (language == AppLanguage.SYSTEM) newConfig.locales[0]
+            else java.util.Locale.forLanguageTag(language.tag)
+        java.util.Locale.setDefault(locale)
+        if (language != AppLanguage.SYSTEM) {
+            val fixed = android.content.res.Configuration(newConfig).apply { setLocale(locale) }
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(fixed, resources.displayMetrics)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIntent(intent)

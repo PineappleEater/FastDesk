@@ -94,13 +94,13 @@ internal fun KeyboardBar(
             val wide = maxWidth >= 720.dp
             val narrowFn = !wide && function && maxWidth < 380.dp
             // The last column belongs to the key that hides the keyboard.
-            val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else 7
-            val rows = if (wide) 1 else if (narrowFn) 3 else 2
-            val hideH = (rows * 40 + (rows - 1) * 5).dp
+            val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else if (maxWidth < 300.dp) 4 else 7
+            val rows = if (wide) 1 else ((page(function, wide).size + columns - 1) / columns)
+            val hideH = (minOf(rows, 3) * 40 + (minOf(rows, 3) - 1) * 5).dp
             CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Column(Modifier.weight(1f).heightIn(max = hideH).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 page(function, wide).chunked(columns).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         row.forEach { key ->

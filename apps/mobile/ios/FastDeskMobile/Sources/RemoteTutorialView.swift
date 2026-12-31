@@ -543,24 +543,16 @@ struct RemoteTutorialOverlay: View {
         if step == .orbDisplaysAndDone && ctx.showingOverview {
             return AnyView(
                 VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            stepCompleted = true
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        } label: {
-                            Label(mobileActionLabel("已完成，关闭后继续", "Done"), systemImage: "checkmark")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 34)
-                                .remoteSurface(Capsule(), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, max(edges.top, 8) + 6)
-                        .padding(.trailing, max(edges.trailing, 14))
-                    }
                     Spacer()
+                    Label(mobileActionLabel("已完成，关闭总览后继续", "Done — close overview to continue"), systemImage: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 34)
+                        .remoteSurface(Capsule(), interactive: false)
+                        .padding(.bottom, max(edges.bottom, 14))
+                        .allowsHitTesting(false)
                 }
+                .frame(width: size.width, height: size.height)
             )
         }
 
@@ -607,6 +599,12 @@ struct RemoteTutorialOverlay: View {
                             Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 4)
+                        Button(mobileActionLabel("跳过", "Skip")) {
+                            onFinish()
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
                         Button(mobileActionLabel("继续", "Next")) {
                             completeCurrentStep(closePanelOnAdvance: shouldClose)
                         }

@@ -10753,6 +10753,7 @@ fn clamp_main_window_to_monitor(win: &tauri::WebviewWindow, default_w: f64, defa
         };
         let nx = (wa_x + (wa_w - w) * 0.5).round() as i32;
         let ny = (wa_y + (wa_h - h) * 0.5).round() as i32;
+        let _ = win.set_position(tauri::PhysicalPosition::new(nx, ny));
         let _ = win.set_size(tauri::PhysicalSize::new(w.round() as u32, h.round() as u32));
         let _ = win.set_position(tauri::PhysicalPosition::new(nx, ny));
     }

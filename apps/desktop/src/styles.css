@@ -2856,6 +2856,11 @@ select {
     right: calc(100% + 6px);
   }
 
+  .cc-submenu .lg-tab-btn {
+    padding: 0 1px;
+    font-size: var(--fs-xs);
+  }
+
   .cc-disp-actions {
     flex-direction: column;
     align-items: stretch;
@@ -3493,7 +3498,7 @@ select {
   --trace-blue: var(--accent);
   display: flex;
   flex-direction: column;
-  width: min(420px, calc(100vw - 24px));
+  width: min(420px, calc(100cqw - 24px));
   max-height: calc(100cqh - 24px);
   border-radius: var(--panel-radius);
   padding: 16px 20px 10px;
@@ -3681,8 +3686,18 @@ select {
   }
 
   .fd-header .fd-route-popover {
-    left: auto;
-    right: 0;
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: calc(100vw - 32px);
+  }
+
+  .fd-header {
+    position: relative;
+  }
+
+  .fd-route-picker-anchor {
+    position: static;
   }
 }
 
@@ -5288,6 +5303,28 @@ select {
   .fd-remote-stage .fd-quick-item { padding-block: 8px; }
   .fd-remote-stage .fd-action-strip { height: 44px; }
   .fd-remote-stage .fd-section-head { margin-bottom: 6px; }
+}
+
+@media (max-width: 900px) {
+  :root[data-os="windows"] .fd-header {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 4px;
+    padding-top: 6px;
+  }
+  :root[data-os="windows"] .fd-header-actions {
+    justify-content: flex-end;
+  }
+  :root[data-os="windows"] .fd-header-left {
+    padding-bottom: 6px;
+  }
+}
+
+@media (max-height: 90px) {
+  .topbar-hover-tip,
+  .route-upgrade-banner {
+    display: none !important;
+  }
 }
 
 @media (max-width: 940px) {

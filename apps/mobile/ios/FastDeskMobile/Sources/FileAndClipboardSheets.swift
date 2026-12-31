@@ -10,6 +10,8 @@ struct FileTransferSheet: View {
     var page = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var currentPath: String = "::desktop"
     @State private var listing: RemoteDirListing?
     @State private var isLoading: Bool = false
@@ -93,7 +95,7 @@ struct FileTransferSheet: View {
             }
             .modifier(BarSurface(on: !page))
 
-            if !page {
+            if !page && !(verticalSizeClass == .compact && typeSize.isAccessibilitySize) {
                 // Quick upload action bar (Photos Album + iOS Files)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -452,6 +454,8 @@ struct ClipboardSyncSheet: View {
     var sessionReady = true
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var composeText: String = ""
     @State private var history: [ClipHistoryRecord] = []
     @State private var statusText: String?

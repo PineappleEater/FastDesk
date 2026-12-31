@@ -1111,7 +1111,7 @@ export default function OrbView() {
   function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
     cancelHoverIntent();
     setSubmenuSide(resolveSubmenuSide());
-    const maxBottom = Math.max(220, window.innerHeight - 52);
+    const maxBottom = Math.max(0, window.innerHeight - 56);
     const h =
       key === "quality" && proCodecOpen
         ? 516

@@ -861,19 +861,21 @@ private fun GuideCard(
             }
             Spacer(Modifier.weight(1f))
             if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
-                PrimaryPill(words("完成并开始使用", "Done"), onFinish)
+                PrimaryPill(words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
             } else {
+                val skipShort = compact || LocalDensity.current.fontScale >= 1.3f
                 Box(
                     Modifier
+                        .weight(1f, fill = false)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onFinish)
-                        .padding(horizontal = if (compact) 6.dp else 10.dp, vertical = 7.dp)
+                        .padding(horizontal = if (compact) 4.dp else 10.dp, vertical = 7.dp)
                 ) {
-                    Text(words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 12.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.5.sp else 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val nextLabel = when {
                     step == TutorialStep.WELCOME -> words("开始体验", "Start")
-                    step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> words("继续 · 试滤镜", "Continue · Filters")
+                    step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> if (skipShort) words("试滤镜", "Filters") else words("继续 · 试滤镜", "Continue · Filters")
                     else -> words("继续", "Continue")
                 }
                 PrimaryPill(nextLabel, compact = compact) { onNext(shouldClose) }
@@ -1192,7 +1194,7 @@ private fun PreviewInteractiveOverlay(
             .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
-        val wide = maxWidth > maxHeight
+        val wide = maxWidth >= 520.dp && maxWidth > maxHeight
         val maxW = maxWidth
         val maxH = maxHeight
         Column(
@@ -1322,6 +1324,7 @@ private fun InteractivePreviewStage(
                     .clickable(role = Role.Button, onClick = onTriggerMock)
             ) {
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                    if (padH >= 28f) {
                     Column(Modifier.fillMaxWidth()) {
                         HorizontalDivider(color = Color.White.copy(alpha = 0.28f))
                         Row(Modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1333,6 +1336,7 @@ private fun InteractivePreviewStage(
                                 Text(words("右键", "R"), color = Color.White.copy(alpha = 0.82f), fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
                             }
                         }
+                    }
                     }
                 }
                 Box(

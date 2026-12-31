@@ -743,13 +743,15 @@ fun DeviceListScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 32.dp)
+                    .displayCutoutPadding()
+                    .padding(horizontal = 32.dp, vertical = 12.dp)
                     .widthIn(max = 380.dp)
                     .remoteSurface(Corner.large)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {}
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1232,11 +1234,14 @@ private fun PeerActions(
         } else null
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = LocalDensity.current.fontScale >= 1.5f
+        val fs = LocalDensity.current.fontScale
+        val stacked = fs >= 1.5f
+        val effW = maxWidth.value / fs.coerceAtLeast(1f)
         val columns = when {
             stacked && maxWidth < 270.dp -> 1
             stacked -> 2
-            maxWidth < 300.dp && actions.size == 4 -> 2
+            (effW < 260f || maxWidth < 300.dp) && actions.size == 4 -> 2
+            fs >= 1.3f && maxWidth < 340.dp && actions.size >= 3 -> 2
             else -> actions.size
         }
         Column {
