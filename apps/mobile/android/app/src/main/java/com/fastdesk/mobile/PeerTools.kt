@@ -123,7 +123,8 @@ internal fun PeerTools(
 internal fun PowerQuestion(action: PowerAction, dismiss: () -> Unit, confirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = dismiss, shape = Corner.large,
-        title = { Text(action.question) }, text = { Text(action.message) },
+        title = { Text(action.question) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(action.message) } },
         confirmButton = { TextButton(onClick = confirm) { Text(action.button, color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = dismiss) { Text(words("取消", "Cancel")) } }
     )

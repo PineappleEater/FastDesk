@@ -2931,31 +2931,39 @@ fun StreamScreen(
                     }
                     val micSizeDp = 36f
                     val micHalfDp = micSizeDp * 0.5f
+                    val rootWDp = rootSizePx.width / density.density
                     val minYDp = minYPx / density.density
                     val maxYDp = maxYPx / density.density
-                    val leftObstacles = listOfNotNull(dock.rotateKey, dock.keyboardKey, dock.bar, dock.fold, dock.allDisplays, dock.cutoutRect)
-                        .filter { it.left < leftInsetDp + micSizeDp + 2f && it.right > leftInsetDp - 2f }
-                    fun micClearAt(cy: Float): Boolean {
-                        val r = Rect(leftInsetDp, cy - micHalfDp, leftInsetDp + micSizeDp, cy + micHalfDp)
-                        return leftObstacles.none { it.overlaps(r) }
+                    val allObstacles = listOfNotNull(dock.rotateKey, dock.keyboardKey, dock.bar, dock.fold, dock.allDisplays, dock.cutoutRect)
+                    fun micClearAt(lx: Float, cy: Float): Boolean {
+                        if (lx < 4f || lx + micSizeDp > rootWDp - 4f) return false
+                        val r = Rect(lx, cy - micHalfDp, lx + micSizeDp, cy + micHalfDp)
+                        return allObstacles.none { it.overlaps(r) }
                     }
-                    val clearYDp: Float? = if (micClearAt(yDp)) {
-                        yDp
-                    } else {
-                        val edgeCandidates = leftObstacles.flatMap { listOf(it.bottom + 6f + micHalfDp, it.top - 6f - micHalfDp) }
-                            .filter { it in minYDp..maxYDp && micClearAt(it) }
-                        edgeCandidates.minByOrNull { abs(it - yDp) } ?: run {
-                            val grid = generateSequence(minYDp) { it + 8f }.takeWhile { it <= maxYDp }.toList()
-                            grid.filter { micClearAt(it) }.minByOrNull { abs(it - yDp) }
-                        }
+                    fun bestYForColumn(lx: Float): Float? {
+                        if (micClearAt(lx, yDp)) return yDp
+                        val colObs = allObstacles.filter { it.left < lx + micSizeDp + 2f && it.right > lx - 2f }
+                        val edgeCandidates = colObs.flatMap { obs ->
+                            listOf(
+                                obs.bottom + 4f + micHalfDp,
+                                obs.top - 4f - micHalfDp,
+                                obs.bottom + 0.5f + micHalfDp,
+                                obs.top - 0.5f - micHalfDp
+                            )
+                        }.filter { it in minYDp..maxYDp && micClearAt(lx, it) }
+                        if (edgeCandidates.isNotEmpty()) return edgeCandidates.minByOrNull { abs(it - yDp) }
+                        val grid = generateSequence(minYDp) { it + 4f }.takeWhile { it <= maxYDp }.toList()
+                        return grid.filter { micClearAt(lx, it) }.minByOrNull { abs(it - yDp) }
                     }
-                    // If the entire left bezel is vertically packed, dodge horizontally onto the inner canvas edge.
-                    val resolvedLeftDp = if (clearYDp != null) {
-                        leftInsetDp
-                    } else {
-                        maxOf(dock.leftBezel, leftObstacles.maxOfOrNull { it.right } ?: dock.leftBezel) + 4f
-                    }
-                    val resolvedYDp = clearYDp ?: yDp
+                    val innerLeftDp = maxOf(
+                        dock.leftBezel,
+                        allObstacles.filter { it.left < dock.leftBezel + 4f }.maxOfOrNull { it.right } ?: dock.leftBezel
+                    ) + 4f
+                    val pastKeyboardDp = dock.keyboardKey?.takeIf { it.left < rootWDp * 0.5f }?.right?.plus(4f) ?: innerLeftDp
+                    val columns = listOf(leftInsetDp, innerLeftDp, pastKeyboardDp, dock.canvas.left + 8f).distinct()
+                    val placement = columns.firstNotNullOfOrNull { lx -> bestYForColumn(lx)?.let { lx to it } }
+                    val resolvedLeftDp = placement?.first ?: pastKeyboardDp
+                    val resolvedYDp = placement?.second ?: yDp
                     Modifier
                         .align(AbsoluteAlignment.TopLeft)
                         .zIndex(25f)

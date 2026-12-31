@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -1318,7 +1319,9 @@ fun TerminalScreen(
             textContentColor = TermMuted,
             title = { Text(words("终止终端会话？", "End this terminal?")) },
             text = {
-                Text(words("将结束电脑上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。", "This ends “${sess.title.ifBlank { sess.shell }}” on the computer. Go back to keep it running."))
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(words("将结束电脑上的「${sess.title.ifBlank { sess.shell }}」进程。按返回可保留后台运行。", "This ends “${sess.title.ifBlank { sess.shell }}” on the computer. Go back to keep it running."))
+                }
             },
             confirmButton = {
                 TextButton(

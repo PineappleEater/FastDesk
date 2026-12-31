@@ -230,7 +230,7 @@ internal fun UpdateAction(button: @Composable (() -> Unit) -> Unit = { check ->
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(stringResource(R.string.check_update), style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (phase) {
                     Phase.Checking -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     Phase.Current -> Text(stringResource(R.string.update_current, current))
@@ -238,18 +238,11 @@ internal fun UpdateAction(button: @Composable (() -> Unit) -> Unit = { check ->
                         Text(stringResource(R.string.update_ready, current, release?.version.orEmpty()))
                         val notes = release?.localizedNotes(isZh).orEmpty()
                         if (notes.isNotEmpty()) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                Text(
-                                    notes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             stringResource(R.string.update_size, ((release?.bytes ?: 0L) / 1048576L).coerceAtLeast(1L)),
