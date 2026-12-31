@@ -254,7 +254,8 @@ internal fun ControlPanel(
                 }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            if (maxWidth < 210.dp) {
+            val micFs = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (maxWidth.value / micFs < 280f) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (maxWidth < 120.dp) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -296,17 +297,13 @@ internal fun ControlPanel(
                         Text(
                             if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
                             else words("接管电脑麦克风", "Use phone as computer mic"),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                         )
                         Text(
                             if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
                             else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     micPill()
@@ -647,7 +644,7 @@ internal fun DisplayPanel(
             }
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium)
             Segments(
                 StreamQualityChoices.fpsOptions.map { "$it" },
                 StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)

@@ -164,18 +164,16 @@ internal fun PanelMenu(title: String, choices: List<String>, selected: Int, valu
                             value,
                             Modifier.weight(1f, fill = false),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = if (maxWidth.value < 180f) 3 else 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            color = scheme.onSurfaceVariant
                         )
                         Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                     }
                 }
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Row(Modifier.widthIn(max = maxWidth * 0.56f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                     }
                 }
