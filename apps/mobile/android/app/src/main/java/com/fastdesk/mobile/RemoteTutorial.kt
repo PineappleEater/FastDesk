@@ -665,7 +665,7 @@ private fun LiveInteractiveOverlay(
                 landscape = landscape,
                 isTablet = isTablet,
                 isLive = true,
-                compact = isCompact,
+                compact = isCompact || cardRect.width < 236f || cardRect.height < 185f,
                 stepCompleted = stepCompleted,
                 pulse = pulse,
                 previewFilter = previewFilter,
@@ -813,99 +813,106 @@ private fun GuideCard(
     val scheme = MaterialTheme.colorScheme
     val cardShape = RoundedCornerShape(20.dp)
     val tightPanel = isLive && !compact && ctx?.panel != null
+    val fontScale = LocalDensity.current.fontScale
 
-    Column(
-        modifier
-            .clip(cardShape)
-            .background(scheme.surface.copy(alpha = 0.94f))
-            .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
-            .padding(if (tightPanel || compact) 12.dp else 16.dp),
-        verticalArrangement = Arrangement.spacedBy(if (tightPanel || compact) 6.dp else 10.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                if (stepCompleted) {
-                    Row(
+    BoxWithConstraints(modifier) {
+        val ultraShort = maxHeight < 155.dp
+        val outerScroll = maxHeight < 142.dp && fontScale >= 1.4f
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(scheme.surface.copy(alpha = 0.94f))
+                .border(0.8.dp, scheme.outlineVariant.copy(alpha = 0.7f), cardShape)
+                .then(if (outerScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(if (ultraShort) 10.dp else if (tightPanel || compact) 12.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (ultraShort) 5.dp else if (tightPanel || compact) 6.dp else 10.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(step.chapterLabel, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (stepCompleted) {
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.12f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
+                            Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (waiting) {
+                                Box(Modifier.size(5.5.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
+                            }
+                            Text("${stepIndex + 1}/$total", color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { (stepIndex + 1).toFloat() / total.toFloat() },
+                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                    color = scheme.primary,
+                    trackColor = scheme.onSurface.copy(alpha = 0.08f)
+                )
+            }
+
+            Column(
+                if (outerScroll) Modifier.fillMaxWidth() else Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(if (ultraShort) 5.dp else if (tightPanel || compact) 6.dp else 9.dp)
+            ) {
+                Text(title, color = scheme.onSurface, fontSize = if (compact) 15.sp else 17.sp, lineHeight = if (compact) 19.sp else 21.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    detail,
+                    color = scheme.onSurface.copy(alpha = 0.78f),
+                    fontSize = if (tightPanel || compact) 13.5.sp else 14.5.sp,
+                    lineHeight = if (tightPanel || compact) 18.sp else 21.sp,
+                    letterSpacing = 0.sp
+                )
+                StepAuxiliary(step, ctx, landscape, isTablet, isLive, previewFilter, onPreviewFilter, onRotate, onSetTouchMode)
+            }
+
+            val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
+            val skipShort = compact || fontScale >= 1.3f
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (stepIndex > 0) {
+                    Box(
+                        Modifier
+                            .size(if (compact) 28.dp else 32.dp)
+                            .clip(CircleShape)
+                            .background(scheme.onSurface.copy(alpha = 0.08f))
+                            .clickable(role = Role.Button, onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+                    }
+                }
+                if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
+                    PrimaryPill(if (skipShort) words("完成", "Done") else words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
+                } else {
+                    Box(
                         Modifier
                             .clip(CircleShape)
-                            .background(scheme.primary.copy(alpha = 0.12f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            .clickable(role = Role.Button, onClick = onFinish)
+                            .padding(horizontal = if (compact) 5.dp else 10.dp, vertical = if (compact) 5.dp else 7.dp)
                     ) {
-                        Icon(Icons.Outlined.Check, null, tint = scheme.primary, modifier = Modifier.size(12.dp))
-                        Text(words("已完成", "Done"), color = scheme.primary, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.sp else 13.sp, lineHeight = if (compact) 14.sp else 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (waiting) {
-                            Box(Modifier.size(5.5.dp).clip(CircleShape).background(scheme.primary.copy(alpha = 0.35f + 0.65f * pulse)))
-                        }
-                        Text("${stepIndex + 1}/$total", color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
+                    val nextLabel = when {
+                        step == TutorialStep.WELCOME -> words("开始体验", "Start")
+                        step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> if (skipShort) words("试滤镜", "Filters") else words("继续 · 试滤镜", "Continue · Filters")
+                        else -> if (skipShort) words("继续", "Next") else words("继续", "Continue")
                     }
+                    PrimaryPill(nextLabel, compact = compact) { onNext(shouldClose) }
                 }
-            }
-            LinearProgressIndicator(
-                progress = { (stepIndex + 1).toFloat() / total.toFloat() },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                color = scheme.primary,
-                trackColor = scheme.onSurface.copy(alpha = 0.08f)
-            )
-        }
-
-        Column(
-            Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(if (tightPanel || compact) 6.dp else 9.dp)
-        ) {
-            Text(title, color = scheme.onSurface, fontSize = if (compact) 15.sp else 17.sp, lineHeight = if (compact) 19.sp else 21.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                detail,
-                color = scheme.onSurface.copy(alpha = 0.78f),
-                fontSize = if (tightPanel || compact) 13.5.sp else 14.5.sp,
-                lineHeight = if (tightPanel || compact) 18.sp else 21.sp,
-                letterSpacing = 0.sp
-            )
-            StepAuxiliary(step, ctx, landscape, isTablet, isLive, previewFilter, onPreviewFilter, onRotate, onSetTouchMode)
-        }
-
-        val shouldClose = step == TutorialStep.MODE_TRACKPAD_SWITCH || step == TutorialStep.MODE_FULL_SWITCH || step == TutorialStep.DISPLAY_FILTER || step == TutorialStep.CONTROL_CENTER
-        val skipShort = compact || LocalDensity.current.fontScale >= 1.3f
-        @OptIn(ExperimentalLayoutApi::class)
-        FlowRow(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (stepIndex > 0) {
-                Box(
-                    Modifier
-                        .size(if (compact) 28.dp else 32.dp)
-                        .clip(CircleShape)
-                        .background(scheme.onSurface.copy(alpha = 0.08f))
-                        .clickable(role = Role.Button, onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, words("上一步", "Back"), tint = scheme.onSurfaceVariant, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
-                }
-            }
-            if (step == TutorialStep.ORB_DISPLAYS_AND_DONE) {
-                PrimaryPill(if (skipShort) words("完成", "Done") else words("完成并开始使用", "Done"), compact = compact, onClick = onFinish)
-            } else {
-                Box(
-                    Modifier
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onFinish)
-                        .padding(horizontal = if (compact) 5.dp else 10.dp, vertical = if (compact) 5.dp else 7.dp)
-                ) {
-                    Text(if (skipShort) words("跳过", "Skip") else words("跳过教程", "Skip"), color = scheme.onSurfaceVariant, fontSize = if (compact) 11.sp else 13.sp, lineHeight = if (compact) 14.sp else 16.sp, letterSpacing = 0.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                val nextLabel = when {
-                    step == TutorialStep.WELCOME -> words("开始体验", "Start")
-                    step == TutorialStep.DISPLAY_QUALITY && ctx?.panel == StreamPanel.DISPLAY -> if (skipShort) words("试滤镜", "Filters") else words("继续 · 试滤镜", "Continue · Filters")
-                    else -> words("继续", "Continue")
-                }
-                PrimaryPill(nextLabel, compact = compact) { onNext(shouldClose) }
             }
         }
     }

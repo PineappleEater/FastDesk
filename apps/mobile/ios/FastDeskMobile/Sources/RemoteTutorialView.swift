@@ -1484,29 +1484,28 @@ struct RemoteTutorialOverlay: View {
             if step == .welcome || step == .orbDisplaysAndDone {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 12) {
-                        Spacer(minLength: max(8, edges.top))
+                        Spacer(minLength: short ? 8 : 12)
                         guideCard(ctx: nil, compact: wide || short, isLive: false)
                             .frame(maxWidth: 340)
                             .padding(.horizontal, 18)
-                        Spacer(minLength: max(10, edges.bottom + 8))
+                        Spacer(minLength: short ? 8 : 12)
                     }
                     .frame(minHeight: bounds.height)
                     .frame(maxWidth: .infinity)
                 }
-            } else if wide && bounds.width >= 440 {
+            } else if wide && bounds.width >= 520 {
                 HStack(alignment: .center, spacing: short ? 14 : 18) {
                     interactivePreviewStage(maxW: min(bounds.width * 0.46, 390), maxH: max(104, bounds.height - (short ? 40 : 84)))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     guideCard(ctx: nil, compact: bounds.width < 680 || short, isLive: false)
                         .frame(maxWidth: min(320, bounds.width * 0.44))
                 }
-                .padding(.top, max(8, edges.top))
+                .padding(.vertical, short ? 8 : 10)
                 .padding(.horizontal, 16)
-                .padding(.bottom, max(10, edges.bottom + 6))
             } else {
                 ScrollView(.vertical, showsIndicators: short) {
                     VStack(spacing: short ? 8 : 12) {
-                        Spacer(minLength: max(8, edges.top))
+                        Spacer(minLength: short ? 8 : 12)
                         guideCard(ctx: nil, compact: short, isLive: false)
                             .frame(maxWidth: 340)
                             .padding(.horizontal, 18)
@@ -1515,7 +1514,7 @@ struct RemoteTutorialOverlay: View {
                             maxH: short ? max(104, min(140, bounds.height * 0.44)) : max(180, bounds.height * 0.38)
                         )
                         .padding(.horizontal, 18)
-                        Spacer(minLength: max(10, edges.bottom + 6))
+                        Spacer(minLength: short ? 8 : 12)
                     }
                     .frame(minHeight: bounds.height)
                     .frame(maxWidth: .infinity)

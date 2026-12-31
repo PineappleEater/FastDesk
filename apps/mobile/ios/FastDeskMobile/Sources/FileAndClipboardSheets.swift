@@ -72,9 +72,7 @@ struct FileTransferSheet: View {
 
     private var content: some View {
         GeometryReader { geo in
-            VStack(spacing: 0) {
-            // Quick directory shortcuts
-            ScrollView(.horizontal, showsIndicators: false) {
+            let dirBar = ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     dirChip(mobileActionLabel("桌面", "Desktop"), path: "::desktop")
                     dirChip(mobileActionLabel("下载", "Downloads"), path: "::downloads")
@@ -91,11 +89,16 @@ struct FileTransferSheet: View {
                         .controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, geo.size.height < 200 ? 0 : 16)
+                .padding(.vertical, geo.size.height < 360 ? 6 : 10)
             }
-            .modifier(BarSurface(on: !page))
-            .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
+            VStack(spacing: 0) {
+            if geo.size.height >= 200 {
+                // Quick directory shortcuts
+                dirBar
+                    .modifier(BarSurface(on: !page))
+                    .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : (geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5))
+            }
 
             if !page && geo.size.height >= 340 && !typeSize.isAccessibilitySize {
                 // Quick upload action bar (Photos Album + iOS Files)
@@ -179,7 +182,7 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.08))
-                .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
+                .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : (geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5))
             }
 
             if let cur = listing?.current_dir, geo.size.height >= 360 {
@@ -202,6 +205,13 @@ struct FileTransferSheet: View {
                 Spacer()
             } else {
                 List {
+                    if geo.size.height < 200 {
+                        Section {
+                            dirBar
+                                .dynamicTypeSize(...DynamicTypeSize.large)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                        }
+                    }
                     if isUploading && geo.size.height < 260 {
                         Section {
                             VStack(alignment: .leading, spacing: 6) {
@@ -266,6 +276,7 @@ struct FileTransferSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .dynamicTypeSize(geo.size.height < 200 ? ...DynamicTypeSize.accessibility3 : ...DynamicTypeSize.accessibility5)
             }
 
             if let statusText, geo.size.height >= 360 {
