@@ -741,6 +741,18 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.sheet-header > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-header > :last-child {
+  flex-shrink: 0;
 }
 
 .switch-btn {

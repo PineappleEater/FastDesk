@@ -97,7 +97,7 @@ internal fun KeyboardBar(
             val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else if (maxWidth < 300.dp) 4 else 7
             val rows = if (wide) 1 else ((page(function, wide).size + columns - 1) / columns)
             val naturalHideH = (minOf(rows, 3) * 40 + (minOf(rows, 3) - 1) * 5).dp
-            val hideH = minOf(naturalHideH, (maxHeightDp - 12f).coerceAtLeast(40f).dp)
+            val hideH = minOf(naturalHideH, (maxHeightDp - 12f).coerceAtLeast(28f).dp)
             CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(Modifier.then(if (composing != null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -324,7 +324,12 @@ struct ControlPanel: View {
                     ForEach(StreamLine.choices(addresses: peer.direct_addrs)) { Text($0.title).tag($0) }
                 }
                 .accessibilityIdentifier("stream.line")
-                if compact {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mobileActionLabel("线路", "Route")).font(.subheadline)
+                        picker.pickerStyle(.menu)
+                    }
+                } else if compact {
                     HStack {
                         Text(mobileActionLabel("线路", "Route")).font(.subheadline)
                         Spacer()
@@ -674,7 +679,12 @@ struct InputPanel: View {
                     Text(mode.name(landscape: landscape)).tag(mode)
                 }
             }
-            if compact {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mobileActionLabel("操作方式", "Input mode")).font(.subheadline)
+                    modePicker.pickerStyle(.menu)
+                }
+            } else if compact {
                 HStack {
                     Text(mobileActionLabel("操作方式", "Input mode")).font(.subheadline)
                     Spacer()
@@ -868,7 +878,12 @@ struct DisplayPanel: View {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
-                    if typeSize >= .xxLarge || panelWidth < 310 {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mobileActionLabel("画面比例", "Picture shape")).font(.subheadline)
+                            shapePicker.pickerStyle(.menu)
+                        }
+                    } else if typeSize >= .xxLarge || panelWidth < 310 {
                         HStack {
                             Text(mobileActionLabel("画面比例", "Picture shape")).font(.subheadline)
                             Spacer()
@@ -882,7 +897,12 @@ struct DisplayPanel: View {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
                 }
                 .onChange(of: options.preset, perform: apply)
-                if typeSize >= .xxLarge || panelWidth < 310 {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mobileActionLabel("画质", "Quality")).font(.subheadline)
+                        presetPicker.pickerStyle(.menu)
+                    }
+                } else if typeSize >= .xxLarge || panelWidth < 310 {
                     HStack {
                         Text(mobileActionLabel("画质", "Quality")).font(.subheadline)
                         Spacer()
@@ -894,7 +914,7 @@ struct DisplayPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(mobileActionLabel("帧率 (fps)", "Frame rate (fps)"))
                         .font(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Picker(mobileActionLabel("帧率", "Frame rate"), selection: Binding(
                         get: { options.fps },
                         set: { applyFps($0) }

@@ -40,15 +40,15 @@ export function ControlCenterSheet({
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-handle" />
         <div className="sheet-header">
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>控制中心 · {peer.hostname}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>控制中心 · {peer.hostname}</div>
             <div style={{ fontSize: 11, color: "var(--text-2)" }}>
               {peer.os} · {options.resolution} · {options.fps}Hz
             </div>
           </div>
           <button
             className="secondary-btn"
-            style={{ color: "var(--danger)", borderColor: "var(--danger)", padding: "6px 10px" }}
+            style={{ color: "var(--danger)", borderColor: "var(--danger)", padding: "6px 10px", flexShrink: 0, whiteSpace: "nowrap" }}
             onClick={() => {
               onClose();
               onDisconnect();
@@ -220,7 +220,7 @@ export function FileTransferSheet({
         <div className="sheet-handle" />
         <div className="sheet-header">
           <div style={{ fontWeight: 700, fontSize: 15 }}>文件传输 · {peer.hostname}</div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, flexShrink: 0, alignItems: "center" }}>
             <input
               ref={inputRef}
               type="file"
@@ -234,7 +234,7 @@ export function FileTransferSheet({
                 e.target.value = "";
               }}
             />
-            <button className="primary-btn" style={{ width: "auto", padding: "6px 12px", fontSize: 12 }} onClick={() => inputRef.current?.click()}>
+            <button className="primary-btn" style={{ width: "auto", padding: "6px 12px", fontSize: 12, flexShrink: 0, whiteSpace: "nowrap" }} onClick={() => inputRef.current?.click()}>
               <Upload size={13} />
               <span>上传</span>
             </button>

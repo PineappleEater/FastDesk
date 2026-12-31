@@ -2886,7 +2886,11 @@ fun StreamScreen(
                 press = { vk, modifiers -> sendKeyTap(vk, modifiers) }, copy = { copySelection() }, paste = { paste() },
                 hide = { systemKeyboardActive = false }, tapSticky = { tapSticky(it) },
                 holdSticky = { setSticky(it, if (sticky[it] == StickyState.LOCKED) StickyState.OFF else StickyState.LOCKED) },
-                maxHeightDp = (aboveIme / density.density).coerceAtLeast(52f),
+                maxHeightDp = run {
+                    val aboveImeDp = aboveIme / density.density
+                    if (keysBeside) aboveImeDp.coerceAtLeast(40f)
+                    else (aboveImeDp - 58f).coerceAtLeast(52f).coerceAtMost(aboveImeDp.coerceAtLeast(40f))
+                },
                 modifier = Modifier.onSizeChanged { accessoryHeightPx = it.height }
             )
         }

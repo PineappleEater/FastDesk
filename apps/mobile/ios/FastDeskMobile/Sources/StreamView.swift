@@ -1756,12 +1756,23 @@ struct StreamView: View {
                 let openRight = (dock.bar.map { dock.panel.minX >= $0.minX }) ?? true
                 let panelRect: CGRect = {
                     guard showingTutorial else { return dock.panel }
-                    if landscape && size.width < 600 {
-                        return CGRect(x: dock.panel.minX, y: dock.panel.minY,
-                                      width: dock.panel.width, height: max(120, dock.panel.height - 58))
+                    if landscape {
+                        let leftCorr = dock.panel.minX - max(edges.leading, 8) - 16
+                        let rightCorr = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
+                        if max(leftCorr, rightCorr) < 120 {
+                            if dock.fold.map({ $0.minY >= dock.panel.maxY }) ?? false {
+                                let shift = min(54, max(0, dock.panel.height - 120))
+                                return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
+                                              width: dock.panel.width, height: max(120, dock.panel.height - shift))
+                            }
+                            return CGRect(x: dock.panel.minX, y: dock.panel.minY,
+                                          width: dock.panel.width, height: max(120, dock.panel.height - 58))
+                        }
+                        return dock.panel
                     }
-                    if !landscape && size.height < 580 {
-                        let shift = min(54, max(0, dock.panel.height - 120))
+                    let topClear = max(edges.top, 6) + 54
+                    if size.height < 580 || (panel == .controls && dock.panel.width < 320 && size.height < 760) {
+                        let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 120))
                         return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
                                       width: dock.panel.width, height: max(120, dock.panel.height - shift))
                     }

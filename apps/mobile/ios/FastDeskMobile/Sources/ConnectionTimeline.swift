@@ -108,7 +108,7 @@ private struct ConnectionRow: View {
                         Text(String(format: "%.3f", Double(event.ms) / 1000))
                             .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     }
-                    Text(text).font(.subheadline).lineLimit(history ? nil : 2)
+                    Text(text).font(.subheadline).lineLimit(history ? nil : 1).minimumScaleFactor(0.75)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -135,13 +135,16 @@ struct ConnectionTimeline: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var line: CGFloat = 35
+    @ScaledMetric(relativeTo: .headline) private var headReserve: CGFloat = 24
+    @ScaledMetric(relativeTo: .footnote) private var footReserve: CGFloat = 20
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 420
             let height = max(compact ? 34 : 46, line)
             let limit = proxy.size.width >= 640 && !compact ? 5 : 4
-            let reserve: CGFloat = proxy.size.height < 340 ? 200 : 144
+            let reserve: CGFloat = (compact ? 46 : 66) + headReserve + footReserve + (proxy.size.height < 340 ? 64 : 16)
             let count = min(limit, max(1, Int((proxy.size.height - reserve) / height)))
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 10) {

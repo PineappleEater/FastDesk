@@ -592,7 +592,7 @@ struct RemoteTutorialOverlay: View {
             let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
             let leftCorridor = dock.panel.minX - max(edges.leading, 8) - 16
             let rightCorridor = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
-            let bannerAtTop = !landscape
+            let bannerAtTop = !landscape || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? false)
             return AnyView(
                 VStack(spacing: 0) {
                     if !bannerAtTop { Spacer(minLength: 0) }

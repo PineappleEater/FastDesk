@@ -96,7 +96,7 @@ struct FileTransferSheet: View {
             }
             .modifier(BarSurface(on: !page))
 
-            if !page && !(typeSize.isAccessibilitySize && (verticalSizeClass == .compact || geo.size.height < 480)) {
+            if !page && geo.size.height >= 340 && !(typeSize.isAccessibilitySize && (verticalSizeClass == .compact || geo.size.height < 480)) {
                 // Quick upload action bar (Photos Album + iOS Files)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
