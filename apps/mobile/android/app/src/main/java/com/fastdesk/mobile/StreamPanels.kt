@@ -237,7 +237,8 @@ internal fun ControlPanel(
                         if (micActive) words("关闭", "Stop") else words("开启", "Start"),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -255,13 +256,20 @@ internal fun ControlPanel(
         ) {
             if (maxWidth < 210.dp) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        micIcon()
-                        micPill()
+                    if (maxWidth < 120.dp) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            micIcon()
+                            micPill()
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            micIcon()
+                            micPill()
+                        }
                     }
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -331,18 +339,28 @@ internal fun ControlPanel(
         { PanelTile(Icons.Outlined.ContentPaste, words("剪贴板", "Clipboard"), it) { open(StreamTool.CLIPBOARD) } },
         { PanelTile(Icons.Outlined.Memory, if (mac) words("活动监视器", "Activity Monitor") else words("任务管理器", "Task Manager"), it, onClick = tasks) }
     )
-    // Four equal columns when there is room, or two columns on compact panels / large font.
+    // Four equal columns when there is room, two on compact panels / large font, or one when ultra-narrow.
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val large = fontScale >= 1.4f || (maxWidth.value / fontScale.coerceAtLeast(1f)) < 260f
+        val effW = maxWidth.value / fontScale.coerceAtLeast(1f)
+        val singleCol = effW < 180f
+        val large = fontScale >= 1.4f || effW < 260f
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            tiles.chunked(if (large) 2 else 4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+            if (singleCol) {
+                tiles.forEach { it(Modifier.fillMaxWidth()) }
+            } else {
+                tiles.chunked(if (large) 2 else 4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+                }
             }
             val sleep: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.SLEEP.button, it) { power(PowerAction.SLEEP) } }
             val restart: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.RESTART.button, it) { power(PowerAction.RESTART) } }
             val end: @Composable (Modifier) -> Unit = { BottomButton(words("断开", "Disconnect"), it, red = true, onClick = disconnect) }
-            if (large) {
+            if (singleCol) {
+                sleep(Modifier.fillMaxWidth())
+                restart(Modifier.fillMaxWidth())
+                end(Modifier.fillMaxWidth())
+            } else if (large) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
                 end(Modifier.fillMaxWidth())
             } else {

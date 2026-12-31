@@ -79,7 +79,11 @@ internal fun Segments(labels: List<String>, selected: Int, modifier: Modifier = 
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val effW = maxWidth.value / fontScale.coerceAtLeast(1f)
-        val across = if (labels.size >= 3 && (fontScale >= 1.45f || effW < 235f)) (labels.size + 1) / 2 else labels.size
+        val across = when {
+            effW < 180f -> 1
+            labels.size >= 3 && (fontScale >= 1.45f || effW < 235f) -> (labels.size + 1) / 2
+            else -> labels.size
+        }
         Column(Modifier.fillMaxWidth().selectableGroup().clip(Corner.medium)
             .background(scheme.onSurface.copy(alpha = .08f)).padding(3.dp)) {
             labels.indices.chunked(across).forEach { row ->
