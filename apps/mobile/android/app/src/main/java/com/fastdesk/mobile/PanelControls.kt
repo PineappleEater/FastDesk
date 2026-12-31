@@ -158,9 +158,16 @@ internal fun PanelMenu(title: String, choices: List<String>, selected: Int, valu
         val rowContent: @Composable () -> Unit = {
             if (stacked) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                    Text(title, style = MaterialTheme.typography.bodyMedium)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text(
+                            value,
+                            Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = scheme.onSurfaceVariant,
+                            maxLines = if (maxWidth.value < 180f) 3 else 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
                         Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                     }
                 }

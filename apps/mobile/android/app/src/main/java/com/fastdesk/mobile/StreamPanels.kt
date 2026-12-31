@@ -275,17 +275,13 @@ internal fun ControlPanel(
                         Text(
                             if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
                             else words("接管电脑麦克风", "Use phone as computer mic"),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                         )
                         Text(
                             if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
                             else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
