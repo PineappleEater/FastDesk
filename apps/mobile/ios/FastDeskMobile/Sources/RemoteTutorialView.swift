@@ -559,8 +559,12 @@ struct RemoteTutorialOverlay: View {
 
         let targets = liveTargets(dock: dock, ctx: ctx, size: size, edges: edges)
         let arrowTargets = targets.filter { !$0.isCanvas && $0.showArrow }
+        let isOpenPanelStep = ctx.panel != nil && (
+            step == .modeTrackpadSwitch || step == .modeFullSwitch ||
+            step == .displayQuality || step == .displayFilter || step == .controlCenter
+        )
         var avoidRects = targets.map(\.rect)
-        if step == .modeTrackpadTry && landscape {
+        if landscape && (step == .modeTrackpadTry || isOpenPanelStep) {
             if let bar = dock.bar { avoidRects.append(bar) }
             if let fold = dock.fold { avoidRects.append(fold) }
         }
@@ -596,15 +600,21 @@ struct RemoteTutorialOverlay: View {
             }
             return cardRect
         }()
-        let openPanelOverlaps = ctx.panel != nil && targets.contains(where: { !$0.isCanvas && cardRect.intersects($0.rect) })
+        let openPanelOverlaps = ctx.panel != nil && (
+            targets.contains(where: { !$0.isCanvas && cardRect.intersects($0.rect) }) ||
+            (isOpenPanelStep && avoidRects.contains(where: { cardRect.intersects($0) }))
+        )
         if openPanelOverlaps && (
             step == .modeTrackpadSwitch || step == .modeFullSwitch ||
             step == .displayQuality || step == .displayFilter || step == .controlCenter
         ) {
             let copy = stepCopy(ctx: ctx, isLive: true)
             let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
-            let leftCorridor = dock.panel.minX - max(edges.leading, 8) - 16
-            let rightCorridor = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
+            let sideControls = [dock.bar, dock.fold].compactMap { $0 }
+            let leftEdge = ([dock.panel] + sideControls.filter { $0.maxX <= dock.panel.minX + 16 }).map(\.minX).min() ?? dock.panel.minX
+            let rightEdge = ([dock.panel] + sideControls.filter { $0.minX >= dock.panel.maxX - 16 }).map(\.maxX).max() ?? dock.panel.maxX
+            let leftCorridor = leftEdge - max(edges.leading, 8) - 16
+            let rightCorridor = size.width - max(edges.trailing, 8) - 16 - rightEdge
             let useSideBanner = hasBezels && max(leftCorridor, rightCorridor) >= 120
             let bannerAtTop = !hasBezels || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? true)
             return AnyView(
@@ -649,11 +659,11 @@ struct RemoteTutorialOverlay: View {
                     .padding(.vertical, 7)
                     .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .frame(maxWidth: useSideBanner ? max(leftCorridor, rightCorridor) : dock.panel.width)
-                    .padding(.leading, hasBezels ? max(edges.leading, 8) : 10)
-                    .padding(.trailing, hasBezels ? max(edges.trailing, 8) : 10)
+                    .padding(.leading, useSideBanner ? (leftCorridor >= rightCorridor ? max(edges.leading, 8) : 0) : dock.panel.minX)
+                    .padding(.trailing, useSideBanner ? (leftCorridor >= rightCorridor ? 0 : max(edges.trailing, 8)) : max(0, size.width - dock.panel.maxX))
                     .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
                     .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
-                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .center)
+                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .leading)
                     if bannerAtTop { Spacer(minLength: 0) }
                 }
                 .frame(width: size.width, height: size.height)

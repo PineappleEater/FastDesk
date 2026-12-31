@@ -1759,20 +1759,23 @@ struct StreamView: View {
                 let panelRect: CGRect = {
                     guard showingTutorial else { return dock.panel }
                     if dock.fold != nil {
-                        let leftCorr = dock.panel.minX - max(edges.leading, 8) - 16
-                        let rightCorr = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
+                        let sideControls = [dock.bar, dock.fold].compactMap { $0 }
+                        let leftEdge = ([dock.panel] + sideControls.filter { $0.maxX <= dock.panel.minX + 16 }).map(\.minX).min() ?? dock.panel.minX
+                        let rightEdge = ([dock.panel] + sideControls.filter { $0.minX >= dock.panel.maxX - 16 }).map(\.maxX).max() ?? dock.panel.maxX
+                        let leftCorr = leftEdge - max(edges.leading, 8) - 16
+                        let rightCorr = size.width - max(edges.trailing, 8) - 16 - rightEdge
                         if max(leftCorr, rightCorr) < 120 {
                             if dock.fold.map({ $0.minY >= dock.panel.maxY }) ?? false {
                                 let topClear = max(edges.top, 6) + 52
-                                let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 80))
+                                let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 44))
                                 return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
-                                              width: dock.panel.width, height: max(80, dock.panel.height - shift))
+                                              width: dock.panel.width, height: max(44, dock.panel.height - shift))
                             }
                             let botClear = max(edges.bottom, 6) + 50
                             let maxY = size.height - botClear
                             let trim = max(0, dock.panel.maxY - maxY)
                             return CGRect(x: dock.panel.minX, y: dock.panel.minY,
-                                          width: dock.panel.width, height: max(80, dock.panel.height - trim))
+                                          width: dock.panel.width, height: max(44, dock.panel.height - trim))
                         }
                         return dock.panel
                     }
