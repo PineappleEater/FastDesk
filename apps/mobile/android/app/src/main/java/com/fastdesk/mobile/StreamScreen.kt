@@ -2919,7 +2919,6 @@ fun StreamScreen(
                     val spanPx = (maxYPx - minYPx).coerceAtLeast(1f)
                     val baseYPx = minYPx + spanPx * micLandscapeYFraction
                     val clampedDeltaPx = (baseYPx + micDragDeltaPx).coerceIn(minYPx, maxYPx) - baseYPx
-                    val halfTouchPx = with(density) { 18.dp.toPx() }
                     val yDp = (baseYPx + clampedDeltaPx) / density.density
                     val micHitDp = 44f
                     val cutout = dock.cutoutRect
@@ -2940,20 +2939,27 @@ fun StreamScreen(
                         val r = Rect(leftInsetDp, cy - micHalfDp, leftInsetDp + micSizeDp, cy + micHalfDp)
                         return leftObstacles.none { it.overlaps(r) }
                     }
-                    val resolvedYDp = if (micClearAt(yDp)) {
+                    val clearYDp: Float? = if (micClearAt(yDp)) {
                         yDp
                     } else {
                         val edgeCandidates = leftObstacles.flatMap { listOf(it.bottom + 6f + micHalfDp, it.top - 6f - micHalfDp) }
                             .filter { it in minYDp..maxYDp && micClearAt(it) }
                         edgeCandidates.minByOrNull { abs(it - yDp) } ?: run {
                             val grid = generateSequence(minYDp) { it + 8f }.takeWhile { it <= maxYDp }.toList()
-                            grid.filter { micClearAt(it) }.minByOrNull { abs(it - yDp) } ?: yDp
+                            grid.filter { micClearAt(it) }.minByOrNull { abs(it - yDp) }
                         }
                     }
+                    // If the entire left bezel is vertically packed, dodge horizontally onto the inner canvas edge.
+                    val resolvedLeftDp = if (clearYDp != null) {
+                        leftInsetDp
+                    } else {
+                        maxOf(dock.leftBezel, leftObstacles.maxOfOrNull { it.right } ?: dock.leftBezel) + 4f
+                    }
+                    val resolvedYDp = clearYDp ?: yDp
                     Modifier
                         .align(AbsoluteAlignment.TopLeft)
                         .zIndex(25f)
-                        .absolutePadding(left = leftInsetDp.dp)
+                        .absolutePadding(left = resolvedLeftDp.dp)
                         .offset { IntOffset(0, ((resolvedYDp - micHalfDp) * density.density).toInt()) }
                         .pointerInput(rootSizePx.height) {
                             detectVerticalDragGestures(
