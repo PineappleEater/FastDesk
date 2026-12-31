@@ -825,7 +825,7 @@ private fun GuideCard(
 
     BoxWithConstraints(modifier) {
         val ultraShort = maxHeight < 155.dp
-        val outerScroll = maxHeight < 142.dp && fontScale >= 1.4f
+        val outerScroll = maxHeight < 142.dp
         Column(
             Modifier
                 .fillMaxWidth()

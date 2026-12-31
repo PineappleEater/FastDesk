@@ -201,19 +201,7 @@ internal fun ControlPanel(
     }
     if (core) {
         val red = Color(0xFFDB3630)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(Corner.medium)
-                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                .clickable(enabled = !micBusy, role = Role.Button) {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    toggleMic()
-                }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        val micIcon: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -233,23 +221,8 @@ internal fun ControlPanel(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
-                    else words("接管电脑麦克风", "Use phone as computer mic"),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
-                    else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        }
+        val micPill: @Composable () -> Unit = {
             if (micBusy) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
@@ -263,8 +236,76 @@ internal fun ControlPanel(
                     Text(
                         if (micActive) words("关闭", "Stop") else words("开启", "Start"),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface
+                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
                     )
+                }
+            }
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Corner.medium)
+                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable(enabled = !micBusy, role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    toggleMic()
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (maxWidth < 210.dp) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        micIcon()
+                        micPill()
+                    }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                            else words("接管电脑麦克风", "Use phone as computer mic"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                            else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    micIcon()
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                            else words("接管电脑麦克风", "Use phone as computer mic"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                            else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    micPill()
                 }
             }
         }
@@ -338,8 +379,6 @@ internal fun InputPanel(
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     if (mode != TouchControlMode.DIRECT_TOUCH) PointerSpeedRow(onChange = onPointerSpeed)
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
-    val cfg = LocalConfiguration.current
-    val twoCol = cfg.fontScale >= 1.4f || (cfg.screenWidthDp / cfg.fontScale.coerceAtLeast(1f)) < 260f
     var styles by remember { mutableStateOf(false) }
     val followTile: @Composable (Modifier) -> Unit = { m ->
         Box(m) {
@@ -358,19 +397,27 @@ internal fun InputPanel(
             }
         }
     }
-    if (twoCol) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val effW = maxWidth.value / fs
+        when {
+            effW < 180f -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                followTile(Modifier.fillMaxWidth())
+                PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.fillMaxWidth(), onClick = showGestures)
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
+            }
+            fs >= 1.4f || effW < 260f -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    followTile(Modifier.weight(1f))
+                    PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+                }
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
+            }
+            else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 followTile(Modifier.weight(1f))
                 PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
             }
-            PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
-        }
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            followTile(Modifier.weight(1f))
-            PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
-            PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
         }
     }
 }
@@ -626,10 +673,22 @@ internal fun DisplayPanel(
         }
     }
     ValueSlider(words("缩放", "Zoom"), String.format(java.util.Locale.ROOT, "%.1f×", zoom)) { spoken ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
-            Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.weight(1f))
-            IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth < 190.dp) {
+                Column(Modifier.fillMaxWidth()) {
+                    Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
+                        IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
+                    Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.weight(1f))
+                    IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+                }
+            }
         }
     }
     HorizontalDivider()
