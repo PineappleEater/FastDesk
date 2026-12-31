@@ -635,13 +635,15 @@ struct RemoteTutorialOverlay: View {
                     .padding(.vertical, 7)
                     .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .frame(maxWidth: landscape && max(leftCorridor, rightCorridor) >= 120 ? max(leftCorridor, rightCorridor) : dock.panel.width)
-                    .padding(.horizontal, landscape ? 8 : 10)
+                    .padding(.leading, landscape ? max(edges.leading, 8) : 10)
+                    .padding(.trailing, landscape ? max(edges.trailing, 8) : 10)
                     .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
                     .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
                     .frame(maxWidth: .infinity, alignment: (landscape && max(leftCorridor, rightCorridor) >= 120) ? (leftCorridor >= rightCorridor ? .leading : .trailing) : .center)
                     if bannerAtTop { Spacer(minLength: 0) }
                 }
                 .frame(width: size.width, height: size.height)
+                .allowsHitTesting(true)
             )
         }
         let arrows = arrowTargets.map {

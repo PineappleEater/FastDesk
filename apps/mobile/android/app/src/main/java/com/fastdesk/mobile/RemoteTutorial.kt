@@ -1191,8 +1191,7 @@ private fun PreviewInteractiveOverlay(
         Modifier
             .fillMaxSize()
             .background(Color(0xFF121419))
-            .displayCutoutPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
     ) {
         val wide = maxWidth > maxHeight && (maxWidth >= 520.dp || (maxHeight < 400.dp && maxWidth >= 440.dp))
         val maxW = maxWidth

@@ -9,6 +9,7 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
     var onPaste: (() -> Void)?
     var onStickyStatesChanged: ((StickyModifierStates) -> Void)?
     var onDismissKeyboard: (() -> Void)?
+    var onNeedsHeightReload: (() -> Void)?
 
     private enum Key: Equatable {
         case press(String, Int16, extended: Bool = false, modifiers: UInt8 = 0)
@@ -151,15 +152,19 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
             invalidateIntrinsicContentSize()
             rebuild()
             if window != nil {
-                // Ask owning first responder to re-measure accessory bar height without dismissing the keyboard.
+                // Ask owning first responder in the app window to re-measure accessory bar height without dismissing keyboard.
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.window != nil else { return }
+                    guard let self else { return }
                     var v: UIView? = self.superview
                     while let cur = v {
                         cur.setNeedsLayout()
                         v = cur.superview
                     }
-                    self.findFirstResponder(in: self.window)?.reloadInputViews()
+                    if let reload = self.onNeedsHeightReload {
+                        reload()
+                    } else {
+                        self.findFirstResponder(in: self.window)?.reloadInputViews()
+                    }
                 }
             }
         }
@@ -170,8 +175,14 @@ final class RemoteAccessoryToolbarView: UIInputView, UIGestureRecognizerDelegate
             narrowFn = nextNarrowFn
             height.constant = totalHeight
             invalidateIntrinsicContentSize()
+            setNeedsLayout()
             DispatchQueue.main.async { [weak self] in
-                self?.findFirstResponder(in: self?.window)?.reloadInputViews()
+                guard let self else { return }
+                if let reload = self.onNeedsHeightReload {
+                    reload()
+                } else {
+                    self.findFirstResponder(in: self.window)?.reloadInputViews()
+                }
             }
         }
         let width = (area.width - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns)

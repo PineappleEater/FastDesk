@@ -71,7 +71,8 @@ struct FileTransferSheet: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
             // Quick directory shortcuts
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -95,7 +96,7 @@ struct FileTransferSheet: View {
             }
             .modifier(BarSurface(on: !page))
 
-            if !page && !(verticalSizeClass == .compact && typeSize.isAccessibilitySize) {
+            if !page && !(typeSize.isAccessibilitySize && (verticalSizeClass == .compact || geo.size.height < 480)) {
                 // Quick upload action bar (Photos Album + iOS Files)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -259,6 +260,7 @@ struct FileTransferSheet: View {
             if let url = exportedURL {
                 ShareFileActivityView(fileURL: url)
             }
+        }
         }
     }
 

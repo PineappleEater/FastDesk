@@ -730,46 +730,56 @@ fun DeviceListScreen(
     if (pendingConnection == null && notice != null) {
         val isError = errorMsg != null
         val dismiss = { if (isError) errorMsg = null else infoMsg = null }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = dismiss
-                ),
-            contentAlignment = Alignment.Center
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = dismiss,
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .displayCutoutPadding()
-                    .padding(horizontal = 32.dp, vertical = 12.dp)
-                    .widthIn(max = 380.dp)
-                    .remoteSurface(Corner.large)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    if (isError) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
-                    contentDescription = null,
-                    tint = if (isError) Color(0xFFF59E0B) else Color(0xFF22C55E),
-                    modifier = Modifier.size(28.dp)
-                )
-                Text(
-                    if (isError) localizeStreamError(notice) else notice,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
-                )
-                Button(onClick = dismiss) {
-                    Text(words("知道了", "OK"))
+                        indication = null,
+                        onClick = dismiss
+                    )
+                                .statusBarsPadding()
+                                .navigationBarsPadding(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .displayCutoutPadding()
+                                    .padding(horizontal = 32.dp, vertical = 12.dp)
+                                    .widthIn(max = 380.dp)
+                                    .remoteSurface(Corner.large)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {}
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    if (isError) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (isError) Color(0xFFF59E0B) else Color(0xFF22C55E),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    if (isError) localizeStreamError(notice) else notice,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center
+                                )
+                    Button(onClick = dismiss) {
+                        Text(words("知道了", "OK"))
+                    }
                 }
             }
         }

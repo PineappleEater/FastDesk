@@ -335,7 +335,8 @@ struct DeviceListView: View {
             }
 
             if dynamicTypeSize.isAccessibilitySize {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8, alignment: .leading)], spacing: 4) {
+                let minCol: CGFloat = dynamicTypeSize >= .accessibility2 ? 220 : 128
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: minCol), spacing: 8, alignment: .leading)], spacing: 4) {
                     deviceUtilities(for: peer, expanded: true)
                 }
             } else {
@@ -353,9 +354,10 @@ struct DeviceListView: View {
     /// The dot says online. At the right, More stands above how the computer is reached.
     private func deviceHeader(for peer: PeerDevice) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: peer.osSymbolName).font(.title2)
+            Image(systemName: peer.osSymbolName)
+                .font(dynamicTypeSize.isAccessibilitySize ? .body : .title2)
                 .foregroundStyle(peer.online ? Color.accentColor : Color.secondary)
-                .frame(width: 28).accessibilityHidden(true)
+                .frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     OnlineDot(online: peer.online)

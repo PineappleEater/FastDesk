@@ -96,21 +96,35 @@ final class ConnectionTrace: ObservableObject {
 private struct ConnectionRow: View {
     let event: ConnectionEvent
     var history = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let (icon, text, detail) = event.label
-        HStack(spacing: 8) {
-            Text(String(format: "%.3f", Double(event.ms) / 1000))
-                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-            Text(icon).foregroundStyle(Color.accentColor)
-                .frame(width: 13)
-            Text(text).font(.subheadline).layoutPriority(1)
-            Spacer(minLength: 0)
-            // The exact video format is for the record, not for someone who waits.
-            Text(history || event.kind != "quality" ? detail : "").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(icon).foregroundStyle(Color.accentColor).frame(minWidth: 13)
+                        Text(String(format: "%.3f", Double(event.ms) / 1000))
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                    Text(text).font(.subheadline).lineLimit(history ? nil : 2)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text(String(format: "%.3f", Double(event.ms) / 1000))
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    Text(icon).foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 13)
+                    Text(text).font(.subheadline).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    // The exact video format is for the record, not for someone who waits.
+                    Text(history || event.kind != "quality" ? detail : "").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                }
+                .lineLimit(history ? nil : 1)
+                .minimumScaleFactor(0.8)
+            }
         }
-        .lineLimit(history ? nil : 1)
-        .minimumScaleFactor(0.8)
         .accessibilityElement(children: .combine)
     }
 }
@@ -127,7 +141,8 @@ struct ConnectionTimeline: View {
             let compact = proxy.size.height < 420
             let height = max(compact ? 34 : 46, line)
             let limit = proxy.size.width >= 640 && !compact ? 5 : 4
-            let count = min(limit, max(1, Int((proxy.size.height - 144) / height)))
+            let reserve: CGFloat = proxy.size.height < 340 ? 200 : 144
+            let count = min(limit, max(1, Int((proxy.size.height - reserve) / height)))
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 10) {
                     if reduceMotion {

@@ -165,12 +165,13 @@ struct ToolsPage: View {
                             PanelTile(icon: "arrow.clockwise", title: mobileActionLabel("重启", "Restart")) { asking = .reboot }
                         }
                     }
-                    .overlay(alignment: .bottomLeading) {
+                    if !notice.isEmpty {
                         Text(verbatim: notice).font(.footnote).foregroundStyle(.secondary)
-                            .opacity(notice.isEmpty ? 0 : 1).offset(y: 26)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 40)
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
                 .frame(maxWidth: 640).frame(maxWidth: .infinity)
                 .animation(.easeInOut(duration: 0.25), value: tunnel?.session_id)
                 .animation(.easeInOut(duration: 0.2), value: notice)

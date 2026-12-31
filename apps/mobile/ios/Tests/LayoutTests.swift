@@ -916,7 +916,7 @@ enum LayoutTests {
         // Explicit iPhone 12 (844x390, hr=47) & 12 mini (812x375, hr=50) notch clearance in Landscape-Right
         for (label, sz, depth, notchBand) in [
             ("iPhone 12", CGSize(width: 844, height: 390), CGFloat(47), CGRect(x: 797, y: 90.5, width: 47, height: 209)),
-            ("iPhone 12 mini", CGSize(width: 812, height: 375), CGFloat(50), CGRect(x: 762, y: 83, width: 50, height: 209)),
+            ("iPhone 12 mini", CGSize(width: 812, height: 375), CGFloat(50), CGRect(x: 762, y: 74.5, width: 50, height: 226)),
         ] {
             for mouseKey in [false, true] {
                 for folded in [false, true] {

@@ -10753,9 +10753,9 @@ fn clamp_main_window_to_monitor(win: &tauri::WebviewWindow, default_w: f64, defa
         };
         let nx = (wa_x + (wa_w - w) * 0.5).round() as i32;
         let ny = (wa_y + (wa_h - h) * 0.5).round() as i32;
-        let _ = win.set_min_size(Some(tauri::PhysicalSize::new(
-            min_w.round() as u32,
-            min_h.round() as u32,
+        let _ = win.set_min_size(Some(tauri::LogicalSize::new(
+            (min_w / sf).round(),
+            (min_h / sf).round(),
         )));
         let _ = win.set_position(tauri::PhysicalPosition::new(nx, ny));
         let _ = win.set_size(tauri::PhysicalSize::new(w.round() as u32, h.round() as u32));
@@ -11097,14 +11097,22 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    let st = window.state::<AppState>();
-                    if !st.exiting.load(Ordering::SeqCst) {
-                        // Hide to system tray (Windows右下角 / macOS菜单栏) so FastDesk stays
-                        // visibly running in background; tray menu "退出 FastDesk" fully stops it.
-                        api.prevent_close();
-                        let _ = window.hide();
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        let st = window.state::<AppState>();
+                        if !st.exiting.load(Ordering::SeqCst) {
+                            // Hide to system tray (Windows右下角 / macOS菜单栏) so FastDesk stays
+                            // visibly running in background; tray menu "退出 FastDesk" fully stops it.
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
                     }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            clamp_main_window_to_monitor(&wv, 1000.0, 700.0, false);
+                        }
+                    }
+                    _ => {}
                 }
             }
         })

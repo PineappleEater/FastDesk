@@ -1067,6 +1067,8 @@ export default function OrbView() {
       } else {
         setSubmenuSide(resolveSubmenuSide());
       }
+      const maxTop = Math.max(0, window.innerHeight - 56 - 148);
+      setSubmenuTop((prev) => (prev > maxTop ? maxTop : prev));
     };
     align();
     const observer = new ResizeObserver(align);

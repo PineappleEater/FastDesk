@@ -840,6 +840,9 @@ private final class RemoteKeyboardHostView: UIView {
         backgroundColor = .clear
         isUserInteractionEnabled = false
         textField.onComposing = { [weak accessoryBar] in accessoryBar?.showComposing($0) }
+        accessoryBar.onNeedsHeightReload = { [weak textField] in
+            textField?.reloadInputViews()
+        }
 
         hardwareCatcher.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         addSubview(hardwareCatcher)
@@ -2078,7 +2081,9 @@ struct StreamView: View {
                 .onChange(of: physicalWide) { _ in
                     rotationRequest &+= 1
                     localQuarterTurn = false
-                    dockedKeyboardInset = 0
+                    if !systemKeyboardActive {
+                        dockedKeyboardInset = 0
+                    }
                     releaseInputState()
                 }
                 .onChange(of: systemKeyboardActive) { active in
