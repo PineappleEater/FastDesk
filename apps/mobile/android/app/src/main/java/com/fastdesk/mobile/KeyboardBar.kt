@@ -94,7 +94,7 @@ internal fun KeyboardBar(
             val wide = maxWidth >= 720.dp
             val narrowFn = !wide && function && maxWidth < 380.dp
             // The last column belongs to the key that hides the keyboard.
-            val columns = if (wide) 15 else if (function) (if (narrowFn) 6 else 9) else if (maxWidth < 300.dp) 4 else 7
+            val columns = if (wide) 15 else if (maxWidth < 300.dp) 4 else if (function) (if (narrowFn) 6 else 9) else 7
             val rows = if (wide) 1 else ((page(function, wide).size + columns - 1) / columns)
             val naturalHideH = (minOf(rows, 3) * 40 + (minOf(rows, 3) - 1) * 5).dp
             val hideH = minOf(naturalHideH, (maxHeightDp - 12f).coerceAtLeast(28f).dp)

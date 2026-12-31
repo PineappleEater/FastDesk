@@ -284,16 +284,38 @@ internal fun MyDevicesDialog(devices: PersonalDevices, cfg: WorkspaceConfig) {
                 devices.view.rows("members").forEach { row ->
                     val p = row.getJSONObject("profile")
                     val id = row.getString("identity")
-                    Row {
-                        TextButton(modifier = Modifier.weight(1f), onClick = {
-                            note = p.optString("note"); group = p.optString("group")
-                            editing = if (editing == id) "" else id
-                        }) { Text(p.optString("note").ifBlank { p.getString("name") }) }
-                        TextButton(onClick = { act(row,"profile",JSONObject().put("favorite",!p.optBoolean("favorite"))) }) {
-                            Text(if (p.optBoolean("favorite")) "★" else "☆")
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stackMember = maxWidth < 260.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
+                        val nameBtn: @Composable (Modifier) -> Unit = { m ->
+                            TextButton(modifier = m, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp), onClick = {
+                                note = p.optString("note"); group = p.optString("group")
+                                editing = if (editing == id) "" else id
+                            }) { Text(p.optString("note").ifBlank { p.getString("name") }, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                         }
-                        if (!row.optBoolean("is_self")) TextButton(onClick = { confirm = id }) {
-                            Text(words("移除","Remove"), color = MaterialTheme.colorScheme.error)
+                        val favBtn: @Composable () -> Unit = {
+                            IconButton(modifier = Modifier.size(40.dp), onClick = { act(row,"profile",JSONObject().put("favorite",!p.optBoolean("favorite"))) }) {
+                                Text(if (p.optBoolean("favorite")) "★" else "☆")
+                            }
+                        }
+                        val removeBtn: @Composable () -> Unit = {
+                            if (!row.optBoolean("is_self")) TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), onClick = { confirm = id }) {
+                                Text(words("移除","Remove"), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        if (stackMember) {
+                            Column(Modifier.fillMaxWidth()) {
+                                nameBtn(Modifier.fillMaxWidth())
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    favBtn()
+                                    removeBtn()
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                nameBtn(Modifier.weight(1f))
+                                favBtn()
+                                removeBtn()
+                            }
                         }
                     }
                     if (editing == id) {

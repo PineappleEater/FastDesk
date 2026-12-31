@@ -95,8 +95,9 @@ struct FileTransferSheet: View {
                 .padding(.vertical, 10)
             }
             .modifier(BarSurface(on: !page))
+            .dynamicTypeSize(geo.size.height < 420 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
 
-            if !page && geo.size.height >= 340 && !(typeSize.isAccessibilitySize && (verticalSizeClass == .compact || geo.size.height < 480)) {
+            if !page && geo.size.height >= 340 && !typeSize.isAccessibilitySize {
                 // Quick upload action bar (Photos Album + iOS Files)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -268,6 +269,7 @@ struct FileTransferSheet: View {
         Button(title) {
             Task { await loadDir(path) }
         }
+        .font(.caption.weight(.medium))
         .mobileButton()
         .controlSize(.small)
         .tint(currentPath == path ? .accentColor : .secondary)

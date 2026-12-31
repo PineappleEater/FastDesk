@@ -372,6 +372,12 @@ select {
   min-width: 0;
 }
 
+@media (pointer: coarse) {
+  .field-input {
+    font-size: 16px;
+  }
+}
+
 .primary-btn {
   width: 100%;
   border: none;
@@ -501,6 +507,7 @@ select {
 /* ================= STREAM SIMULATOR ================= */
 
 .stream-root {
+  container-type: inline-size;
   position: relative;
   flex: 1;
   width: 100%;
@@ -585,6 +592,23 @@ select {
   .btn-row,
   .device-actions-row {
     grid-template-columns: 1fr;
+  }
+}
+
+@container (max-width: 400px) {
+  .stream-top-hud {
+    gap: 4px;
+    padding: 5px 6px;
+    border-radius: 18px;
+  }
+
+  .stream-top-hud .hud-icon-btn {
+    width: 24px;
+    height: 24px;
+  }
+
+  .stream-top-hud .hud-link-badge {
+    display: none;
   }
 }
 
@@ -732,6 +756,7 @@ select {
 .sheet-handle {
   width: 36px;
   height: 4px;
+  flex-shrink: 0;
   border-radius: 999px;
   background: var(--border-strong);
   margin: 0 auto 2px;

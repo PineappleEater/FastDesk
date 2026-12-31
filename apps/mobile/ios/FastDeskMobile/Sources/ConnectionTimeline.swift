@@ -104,7 +104,7 @@ private struct ConnectionRow: View {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(icon).foregroundStyle(Color.accentColor).frame(minWidth: 13)
+                        Text(icon).font(.caption).foregroundStyle(Color.accentColor).frame(minWidth: 13)
                         Text(String(format: "%.3f", Double(event.ms) / 1000))
                             .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     }
@@ -142,9 +142,9 @@ struct ConnectionTimeline: View {
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.height < 420
-            let height = max(compact ? 34 : 46, line)
+            let height = max(compact ? 34 : 46, typeSize.isAccessibilitySize ? line * 1.25 : line)
             let limit = proxy.size.width >= 640 && !compact ? 5 : 4
-            let reserve: CGFloat = (compact ? 46 : 66) + headReserve + footReserve + (proxy.size.height < 340 ? 64 : 16)
+            let reserve: CGFloat = (compact ? 46 : 66) + headReserve * 1.2 + footReserve * 1.2 + (proxy.size.height < 340 ? 64 : 16)
             let count = min(limit, max(1, Int((proxy.size.height - reserve) / height)))
             VStack(alignment: .leading, spacing: compact ? 6 : 10) {
                 HStack(spacing: 10) {
@@ -191,6 +191,7 @@ struct ConnectionTimeline: View {
             }
             .padding(.horizontal, proxy.size.width < 360 ? 12 : 18)
             .padding(.vertical, compact ? 12 : 16)
+            .frame(maxHeight: max(120, proxy.size.height - 8))
             .frame(maxWidth: limit == 5 ? 460 : 420)
             .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             .padding(.horizontal, 14)

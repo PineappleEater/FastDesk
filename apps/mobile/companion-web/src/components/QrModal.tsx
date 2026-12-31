@@ -110,7 +110,8 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
                   borderRadius: 9,
                   wordBreak: "break-all",
                   maxHeight: 58,
-                  overflow: "hidden",
+                  overflowY: "auto",
+                  flexShrink: 0,
                 }}
               >
                 {generatedUri}

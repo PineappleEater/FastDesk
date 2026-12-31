@@ -1060,25 +1060,35 @@ private fun PeerCard(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
-                    null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OnlineDot(peer.online)
-                        Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val routeText = if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else stringResource(R.string.mobile_device_offline)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stackRoute = maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.3f
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
+                        null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OnlineDot(peer.online)
+                            Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(if (peer.device_id.startsWith("qr-")) peer.os + " · " + stringResource(R.string.mobile_device_paired) else peer.os,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (stackRoute) {
+                            Text(routeText, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    Text(if (peer.device_id.startsWith("qr-")) peer.os + " · " + stringResource(R.string.mobile_device_paired) else peer.os,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    IconButton(onClick = onMore, modifier = Modifier.size(48.dp, 36.dp)) {
-                        Icon(Icons.Outlined.MoreHoriz, words("${peer.hostname} 的更多工具", "More tools for ${peer.hostname}"))
+                    Column(horizontalAlignment = Alignment.End) {
+                        IconButton(onClick = onMore, modifier = Modifier.size(48.dp, 36.dp)) {
+                            Icon(Icons.Outlined.MoreHoriz, words("${peer.hostname} 的更多工具", "More tools for ${peer.hostname}"))
+                        }
+                        if (!stackRoute) {
+                            Text(routeText, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    Text(if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else stringResource(R.string.mobile_device_offline),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (!peer.online && peer.macAddrs.isNotEmpty()) {

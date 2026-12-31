@@ -1182,6 +1182,7 @@ struct StreamView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var options = StreamSessionOptions.homeDefaults()
     @AppStorage("remote.touch.layout") private var savedTouchMode = TouchControlMode.directTouch.rawValue
@@ -1761,22 +1762,23 @@ struct StreamView: View {
                         let rightCorr = size.width - max(edges.trailing, 8) - 16 - dock.panel.maxX
                         if max(leftCorr, rightCorr) < 120 {
                             if dock.fold.map({ $0.minY >= dock.panel.maxY }) ?? false {
-                                let shift = min(54, max(0, dock.panel.height - 120))
+                                let topClear = max(edges.top, 6) + 52
+                                let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 80))
                                 return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
-                                              width: dock.panel.width, height: max(120, dock.panel.height - shift))
+                                              width: dock.panel.width, height: max(80, dock.panel.height - shift))
                             }
+                            let botClear = max(edges.bottom, 6) + 50
+                            let maxY = size.height - botClear
+                            let trim = max(0, dock.panel.maxY - maxY)
                             return CGRect(x: dock.panel.minX, y: dock.panel.minY,
-                                          width: dock.panel.width, height: max(120, dock.panel.height - 58))
+                                          width: dock.panel.width, height: max(80, dock.panel.height - trim))
                         }
                         return dock.panel
                     }
                     let topClear = max(edges.top, 6) + 54
-                    if size.height < 580 || (panel == .controls && dock.panel.width < 320 && size.height < 760) {
-                        let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 120))
-                        return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
-                                      width: dock.panel.width, height: max(120, dock.panel.height - shift))
-                    }
-                    return dock.panel
+                    let shift = min(max(0, topClear - dock.panel.minY), max(0, dock.panel.height - 120))
+                    return CGRect(x: dock.panel.minX, y: dock.panel.minY + shift,
+                                  width: dock.panel.width, height: max(120, dock.panel.height - shift))
                 }()
                 let displayMaxHeight = min(panelRect.height, landscape ? 440 : min(460, max(320, size.height * 0.54)))
                 PanelSurface(
@@ -2445,70 +2447,92 @@ struct StreamView: View {
         return GeometryReader { geo in
             ZStack {
                 Color.black.opacity(0.28).allowsHitTesting(false)
-                VStack(spacing: 12) {
-                    if streamEnded {
-                        ScrollView(.vertical, showsIndicators: true) {
-                            VStack(spacing: 10) {
-                                Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
-                                    .font(.title2)
-                                    .foregroundColor(.orange)
-                                Text(message)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .frame(maxHeight: max(80, geo.size.height - 180))
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 12) {
-                                Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                                       action: retryManually)
-                                .mobileButton(prominent: true)
-                                .controlSize(.small)
-                                .lineLimit(1)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 12) {
+                        if streamEnded {
+                            Image(systemName: takenOver == nil ? "exclamationmark.triangle.fill" : "rectangle.2.swap")
+                                .font(.title2)
+                                .foregroundColor(.orange)
+                            Text(message)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.center)
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(spacing: 8) {
+                                    Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                           action: retryManually)
+                                    .mobileButton(prominent: true)
+                                    .controlSize(.small)
+                                    .frame(maxWidth: .infinity)
 
-                                Button(mobileActionLabel("打开终端", "Open terminal")) {
-                                    tool = .terminal
-                                }
-                                .mobileButton()
-                                .tint(.primary)
-                                .controlSize(.small)
-                                .lineLimit(1)
-
-                                Button(mobileActionLabel("返回", "Back"), action: disconnect)
-                                .mobileButton()
-                                .tint(.primary)
-                                .controlSize(.small)
-                                .lineLimit(1)
-                            }
-                            VStack(spacing: 8) {
-                                Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
-                                       action: retryManually)
-                                .mobileButton(prominent: true)
-                                .controlSize(.small)
-                                .frame(maxWidth: .infinity)
-
-                                HStack(spacing: 8) {
                                     Button(mobileActionLabel("打开终端", "Open terminal")) {
                                         tool = .terminal
                                     }
                                     .mobileButton()
                                     .tint(.primary)
                                     .controlSize(.small)
+                                    .frame(maxWidth: .infinity)
 
                                     Button(mobileActionLabel("返回", "Back"), action: disconnect)
                                     .mobileButton()
                                     .tint(.primary)
                                     .controlSize(.small)
+                                    .frame(maxWidth: .infinity)
+                                }
+                            } else {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 12) {
+                                        Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                               action: retryManually)
+                                        .mobileButton(prominent: true)
+                                        .controlSize(.small)
+                                        .lineLimit(1)
+
+                                        Button(mobileActionLabel("打开终端", "Open terminal")) {
+                                            tool = .terminal
+                                        }
+                                        .mobileButton()
+                                        .tint(.primary)
+                                        .controlSize(.small)
+                                        .lineLimit(1)
+
+                                        Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                                        .mobileButton()
+                                        .tint(.primary)
+                                        .controlSize(.small)
+                                        .lineLimit(1)
+                                    }
+                                    VStack(spacing: 8) {
+                                        Button(takenOver == nil ? mobileActionLabel("重试连接", "Try again") : mobileActionLabel("接回", "Take back"),
+                                               action: retryManually)
+                                        .mobileButton(prominent: true)
+                                        .controlSize(.small)
+                                        .frame(maxWidth: .infinity)
+
+                                        HStack(spacing: 8) {
+                                            Button(mobileActionLabel("打开终端", "Open terminal")) {
+                                                tool = .terminal
+                                            }
+                                            .mobileButton()
+                                            .tint(.primary)
+                                            .controlSize(.small)
+
+                                            Button(mobileActionLabel("返回", "Back"), action: disconnect)
+                                            .mobileButton()
+                                            .tint(.primary)
+                                            .controlSize(.small)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 18)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 18)
-                .frame(maxWidth: 380, maxHeight: max(160, geo.size.height - 32))
+                .frame(maxWidth: 380, maxHeight: max(140, geo.size.height - 32))
+                .fixedSize(horizontal: false, vertical: true)
                 .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
                 .padding(.horizontal, 16)
             }
