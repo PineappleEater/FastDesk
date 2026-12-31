@@ -954,8 +954,15 @@ fun StreamScreen(
     // Before Android 11 a hidden status bar still reports its height. In a split window it stays.
     val statusBar = if (android.os.Build.VERSION.SDK_INT >= 30 || activity?.isInMultiWindowMode == true) WindowInsets.statusBars
         else WindowInsets(0)
+    val cfg = LocalConfiguration.current
+    val navHorizDp = with(density) { (nav.getLeft(density, LayoutDirection.Ltr) + nav.getRight(density, LayoutDirection.Ltr)).toDp().value }
+    val effWindowWDp = cfg.screenWidthDp - navHorizDp
+    val effWindowHDp = cfg.screenHeightDp - with(density) { (statusBar.getTop(density) + navSpace).toDp().value }
+    // Keep horizontal cutouts unconsumed only when DockLayout enters its side-bezel landscape mode.
+    val useBezelCutouts = effWindowWDp > effWindowHDp && effWindowWDp >= 480f
+    val safeCutout = if (useBezelCutouts) WindowInsets.displayCutout.only(WindowInsetsSides.Vertical) else WindowInsets.displayCutout
     val safeInsets = statusBar.only(WindowInsetsSides.Top)
-        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
+        .union(safeCutout)
         .union(nav.only(WindowInsetsSides.Horizontal))
         .union(WindowInsets(bottom = navSpace))
     val landscape = rootSizePx.width > rootSizePx.height && (rootSizePx.width / density.density) >= 480f
