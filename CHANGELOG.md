@@ -4,6 +4,15 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.35] - 2027-01-01
+
+### Fixed
+
+- **iOS & iPadOS**: Refined safe-area and notch/Dynamic Island clearance across compact phones (`iPhone SE`, `SE Zoom`, `12 mini`, `12 mini Zoom`), iPad multitasking windows (Slide Over, Split View, Stage Manager, upside-down orientation), and large Dynamic Type (`AX1–AX5`) in both English and Chinese. Kept interactive tutorial cards and banners clear of the dock, floating control tab, and camera cutouts across interior orb placements; capped header/footer scaling in the connection timeline; moved upload chrome and untruncated status messages into the scrollable file list on short windows; made the Files offline/retry view scrollable; and stacked device names above actions in **My devices** at accessibility text sizes.
+- **Android**: Added full `configChanges` handling to keep active sessions intact across folding, resizing, rotation, font scale, locale, and RTL changes; aligned horizontal cutout consumption across API `<35` and API `35+` edge-to-edge windows; added 2D obstacle-aware placement for the landscape microphone indicator around tall camera cutouts and left-bezel buttons; improved compact tutorial card typography, filter scrolling, and gap-aware banner clearance; added single-column narrow panel layouts and full text wrapping so privacy modes, microphone controls, and frame rate labels stay legible; and ensured all confirmation dialogs scroll cleanly on short screens at large font sizes.
+- **Desktop (macOS & Windows)**: Lowered minimum console window size to `600×500`, clamped main, Mini, and auxiliary windows to the active monitor work area across DPI and scale-factor changes, fixed fullscreen capsule layout collapse on narrower displays, and improved responsive breakpoints for sidebars, modals, port-forward panels, and menus.
+- **Companion Web**: Enabled pinch-zoom and `viewport-fit=cover`, adopted `100dvh` with safe-area insets, raised touch input text to `16px` to prevent unwanted zoom, and added container-responsive HUD and shortcut grid layouts.
+
 ## [0.3.34] - 2026-12-31
 
 ### Changed
