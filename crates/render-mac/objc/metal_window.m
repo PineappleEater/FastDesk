@@ -2323,6 +2323,28 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     });
 }
 
+static NSRect fd_clamp_window_frame(NSRect desired, NSScreen *scr, CGFloat minW, CGFloat minH) {
+    NSScreen *target = scr ?: [NSScreen mainScreen];
+    if (!target) return desired;
+    NSRect vis = target.visibleFrame;
+    if (vis.size.width < 100.0 || vis.size.height < 100.0) return desired;
+    CGFloat maxW = MIN(vis.size.width, MAX(MIN(minW, vis.size.width), floor(vis.size.width * 0.92)));
+    CGFloat maxH = MIN(vis.size.height, MAX(MIN(minH, vis.size.height), floor(vis.size.height * 0.92)));
+    CGFloat w = MIN(MAX(desired.size.width, MIN(minW, vis.size.width)), maxW);
+    CGFloat h = MIN(MAX(desired.size.height, MIN(minH, vis.size.height)), maxH);
+    CGFloat x = desired.origin.x;
+    CGFloat y = desired.origin.y;
+    if (x < vis.origin.x || x + w > NSMaxX(vis)) {
+        x = round(vis.origin.x + (vis.size.width - w) * 0.5);
+    }
+    if (y < vis.origin.y || y + h > NSMaxY(vis)) {
+        y = round(vis.origin.y + (vis.size.height - h) * 0.5);
+    }
+    x = MAX(vis.origin.x, MIN(x, NSMaxX(vis) - w));
+    y = MAX(vis.origin.y, MIN(y, NSMaxY(vis) - h));
+    return NSMakeRect(round(x), round(y), round(w), round(h));
+}
+
 - (NSRect)computeOrbFrame {
     if (!_streamWindow) return NSZeroRect;
     NSRect screenFrame = _streamWindow.frame;
@@ -2345,12 +2367,31 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         return NSMakeRect(round(screenFrame.origin.x), fsTop - roundedH, round(screenFrame.size.width), roundedH);
     } else {
         NSScreen *scr = _streamWindow.screen ?: [NSScreen mainScreen];
-        CGFloat maxScrH = scr ? MAX(480.0, scr.visibleFrame.size.height - 24.0) : 720.0;
         BOOL expandH = _menuExpanded || _tooltipExpanded;
-        CGFloat h = expandH ? MIN(MAX(kTopBarHeight, _overlayHeight), maxScrH) : kTopBarHeight;
+        CGFloat topY = NSMaxY(screenFrame);
+        CGFloat visMinY = scr ? NSMinY(scr.visibleFrame) : 0.0;
+        CGFloat visMaxY = scr ? NSMaxY(scr.visibleFrame) : topY;
+        CGFloat visMaxH = scr ? MAX(260.0, scr.visibleFrame.size.height - 16.0) : 720.0;
+        CGFloat availBelow = topY - visMinY - 8.0;
+        CGFloat h = kTopBarHeight;
+        CGFloat y = topY - h;
+        if (expandH) {
+            CGFloat targetH = MIN(MAX(kTopBarHeight, _overlayHeight), visMaxH);
+            if (_overlayHeight < 200.0) {
+                // Keep hover tooltips and slim banners strictly anchored at topY (zero flicker).
+                h = MIN(targetH, MAX(kTopBarHeight, availBelow));
+                y = topY - h;
+            } else {
+                // Ensure explicit Control Center menus always get >= 240pt scrollable height even near Dock.
+                h = MIN(targetH, MAX(240.0, availBelow));
+                y = MAX(visMinY + 8.0, topY - h);
+                if (scr && y + h > visMaxY) {
+                    y = MAX(visMinY, visMaxY - h);
+                }
+            }
+        }
         CGFloat x = screenFrame.origin.x + 74.0;
         CGFloat w = MAX(320.0, screenFrame.size.width - 74.0);
-        CGFloat y = screenFrame.origin.y + screenFrame.size.height - h;
         return NSMakeRect(round(x), round(y), round(w), round(h));
     }
 }
@@ -2495,10 +2536,12 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
     if (_miniMode && _streamWindow.frame.size.width > 560.0) {
         _savedNormalFrame = _streamWindow.frame;
         NSRect cur = _streamWindow.frame;
-        targetFrame = NSMakeRect(cur.origin.x, NSMaxY(cur) - 340.0, 520.0, 340.0);
+        targetFrame = fd_clamp_window_frame(NSMakeRect(cur.origin.x, NSMaxY(cur) - 340.0, 520.0, 340.0),
+                                            _streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
         animateResize = YES;
     } else if (!_miniMode && _savedNormalFrame.size.width > 100.0 && _streamWindow.frame.size.width <= 560.0) {
-        targetFrame = _savedNormalFrame;
+        targetFrame = fd_clamp_window_frame(_savedNormalFrame,
+                                            _streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
         animateResize = YES;
     }
     if (animateResize) {
@@ -2664,9 +2707,11 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
         [self notifyOrbStateFullscreen:NO visible:YES force:YES];
         [self restorePresentationOptionsAsync];
 
-        NSRect targetRect = (_savedWindowedFrame.size.width > 100.0)
+        NSScreen *exitScr = win.screen ?: [NSScreen mainScreen];
+        NSRect rawTargetRect = (_savedWindowedFrame.size.width > 100.0)
             ? _savedWindowedFrame
             : NSMakeRect(120, 100, 1280, 820);
+        NSRect targetRect = fd_clamp_window_frame(rawTargetRect, exitScr, 520.0, 340.0);
 
         __weak FastDeskWindowController *weakSelf = self;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
@@ -2697,7 +2742,8 @@ static void fd_apply_window_appearance(NSWindow *win, int mode, BOOL isStreamWin
             if (s->_pendingMiniAfterFsExit && s->_miniMode) {
                 s->_pendingMiniAfterFsExit = NO;
                 s->_savedNormalFrame = targetRect;
-                NSRect miniRect = NSMakeRect(targetRect.origin.x, NSMaxY(targetRect) - 340.0, 520.0, 340.0);
+                NSRect rawMiniRect = NSMakeRect(targetRect.origin.x, NSMaxY(targetRect) - 340.0, 520.0, 340.0);
+                NSRect miniRect = fd_clamp_window_frame(rawMiniRect, w.screen ?: [NSScreen mainScreen], 520.0, 340.0);
                 [w setFrame:miniRect display:YES animate:NO];
             } else {
                 s->_pendingMiniAfterFsExit = NO;
@@ -3040,11 +3086,18 @@ void *fastdesk_mac_open_stream(const char *title,
         BOOL bgProbe = fd_is_background_accessory_mode();
         ctrl->_backgroundProbeMode = bgProbe;
 
-        NSRect rect = NSMakeRect(0, 0, MAX(860.0, width), MAX(540.0, height));
+        NSScreen *openScr = [NSScreen mainScreen];
+        NSRect desiredRect = NSMakeRect(0, 0, MAX(860.0, width), MAX(540.0, height));
+        NSRect clampedFrame = fd_clamp_window_frame(desiredRect, openScr, 520.0, 340.0);
+        if (openScr) {
+            NSRect vis = openScr.visibleFrame;
+            clampedFrame.origin.x = round(vis.origin.x + (vis.size.width - clampedFrame.size.width) * 0.5);
+            clampedFrame.origin.y = round(vis.origin.y + (vis.size.height - clampedFrame.size.height) * 0.5);
+        }
         NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
                                  NSWindowStyleMaskFullSizeContentView;
-        FastDeskStreamWindow *win = [[FastDeskStreamWindow alloc] initWithContentRect:rect
+        FastDeskStreamWindow *win = [[FastDeskStreamWindow alloc] initWithContentRect:clampedFrame
                                                                         styleMask:mask
                                                                           backing:NSBackingStoreBuffered
                                                                             defer:NO];
@@ -3062,7 +3115,7 @@ void *fastdesk_mac_open_stream(const char *title,
             ? (NSWindowCollectionBehaviorFullScreenNone | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle)
             : NSWindowCollectionBehaviorFullScreenNone;
         win.delegate = ctrl;
-        [win center];
+        [win setFrame:fd_clamp_window_frame(win.frame, openScr, 520.0, 340.0) display:NO animate:NO];
 
         NSButton *zoomBtn = [win standardWindowButton:NSWindowZoomButton];
         if (zoomBtn) {
@@ -3162,9 +3215,9 @@ void fastdesk_mac_resize_orb(void *handle, bool expanded, double width, double h
     FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
     fd_run_on_main(^{
         if (ctrl->_closingAnimated || atomic_load(&ctrl->_closeRequested)) return;
-        if (expanded && height <= 96.0) {
+        if (expanded && height <= 120.0) {
             ctrl->_tooltipExpanded = YES;
-            ctrl->_overlayHeight = (height > kTopBarHeight ? height : 84.0);
+            ctrl->_overlayHeight = (height > kTopBarHeight ? height : 108.0);
             [ctrl cancelFsHideTimer];
             ctrl->_fsTopBarVisible = YES;
             [ctrl layoutViews];
@@ -3412,10 +3465,12 @@ void fastdesk_mac_set_window_options(void *handle,
                 ctrl->_savedNormalFrame = ctrl->_streamWindow.frame;
                 NSRect cur = ctrl->_streamWindow.frame;
                 CGFloat topY = NSMaxY(cur);
-                targetFrame = NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0);
+                targetFrame = fd_clamp_window_frame(NSMakeRect(cur.origin.x, topY - 340.0, 520.0, 340.0),
+                                                    ctrl->_streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
                 animateResize = YES;
             } else if (!ctrl->_miniMode && oldMini && ctrl->_savedNormalFrame.size.width > 100.0) {
-                targetFrame = ctrl->_savedNormalFrame;
+                targetFrame = fd_clamp_window_frame(ctrl->_savedNormalFrame,
+                                                    ctrl->_streamWindow.screen ?: [NSScreen mainScreen], 520.0, 340.0);
                 animateResize = YES;
             }
             if (animateResize) {
@@ -3503,6 +3558,37 @@ void fastdesk_mac_get_main_screen_pixels(int *out_w, int *out_h) {
         work();
     } else {
         dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    if (out_w) *out_w = pw;
+    if (out_h) *out_h = ph;
+}
+
+void fastdesk_mac_get_window_screen_pixels(void *handle, int *out_w, int *out_h) {
+    __block int pw = 0;
+    __block int ph = 0;
+    if (handle) {
+        FastDeskWindowController *ctrl = (__bridge FastDeskWindowController *)handle;
+        void (^work)(void) = ^{
+            NSScreen *scr = (ctrl->_streamWindow ? ctrl->_streamWindow.screen : nil) ?: [NSScreen mainScreen];
+            if (scr) {
+                CGFloat s = scr.backingScaleFactor ?: 2.0;
+                CGFloat notchTop = 0.0;
+                if (@available(macOS 12.0, *)) {
+                    notchTop = scr.safeAreaInsets.top;
+                }
+                pw = (((int)llround(scr.frame.size.width * s)) / 2) * 2;
+                ph = (((int)llround((scr.frame.size.height - notchTop) * s)) / 2) * 2;
+            }
+        };
+        if ([NSThread isMainThread]) {
+            work();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), work);
+        }
+    }
+    if (pw < 640 || ph < 480) {
+        fastdesk_mac_get_main_screen_pixels(out_w, out_h);
+        return;
     }
     if (out_w) *out_w = pw;
     if (out_h) *out_h = ph;

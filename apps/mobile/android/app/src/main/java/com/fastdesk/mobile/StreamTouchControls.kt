@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.SwipeVertical
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +93,7 @@ internal fun TrackpadControls(
         val bloomMid = if (onLightGray) scheme.onSurface.copy(alpha = 0.08f * glowAlpha) else Color.White.copy(alpha = 0.20f * glowAlpha)
         val bloomCore = if (onLightGray) accent.copy(alpha = 0.32f * glowAlpha) else Color.White.copy(alpha = 0.70f * glowAlpha)
         val bloomInner = if (onLightGray) accent.copy(alpha = 0.12f * glowAlpha) else Color(0xFFADE0FF).copy(alpha = 0.28f * glowAlpha)
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         Row(slot.glass(Corner.large).clip(Corner.large)) {
             Column(Modifier.weight(1f).fillMaxHeight().onGloballyPositioned { onAnchor("pad.surface", it) }) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -173,6 +175,7 @@ internal fun TrackpadControls(
                     tint = scheme.onSurfaceVariant.copy(alpha = if (stripActive) 0.35f else 0.80f)
                 )
             }
+        }
         }
     }
 }

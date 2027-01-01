@@ -80,11 +80,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -359,6 +361,7 @@ fun StreamScreen(
     peer: PeerDevice,
     tunnel: TunnelConnectResp,
     trace: ConnectionTrace,
+    onDarkBarsChanged: (Boolean) -> Unit = {},
     onDisconnect: () -> Unit
 ) = key(tunnel.session_id) {
     val context = LocalContext.current
@@ -369,10 +372,10 @@ fun StreamScreen(
 
     var fitWindow by remember { mutableStateOf(prefs.getBoolean("remote.fitWindow", true)) }
     var backdrop by remember { mutableStateOf(StreamBackdrop.saved(prefs)) }
+    val isPhone = LocalConfiguration.current.smallestScreenWidthDp < 600
     var options by remember {
         val saved = prefs.getInt("remote.touch.layout", TouchControlMode.DIRECT_TOUCH.code)
         val (preset, migratedHighFps) = StreamPreset.fromSaved(prefs.getString("remote.quality", null))
-        val isPhone = context.resources.configuration.smallestScreenWidthDp < 600
         val base = StreamSessionOptions(
             touchMode = TouchControlMode.entries.firstOrNull { it.code == saved } ?: TouchControlMode.DIRECT_TOUCH,
             displayMode = if (fitWindow) DisplayModeOption.SUPER_SCREEN else DisplayModeOption.PHYSICAL,
@@ -449,6 +452,7 @@ fun StreamScreen(
     var tutorialDragToken by remember { mutableIntStateOf(0) }
     var tutorialFilterToken by remember { mutableIntStateOf(0) }
     var tutorialScrollToFilterToken by remember { mutableIntStateOf(0) }
+    var tutorialBannerClearanceDp by remember { mutableFloatStateOf(0f) }
     var tutorialKeyboardToken by remember { mutableIntStateOf(0) }
     var tutorialThreeFingerToken by remember { mutableIntStateOf(0) }
     var tutorialLeftHeld by remember { mutableStateOf(false) }
@@ -755,7 +759,7 @@ fun StreamScreen(
             panY = it.pan_y
         }
         inputDispatcher.sendEvents(events.filter { it.kind != "viewport_changed" })
-        if (showTutorial) {
+        if (showTutorial && !showTerminal) {
             for (ev in events) {
                 when (ev.kind) {
                     "mouse_button" -> {
@@ -950,29 +954,46 @@ fun StreamScreen(
     // Before Android 11 a hidden status bar still reports its height. In a split window it stays.
     val statusBar = if (android.os.Build.VERSION.SDK_INT >= 30 || activity?.isInMultiWindowMode == true) WindowInsets.statusBars
         else WindowInsets(0)
+    val cfg = LocalConfiguration.current
+    val navHorizDp = with(density) { (nav.getLeft(density, LayoutDirection.Ltr) + nav.getRight(density, LayoutDirection.Ltr)).toDp().value }
+    // On API 35+ edge-to-edge, Configuration screenWidthDp/screenHeightDp include system bars;
+    // on API < 35 they already exclude navigation and visible status bars.
+    val effWindowWDp = if (Build.VERSION.SDK_INT >= 35) cfg.screenWidthDp - navHorizDp else cfg.screenWidthDp.toFloat()
+    val effWindowHDp = if (Build.VERSION.SDK_INT >= 35) {
+        cfg.screenHeightDp - with(density) { (statusBar.getTop(density) + navSpace).toDp().value }
+    } else {
+        cfg.screenHeightDp.toFloat()
+    }
+    // Keep horizontal cutouts unconsumed only when DockLayout enters its side-bezel landscape mode.
+    val useBezelCutouts = effWindowWDp > effWindowHDp && effWindowWDp >= 480f
+    val safeCutout = if (useBezelCutouts) WindowInsets.displayCutout.only(WindowInsetsSides.Vertical) else WindowInsets.displayCutout
     val safeInsets = statusBar.only(WindowInsetsSides.Top)
-        .union(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
+        .union(safeCutout)
         .union(nav.only(WindowInsetsSides.Horizontal))
         .union(WindowInsets(bottom = navSpace))
-    val landscape = rootSizePx.width > rootSizePx.height
+    val landscape = rootSizePx.width > rootSizePx.height && (rootSizePx.width / density.density) >= 480f
     val separate = options.touchMode == TouchControlMode.TRACKPAD_RELATIVE
     val excludedCutout = WindowInsets.displayCutout.exclude(safeInsets)
     val housingLeft = with(density) { excludedCutout.getLeft(density, LayoutDirection.Ltr).toDp().value }
     val housingRight = with(density) { excludedCutout.getRight(density, LayoutDirection.Ltr).toDp().value }
     val rootView = LocalView.current
-    val (cutoutTopDp, cutoutBottomDp) = remember(rootSizePx, housingLeft, housingRight, rootView) {
+    val safeTopPx = safeInsets.getTop(density)
+    val safeLeftPx = safeInsets.getLeft(density, LayoutDirection.Ltr)
+    val (cutoutTopDp, cutoutBottomDp) = remember(rootSizePx, density.density, safeTopPx, safeLeftPx, housingLeft, housingRight, rootView) {
         if (Build.VERSION.SDK_INT >= 28 && (housingLeft > 0f || housingRight > 0f)) {
             val rects = rootView.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
             val loc = IntArray(2)
-            rootView.getLocationOnScreen(loc)
+            rootView.getLocationInWindow(loc)
+            val originX = loc[0] + safeLeftPx
+            val originY = loc[1] + safeTopPx
             val band = rects.firstOrNull { r ->
-                val relLeft = r.left - loc[0]
-                val relRight = r.right - loc[0]
+                val relLeft = r.left - originX
+                val relRight = r.right - originX
                 (housingLeft > 0f && relLeft <= (housingLeft * density.density + 4f)) ||
                     (housingRight > 0f && relRight >= (rootSizePx.width - housingRight * density.density - 4f))
             }
             if (band != null) {
-                ((band.top - loc[1]).toFloat() / density.density) to ((band.bottom - loc[1]).toFloat() / density.density)
+                ((band.top - originY).toFloat() / density.density) to ((band.bottom - originY).toFloat() / density.density)
             } else null to null
         } else null to null
     }
@@ -1807,15 +1828,28 @@ fun StreamScreen(
     val safeIme = WindowInsets.ime.exclude(safeInsets).getBottom(density)
     val keyboardVisible = systemKeyboardActive && !showTerminal
     val typing = keyboardVisible && safeIme > 0
-    val dock = dockFor(dockFolded, keyboardVisible)
+    val canShowAllDisplays = pictureReady && streamGeneration != 0L && isCoreEngine && liveLinkMode != "guest" &&
+        (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
+    SideEffect {
+        onDarkBarsChanged(backdrop == StreamBackdrop.BLACK || showTerminal)
+    }
+    val dock = dockFor(
+        folded = dockFolded,
+        typing = keyboardVisible,
+        showAllDisplays = canShowAllDisplays && panel == null && !keyboardVisible,
+        avoidTopTrailing = !landscape && micActive
+    )
     // A landscape keyboard can leave a small phone little more than the height of the keys.
     // They then stand beside the picture instead of under it.
     val aboveIme = (rootSizePx.height - safeIme).coerceAtLeast(1)
-    val keysBeside = typing && landscape && aboveIme / density.density in 100f..190f
+    val keysBeside = typing && landscape && aboveIme / density.density <= 190f
     val keysWidth = with(density) { if (keysBeside) minOf(rootSizePx.width * 0.5f, 360.dp.toPx()).roundToInt() else rootSizePx.width }
+    val hlPx = with(density) { housingLeft.dp.roundToPx() }
+    val hrPx = with(density) { housingRight.dp.roundToPx() }
+    val barLift = (navBottom - navSpace - safeIme).coerceAtLeast(0)
     val canvas = if (keyboardVisible) {
-        if (keysBeside) android.graphics.Rect(0, 0, rootSizePx.width - keysWidth, aboveIme)
-        else android.graphics.Rect(0, 0, rootSizePx.width, (aboveIme - accessoryHeightPx).coerceAtLeast(1))
+        if (keysBeside) android.graphics.Rect(hlPx, 0, (rootSizePx.width - hrPx - keysWidth).coerceAtLeast(hlPx + 1), aboveIme)
+        else android.graphics.Rect(hlPx, 0, (rootSizePx.width - hrPx).coerceAtLeast(hlPx + 1), (aboveIme - accessoryHeightPx - barLift).coerceAtLeast(1))
     } else dock.canvas.toPixels(density.density)
     val inputWidth = canvas.width()
     val inputHeight = canvas.height()
@@ -2832,7 +2866,10 @@ fun StreamScreen(
             terminal = { showTerminal = true }, back = onDisconnect)
 
         if (controlsReady && peer.isWindows() && streamStatus?.desktopState == "lock_screen") {
-            Box(Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }).fillMaxWidth().padding(top = 8.dp),
+            val clearSpanDp = with(density) { rootSizePx.width.toDp().value } - 212f
+            val estUnlockDp = 162f * density.fontScale.coerceAtLeast(1f)
+            val topShift = if (!landscape && (canShowAllDisplays || micActive) && clearSpanDp < estUnlockDp) 62.dp else 8.dp
+            Box(Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = with(density) { canvas.left.toDp() }, right = with(density) { (rootSizePx.width.toFloat() - canvas.right).coerceAtLeast(0f).toDp() }).fillMaxWidth().padding(top = topShift),
                 contentAlignment = Alignment.TopCenter) {
                 Row(Modifier.remoteSurface(CircleShape).clickable(role = Role.Button) { unlock(askAgain = false) }
                     .heightIn(min = 48.dp).padding(horizontal = 18.dp),
@@ -2850,7 +2887,12 @@ fun StreamScreen(
             visible = keyboardVisible,
             enter = fadeIn(tween(140)) + slideInVertically(tween(160)) { it / 2 },
             exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
-            modifier = Modifier.align(AbsoluteAlignment.BottomRight).width(with(density) { keysWidth.toDp() }).navigationBarsPadding().imePadding()
+            modifier = Modifier
+                .align(AbsoluteAlignment.BottomRight)
+                .windowInsetsPadding(WindowInsets.displayCutout.only(if (keysBeside) WindowInsetsSides.Right else WindowInsetsSides.Horizontal))
+                .width(with(density) { keysWidth.toDp() })
+                .navigationBarsPadding()
+                .imePadding()
         ) {
             KeyboardBar(
                 mac = peer.isMacOs(), sticky = sticky,
@@ -2858,6 +2900,11 @@ fun StreamScreen(
                 press = { vk, modifiers -> sendKeyTap(vk, modifiers) }, copy = { copySelection() }, paste = { paste() },
                 hide = { systemKeyboardActive = false }, tapSticky = { tapSticky(it) },
                 holdSticky = { setSticky(it, if (sticky[it] == StickyState.LOCKED) StickyState.OFF else StickyState.LOCKED) },
+                maxHeightDp = run {
+                    val aboveImeDp = aboveIme / density.density
+                    if (keysBeside) aboveImeDp.coerceAtLeast(40f)
+                    else (aboveImeDp - 58f).coerceAtLeast(52f).coerceAtMost(aboveImeDp.coerceAtLeast(40f))
+                },
                 modifier = Modifier.onSizeChanged { accessoryHeightPx = it.height }
             )
         }
@@ -2872,20 +2919,56 @@ fun StreamScreen(
                     val spanPx = (maxYPx - minYPx).coerceAtLeast(1f)
                     val baseYPx = minYPx + spanPx * micLandscapeYFraction
                     val clampedDeltaPx = (baseYPx + micDragDeltaPx).coerceIn(minYPx, maxYPx) - baseYPx
-                    val halfTouchPx = with(density) { 18.dp.toPx() }
                     val yDp = (baseYPx + clampedDeltaPx) / density.density
-                    val rootHeightDp = rootSizePx.height / density.density
-                    val nearLeftHousing = housingLeft > 16f && abs(yDp - rootHeightDp * 0.5f) < rootHeightDp * 0.24f
+                    val micHitDp = 44f
+                    val cutout = dock.cutoutRect
+                    val nearLeftHousing = cutout != null && cutout.left < (rootSizePx.width / density.density) * 0.5f &&
+                        (yDp + micHitDp * 0.5f) >= cutout.top && (yDp - micHitDp * 0.5f) <= cutout.bottom
                     val leftInsetDp = when {
-                        nearLeftHousing -> housingLeft + 4f
-                        dock.leftBezel >= 40f -> maxOf(4f, (dock.leftBezel - 36f) / 2f)
-                        else -> 6f
+                        nearLeftHousing && cutout != null -> cutout.right + 4f
+                        dock.leftBezel >= 44f -> maxOf(4f, (dock.leftBezel - micHitDp) / 2f)
+                        else -> 8f
                     }
+                    val micSizeDp = 36f
+                    val micHalfDp = micSizeDp * 0.5f
+                    val rootWDp = rootSizePx.width / density.density
+                    val minYDp = minYPx / density.density
+                    val maxYDp = maxYPx / density.density
+                    val allObstacles = listOfNotNull(dock.rotateKey, dock.keyboardKey, dock.bar, dock.fold, dock.allDisplays, dock.cutoutRect)
+                    fun micClearAt(lx: Float, cy: Float): Boolean {
+                        if (lx < 4f || lx + micSizeDp > rootWDp - 4f) return false
+                        val r = Rect(lx, cy - micHalfDp, lx + micSizeDp, cy + micHalfDp)
+                        return allObstacles.none { it.overlaps(r) }
+                    }
+                    fun bestYForColumn(lx: Float): Float? {
+                        if (micClearAt(lx, yDp)) return yDp
+                        val colObs = allObstacles.filter { it.left < lx + micSizeDp + 2f && it.right > lx - 2f }
+                        val edgeCandidates = colObs.flatMap { obs ->
+                            listOf(
+                                obs.bottom + 4f + micHalfDp,
+                                obs.top - 4f - micHalfDp,
+                                obs.bottom + 0.5f + micHalfDp,
+                                obs.top - 0.5f - micHalfDp
+                            )
+                        }.filter { it in minYDp..maxYDp && micClearAt(lx, it) }
+                        if (edgeCandidates.isNotEmpty()) return edgeCandidates.minByOrNull { abs(it - yDp) }
+                        val grid = generateSequence(minYDp) { it + 4f }.takeWhile { it <= maxYDp }.toList()
+                        return grid.filter { micClearAt(lx, it) }.minByOrNull { abs(it - yDp) }
+                    }
+                    val innerLeftDp = maxOf(
+                        dock.leftBezel,
+                        allObstacles.filter { it.left < dock.leftBezel + 4f }.maxOfOrNull { it.right } ?: dock.leftBezel
+                    ) + 4f
+                    val pastKeyboardDp = dock.keyboardKey?.takeIf { it.left < rootWDp * 0.5f }?.right?.plus(4f) ?: innerLeftDp
+                    val columns = listOf(leftInsetDp, innerLeftDp, pastKeyboardDp, dock.canvas.left + 8f).distinct()
+                    val placement = columns.firstNotNullOfOrNull { lx -> bestYForColumn(lx)?.let { lx to it } }
+                    val resolvedLeftDp = placement?.first ?: pastKeyboardDp
+                    val resolvedYDp = placement?.second ?: yDp
                     Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = leftInsetDp.dp)
-                        .offset { IntOffset(0, (baseYPx - halfTouchPx).toInt()) }
-                        .graphicsLayer { translationY = clampedDeltaPx }
+                        .align(AbsoluteAlignment.TopLeft)
+                        .zIndex(25f)
+                        .absolutePadding(left = resolvedLeftDp.dp)
+                        .offset { IntOffset(0, ((resolvedYDp - micHalfDp) * density.density).toInt()) }
                         .pointerInput(rootSizePx.height) {
                             detectVerticalDragGestures(
                                 onDragEnd = {
@@ -2904,9 +2987,9 @@ fun StreamScreen(
                         }
                 } else {
                     Modifier
-                        .align(Alignment.TopEnd)
+                        .align(AbsoluteAlignment.TopRight)
                         .statusBarsPadding()
-                        .padding(top = 8.dp, end = 10.dp)
+                        .absolutePadding(top = 8.dp, right = 10.dp)
                 }
                 Box(
                     modifier = micBadgeModifier
@@ -2938,25 +3021,13 @@ fun StreamScreen(
                     }
                 }
             }
-            val canShowAllDisplays = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
-                (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
-            val allDisplaysButtonRect = if (canShowAllDisplays && panel == null && !keyboardVisible) {
-                dockFor(
-                    folded = dockFolded,
-                    typing = keyboardVisible,
-                    showAllDisplays = true,
-                    avoidTopTrailing = !landscape && micActive
-                ).allDisplays
-            } else {
-                null
-            }
-            val allDisplaysRect = if (overview == null) allDisplaysButtonRect else null
+            val allDisplaysRect = if (overview == null) dock.allDisplays else null
             allDisplaysRect?.let { all ->
                 val label = words("全部显示器", "All displays")
                 Box(
                     modifier = Modifier
                         .align(AbsoluteAlignment.TopLeft)
-                        .offset(x = all.left.dp, y = all.top.dp)
+                        .absoluteOffset(x = all.left.dp, y = all.top.dp)
                         .size(all.width.dp, all.height.dp)
                         .zIndex(20f)
                         .onGloballyPositioned { recordAnchor("dock.allDisplays", it) }
@@ -3008,7 +3079,7 @@ fun StreamScreen(
                     Box(
                         modifier = Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = rotX, y = rotY)
+                            .absoluteOffset(x = rotX, y = rotY)
                             .size(rot.width.dp, rot.height.dp)
                             .zIndex(20f)
                             .onGloballyPositioned { recordAnchor("dock.rotate", it) }
@@ -3043,7 +3114,7 @@ fun StreamScreen(
                     Box(
                         modifier = Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = kbX, y = kbY)
+                            .absoluteOffset(x = kbX, y = kbY)
                             .size(kb.width.dp, kb.height.dp)
                             .zIndex(20f)
                             .onGloballyPositioned { recordAnchor("dock.keyboard", it) }
@@ -3064,8 +3135,13 @@ fun StreamScreen(
                     }
                 }
             }
-            val expandedDock = dockFor(folded = false, typing = keyboardVisible)
-            StreamControls(
+            val expandedDock = dockFor(
+                folded = false,
+                typing = keyboardVisible,
+                showAllDisplays = canShowAllDisplays && panel == null && !keyboardVisible,
+                avoidTopTrailing = !landscape && micActive
+            )
+            if (overview == null) StreamControls(
                 dock = dock,
                 expandedDock = expandedDock,
                 avoidRects = listOfNotNull(allDisplaysRect, dock.rotateKey),
@@ -3126,6 +3202,7 @@ fun StreamScreen(
                     prefs.edit().putBoolean("remote.dock.folded", dockFolded).apply()
                 },
                 displayScrollToken = tutorialScrollToFilterToken,
+                bottomContentPaddingDp = if (showTutorial && !showTerminal && panel != null) tutorialBannerClearanceDp else 0f,
                 onAnchor = { key, coords -> recordAnchor(key, coords) }
             ) { kind ->
                 when (kind) {
@@ -3223,7 +3300,7 @@ fun StreamScreen(
     LaunchedEffect(systemKeyboardActive) {
         if (showTutorial && systemKeyboardActive) tutorialKeyboardToken += 1
     }
-    if (showTutorial) {
+    if (showTutorial && !showTerminal) {
         val showAllForTutorial = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
             (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
         val tutorialDock = dockFor(dockFolded, keyboardVisible, showAllDisplays = showAllForTutorial, avoidTopTrailing = !landscape && micActive)
@@ -3232,6 +3309,7 @@ fun StreamScreen(
             RemoteTutorialOverlay(
                 liveDock = tutorialDock,
                 landscape = landscape,
+                bottomInsetDp = indicator,
                 liveContext = TutorialLiveContext(
                     panel = panel,
                     touchMode = options.touchMode,
@@ -3261,9 +3339,11 @@ fun StreamScreen(
                     options = options.copy(touchMode = mode)
                     prefs.edit().putInt("remote.touch.layout", mode.code).apply()
                 },
+                onBannerBottomClearance = { tutorialBannerClearanceDp = it },
                 onFinish = {
                     tutorialCompleted = true
                     tutorialScrollToFilterToken = 0
+                    tutorialBannerClearanceDp = 0f
                     showTutorial = false
                     prefs.edit().putBoolean(RemoteTutorialPrefs.KEY_COMPLETED, true).apply()
                 }
@@ -3367,8 +3447,11 @@ private fun BoxScope.ReconnectingBar(cancel: () -> Unit) {
         ) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             Text(if (NetworkChangeNotifications.online) words("正在重新连接", "Reconnecting") else words("没有网络", "No network"),
-                Modifier.padding(start = 10.dp, end = 4.dp), style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface)
+                Modifier.weight(1f, fill = false).padding(start = 10.dp, end = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             IconButton(onClick = { NetworkChangeNotifications.nudges.incrementAndGet() }) {
                 Icon(Icons.Outlined.Refresh, words("立即重试", "Try now"), tint = MaterialTheme.colorScheme.onSurface)
             }
@@ -3400,7 +3483,11 @@ private fun BoxScope.StreamEnded(status: StreamStatusResp?, retry: () -> Unit, t
             Text(message,
                 color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Button(onClick = retry) {
                     Text(if (takenOver != null) words("接回", "Take back") else words("重试连接", "Try again"))
                 }
@@ -3518,6 +3605,7 @@ private fun BoxScope.StreamControls(
     keyboard: () -> Unit,
     fold: () -> Unit,
     displayScrollToken: Int = 0,
+    bottomContentPaddingDp: Float = 0f,
     onAnchor: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     content: @Composable (StreamPanel) -> Unit
 ) {
@@ -3731,6 +3819,7 @@ private fun BoxScope.StreamControls(
                 PanelSurface(
                     kind.title,
                     scrollToEndToken = if (kind == StreamPanel.DISPLAY) displayScrollToken else 0,
+                    bottomClearanceDp = bottomContentPaddingDp,
                     modifier = (if (kind == StreamPanel.DISPLAY) Modifier.heightIn(max = displayMaxHeightDp.dp) else Modifier)
                         .onGloballyPositioned { onAnchor("panel.open", it) }
                 ) {

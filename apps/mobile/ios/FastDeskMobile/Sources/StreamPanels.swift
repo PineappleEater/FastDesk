@@ -19,7 +19,7 @@ struct StreamDock: View {
         Group {
             if landscape {
                 VStack(spacing: 0) { dockItems }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
             } else {
                 HStack(spacing: 0) { dockItems }
                     .padding(.horizontal, 4)
@@ -190,6 +190,7 @@ struct PanelTile: View {
     let title: String
     var on = false
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button {
@@ -198,7 +199,7 @@ struct PanelTile: View {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 22)
-                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.caption).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.7).multilineTextAlignment(.center)
             }
             .foregroundStyle(on ? Color.white : Color.primary)
             .padding(.horizontal, 4)
@@ -218,27 +219,39 @@ private struct PanelMenu<Value: Hashable>: View {
     let value: String
     @Binding var selection: Value
     let choices: [(Value, String)]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(title)
-            Spacer(minLength: 0)
-            Menu {
-                Picker(title, selection: $selection) {
-                    ForEach(choices, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(verbatim: value).monospacedDigit().lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption)
-                }
-                .foregroundStyle(.secondary)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+        let menu = Menu {
+            Picker(title, selection: $selection) {
+                ForEach(choices, id: \.0) { Text(verbatim: $0.1).tag($0.0) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(value)
+        } label: {
+            HStack(spacing: 6) {
+                Text(verbatim: value).monospacedDigit().lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    menu
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text(title)
+                    Spacer(minLength: 0)
+                    menu
+                }
+            }
         }
         .font(.subheadline)
     }
@@ -294,9 +307,11 @@ struct ControlPanel: View {
     let power: (PowerAction) -> Void
     let disconnect: () -> Void
     let notice: (String) -> Void
+    var panelWidth: CGFloat = 360
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let compact = typeSize >= .xxLarge || panelWidth < 310
         VStack(spacing: 14) {
             VStack(spacing: 2) {
                 Text(peer.hostname).font(.headline).lineLimit(1)
@@ -305,29 +320,49 @@ struct ControlPanel: View {
             }
             .accessibilityElement(children: .combine)
             if let line {
-                Picker(mobileActionLabel("线路", "Route"), selection: Binding(get: { line.line }, set: pick)) {
+                let picker = Picker(mobileActionLabel("线路", "Route"), selection: Binding(get: { line.line }, set: pick)) {
                     ForEach(StreamLine.choices(addresses: peer.direct_addrs)) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
                 .accessibilityIdentifier("stream.line")
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mobileActionLabel("线路", "Route")).font(.subheadline)
+                        picker.pickerStyle(.menu)
+                    }
+                } else if compact {
+                    HStack {
+                        Text(mobileActionLabel("线路", "Route")).font(.subheadline)
+                        Spacer()
+                        picker.pickerStyle(.menu)
+                    }
+                } else {
+                    picker.pickerStyle(.segmented)
+                }
             }
             if core {
                 micRow
             }
-            // One grid of four columns, so the row at the bottom lines up with the tiles.
-            let large = typeSize.isAccessibilitySize
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                if large {
-                    GridRow { privacy; phoneSound }
-                    GridRow { computerSound; lock }
-                    GridRow { terminal; files }
-                    GridRow { clipboard; tasks }
-                    GridRow { sleep; restart }
-                    GridRow { end.gridCellColumns(2) }
-                } else {
-                    GridRow { privacy; phoneSound; computerSound; lock }
-                    GridRow { terminal; files; clipboard; tasks }
-                    GridRow { sleep; end.gridCellColumns(2); restart }
+            // One grid of four columns, two under large text / narrow panels, or single column at AX3+ narrow.
+            if typeSize >= .accessibility3 && panelWidth < 340 {
+                VStack(spacing: 8) {
+                    privacy; phoneSound; computerSound; lock
+                    terminal; files; clipboard; tasks
+                    sleep; restart; end
+                }
+            } else {
+                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                    if compact {
+                        GridRow { privacy; phoneSound }
+                        GridRow { computerSound; lock }
+                        GridRow { terminal; files }
+                        GridRow { clipboard; tasks }
+                        GridRow { sleep; restart }
+                        GridRow { end.gridCellColumns(2) }
+                    } else {
+                        GridRow { privacy; phoneSound; computerSound; lock }
+                        GridRow { terminal; files; clipboard; tasks }
+                        GridRow { sleep; end.gridCellColumns(2); restart }
+                    }
                 }
             }
         }
@@ -338,47 +373,70 @@ struct ControlPanel: View {
     }
 
     private var micRow: some View {
-        Button {
+        let stackMic = typeSize.isAccessibilitySize || panelWidth < 310
+        let micIcon = ZStack {
+            Circle()
+                .fill(micActive ? Color.red : Color.primary.opacity(0.10))
+                .frame(width: 36, height: 36)
+                .scaleEffect(micActive ? 1.0 + CGFloat(micLevel) * 0.14 : 1.0)
+                .animation(.easeOut(duration: 0.1), value: micLevel)
+            Image(systemName: micActive ? "mic.fill" : "mic")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(micActive ? Color.white : Color.primary)
+        }
+        let micText = VStack(alignment: .leading, spacing: 2) {
+            Text(micActive
+                 ? mobileActionLabel("正在接管电脑麦克风", "Using phone as computer mic")
+                 : mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+            Text(micActive
+                 ? (micDevice.isEmpty
+                    ? mobileActionLabel("点击关闭并恢复原麦克风", "Tap to stop and restore")
+                    : micDevice)
+                 : mobileActionLabel("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        let micAction: some View = Group {
+            if micBusy {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(micActive ? mobileActionLabel("关闭", "Stop") : mobileActionLabel("开启", "Start"))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(micActive ? Color.white : Color.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(micActive ? Color.red : Color.primary.opacity(0.10), in: Capsule())
+            }
+        }
+        return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             toggleMic()
         } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(micActive ? Color.red : Color.primary.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                        .scaleEffect(micActive ? 1.0 + CGFloat(micLevel) * 0.14 : 1.0)
-                        .animation(.easeOut(duration: 0.1), value: micLevel)
-                    Image(systemName: micActive ? "mic.fill" : "mic")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(micActive ? Color.white : Color.primary)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(micActive
-                         ? mobileActionLabel("正在接管电脑麦克风", "Using phone as computer mic")
-                         : mobileActionLabel("接管电脑麦克风", "Use phone as computer mic"))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(micActive
-                         ? (micDevice.isEmpty
-                            ? mobileActionLabel("点击关闭并恢复原麦克风", "Tap to stop and restore")
-                            : micDevice)
-                         : mobileActionLabel("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                if micBusy {
-                    ProgressView().controlSize(.small)
+            Group {
+                if stackMic {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 10) {
+                            micIcon
+                            micText
+                        }
+                        HStack {
+                            Spacer(minLength: 0)
+                            micAction
+                        }
+                    }
                 } else {
-                    Text(micActive ? mobileActionLabel("关闭", "Stop") : mobileActionLabel("开启", "Start"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(micActive ? Color.white : Color.primary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(micActive ? Color.red : Color.primary.opacity(0.10), in: Capsule())
+                    HStack(spacing: 12) {
+                        micIcon
+                        micText
+                        Spacer(minLength: 4)
+                        micAction
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -552,6 +610,7 @@ struct UnlockSheet: View {
     var refused = false
     let submit: (_ password: String, _ save: Bool) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var save = true
     @FocusState private var typing: Bool
@@ -586,7 +645,7 @@ struct UnlockSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .onAppear { typing = true }
     }
 
@@ -606,40 +665,65 @@ struct InputPanel: View {
     @Binding var zoomScale: Double
     let showGestures: () -> Void
     let showTutorial: () -> Void
+    var panelWidth: CGFloat = 360
     @AppStorage(TapMagnet.key) private var magnet = true
     @AppStorage(AutoFocus.followKey) private var follow = true
     @AppStorage(AutoFocus.followStyleKey) private var followStyle = FollowStyle.always
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let compact = typeSize >= .xxLarge || panelWidth < 310
         VStack(spacing: 14) {
-            Picker(mobileActionLabel("操作方式", "Input mode"), selection: $mode) {
+            let modePicker = Picker(mobileActionLabel("操作方式", "Input mode"), selection: $mode) {
                 ForEach(TouchControlMode.allCases, id: \.rawValue) { mode in
                     Text(mode.name(landscape: landscape)).tag(mode)
                 }
             }
-            .pickerStyle(.segmented)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mobileActionLabel("操作方式", "Input mode")).font(.subheadline)
+                    modePicker.pickerStyle(.menu)
+                }
+            } else if compact {
+                HStack {
+                    Text(mobileActionLabel("操作方式", "Input mode")).font(.subheadline)
+                    Spacer()
+                    modePicker.pickerStyle(.menu)
+                }
+            } else {
+                modePicker.pickerStyle(.segmented)
+            }
             if mode != .directTouch { PointerSpeedRow() }
             ScrollSpeedRow(mode: mode).id(mode)
             zoomWhileWorking
-            VStack(spacing: 8) {
-                HStack(spacing: 8) {
+            if typeSize >= .accessibility3 && panelWidth < 340 {
+                VStack(spacing: 8) {
                     PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
-                        .contextMenu {
-                            ForEach(FollowStyle.allCases, id: \.self) { style in
-                                Button {
-                                    followStyle = style
-                                    follow = true
-                                } label: {
-                                    if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
-                                    Text(style.detail)
-                                }
-                            }
-                        }
                     PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
-                }
-                HStack(spacing: 8) {
                     PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
                     PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        PanelTile(icon: "cursorarrow.motionlines", title: follow ? followStyle.title : mobileActionLabel("跟随鼠标", "Follow the mouse"), on: follow) { follow.toggle() }
+                            .contextMenu {
+                                ForEach(FollowStyle.allCases, id: \.self) { style in
+                                    Button {
+                                        followStyle = style
+                                        follow = true
+                                    } label: {
+                                        if follow && followStyle == style { Label(style.title, systemImage: "checkmark") } else { Text(style.title) }
+                                        Text(style.detail)
+                                    }
+                                }
+                            }
+                        PanelTile(icon: "scope", title: mobileActionLabel("吸附小按钮", "Reach small buttons"), on: magnet) { magnet.toggle() }
+                    }
+                    HStack(spacing: 8) {
+                        PanelTile(icon: "hand.draw", title: mobileActionLabel("手势说明", "Gestures"), action: showGestures)
+                        PanelTile(icon: "sparkles", title: mobileActionLabel("使用教程", "Tutorial"), action: showTutorial)
+                    }
                 }
             }
         }
@@ -762,6 +846,8 @@ struct DisplayPanel: View {
     let fill: () -> Void
     let showAll: () -> Void
     let select: (RemoteDisplayInfo) -> Void
+    var panelWidth: CGFloat = 360
+    @Environment(\.dynamicTypeSize) private var typeSize
     let restart: () -> Void
     let notice: (String) -> Void
     @State private var scales: [UInt32] = [100, 125, 150, 175, 200]
@@ -788,21 +874,47 @@ struct DisplayPanel: View {
             if let displays = snapshot?.displays, !displays.isEmpty { cards(displays) }
             VStack(spacing: 10) {
                 if supportsVirtual {
-                    Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
+                    let shapePicker = Picker(mobileActionLabel("画面比例", "Picture shape"), selection: Binding(get: { canFit && fitWindow }, set: fit)) {
                         Text(mobileActionLabel("适应\(deviceWord)", "Fit \(deviceWord)")).tag(true)
                         Text(mobileActionLabel("原始比例", "Original")).tag(false)
                     }
-                    .pickerStyle(.segmented)
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mobileActionLabel("画面比例", "Picture shape")).font(.subheadline)
+                            shapePicker.pickerStyle(.menu)
+                        }
+                    } else if typeSize >= .xxLarge || panelWidth < 310 {
+                        HStack {
+                            Text(mobileActionLabel("画面比例", "Picture shape")).font(.subheadline)
+                            Spacer()
+                            shapePicker.pickerStyle(.menu)
+                        }
+                    } else {
+                        shapePicker.pickerStyle(.segmented)
+                    }
                 }
-                Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
+                let presetPicker = Picker(mobileActionLabel("画质", "Quality"), selection: $options.preset) {
                     ForEach(StreamPreset.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
                 .onChange(of: options.preset, perform: apply)
-                HStack(spacing: 12) {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(mobileActionLabel("画质", "Quality")).font(.subheadline)
+                        presetPicker.pickerStyle(.menu)
+                    }
+                } else if typeSize >= .xxLarge || panelWidth < 310 {
+                    HStack {
+                        Text(mobileActionLabel("画质", "Quality")).font(.subheadline)
+                        Spacer()
+                        presetPicker.pickerStyle(.menu)
+                    }
+                } else {
+                    presetPicker.pickerStyle(.segmented)
+                }
+                VStack(alignment: .leading, spacing: 6) {
                     Text(mobileActionLabel("帧率 (fps)", "Frame rate (fps)"))
                         .font(.subheadline)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Picker(mobileActionLabel("帧率", "Frame rate"), selection: Binding(
                         get: { options.fps },
                         set: { applyFps($0) }
@@ -943,10 +1055,12 @@ struct DisplayPanel: View {
                 .background(Color.primary.opacity(0.08), in: shape)
                 .overlay { if active { shape.strokeBorder(Color.accentColor, lineWidth: 2) } }
             Text(name).font(.caption.weight(active ? .semibold : .regular))
+                .multilineTextAlignment(.center)
             Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .lineLimit(1)
-        .frame(width: 112)
+        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+        .frame(minWidth: 112, maxWidth: typeSize.isAccessibilitySize ? 180 : 112)
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

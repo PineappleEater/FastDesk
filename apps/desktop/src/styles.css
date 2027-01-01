@@ -1397,7 +1397,7 @@ select {
 /* ================= SLIDE-OVER DRAWERS (SETTINGS / FILES / CLIPBOARD / PORT) ================= */
 
 .fd-drawer-mask {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: var(--scrim);
   z-index: 40;
@@ -1905,12 +1905,13 @@ select {
 }
 
 .fd-modal-mask {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: var(--scrim);
   z-index: 50;
   display: grid;
   place-items: center;
+  padding: 12px;
   animation: modalMaskIn 180ms var(--ease-out);
 }
 
@@ -1920,7 +1921,10 @@ select {
 }
 
 .fd-modal {
-  width: 356px;
+  width: min(356px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   padding: 16px 20px;
   border-radius: var(--panel-radius);
   background: var(--bg-surface);
@@ -1995,7 +1999,7 @@ select {
 .stream-topbar.fs-capsule {
   height: 38px;
   width: fit-content;
-  max-width: min(1180px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   margin: 0;
   padding: 0 6px 0 16px;
   gap: 8px;
@@ -2170,6 +2174,10 @@ select {
   position: relative;
   z-index: 3;
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
@@ -2211,6 +2219,8 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .topbar-mon-strip {
@@ -2314,7 +2324,7 @@ select {
 }
 
 /* Keep every connected display accessible when the overlay itself is narrow. */
-@media (max-width: 1040px) {
+@media (max-width: 1200px) {
   .topbar-mon-strip .topbar-mon-lg-tabs {
     display: none;
   }
@@ -2705,6 +2715,10 @@ select {
 
 .cc-menu {
   width: 232px;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100vh - 52px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: var(--radius-modal);
   background: var(--glass-bg);
@@ -2722,9 +2736,9 @@ select {
 .cc-submenu {
   position: absolute;
   right: calc(100% + 8px);
-  top: var(--sub-top, 0px);
+  top: clamp(0px, var(--sub-top, 0px), max(0px, 100vh - 180px));
   width: 264px;
-  max-height: calc(100vh - 56px - var(--sub-top, 0px));
+  max-height: calc(100vh - 56px - clamp(0px, var(--sub-top, 0px), max(0px, 100vh - 180px)));
   overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
@@ -2791,6 +2805,7 @@ select {
 
 @media (max-width: 640px) {
   .stream-topbar:has(.topbar-mon-strip) .topbar-route-label { display: none; }
+  .stream-topbar.fs-capsule:has(.topbar-mon-strip) .topbar-rtt-slot { display: none; }
 }
 
 @media (max-width: 410px) {
@@ -2833,11 +2848,37 @@ select {
 
 .cc-menu {
     width: 204px;
+    max-width: calc(100vw - 20px);
   }
 
   .cc-submenu {
-    width: 218px;
+    width: min(218px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
     right: calc(100% + 6px);
+  }
+
+  .cc-submenu .lg-tab-btn {
+    padding: 0 1px;
+    font-size: var(--fs-xs);
+  }
+
+  .cc-disp-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cc-pro-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+
+  .cc-pro-select {
+    width: 100%;
+  }
+
+  .cc-smooth-stats {
+    grid-template-columns: 1fr;
   }
 }
 
@@ -3458,7 +3499,7 @@ select {
   --trace-blue: var(--accent);
   display: flex;
   flex-direction: column;
-  width: min(420px, calc(100% - 40px));
+  width: min(420px, calc(100cqw - 24px));
   max-height: calc(100cqh - 24px);
   border-radius: var(--panel-radius);
   padding: 16px 20px 10px;
@@ -3568,12 +3609,13 @@ select {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-modal);
   padding: 16px 20px;
-  width: min(520px, 90vw);
+  width: min(520px, calc(100vw - 24px));
   max-height: 78vh;
+  overflow-y: auto;
   margin: auto;
 }
 .fd-trace-dialog::backdrop { background: rgba(0,0,0,.4); }
-.fd-trace-dialog > div:first-child { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.fd-trace-dialog > div:first-child { position: sticky; top: 0; z-index: 2; background: var(--bg-surface); display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; margin-bottom: 4px; }
 .fd-trace-log .fd-trace-row { min-height: 32px; font-size: var(--fs-md); }
 .fd-trace-log .fd-trace-row :is(span,code) { white-space: normal; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
@@ -3596,7 +3638,7 @@ select {
   position: relative;
   min-width: 0;
   max-width: 54%;
-  flex-shrink: 0;
+  flex: 0 1 auto;
   display: inline-flex;
   align-items: center;
   -webkit-app-region: no-drag;
@@ -3627,19 +3669,109 @@ select {
   text-overflow: ellipsis;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .fd-header-actions {
     gap: 4px;
+  }
+
+  .fd-header-title {
+    min-width: 0;
+  }
+
+  .fd-header .fd-link-badge {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .fd-header .fd-route-popover {
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: calc(100vw - 32px);
+  }
+
+  .fd-header {
+    position: relative;
+  }
+
+  .fd-route-picker-anchor {
+    position: static;
   }
 }
 
 /* UI zoom can reduce the CSS viewport below the native minimum width. */
 @media (max-width: 760px) {
+  .fd-shell {
+    --sidebar-width: 58px;
+  }
+
+  .fd-sidebar-brand {
+    justify-content: center;
+    padding: 6px 8px 10px;
+  }
+
+  .fd-brand-name,
+  .fd-sidebar .fd-group-header,
+  .fd-sidebar .fd-device-label,
+  .fd-sidebar .fd-rtt-chip {
+    display: none;
+  }
+
+  .fd-sidebar .fd-collapse,
+  .fd-sidebar .fd-collapse.closed {
+    display: block;
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .fd-sidebar-scroll {
+    padding: 6px 6px 12px;
+    gap: 10px;
+  }
+
+  .fd-sidebar .fd-nav-row,
+  .fd-sidebar-footer .fd-nav-row {
+    justify-content: center;
+    padding: 0;
+    min-width: 40px;
+    gap: 0;
+  }
+
+  .fd-sidebar-footer {
+    padding: 8px 6px;
+    align-items: center;
+  }
+
+  .fd-drawer,
+  .fd-drawer.wide,
+  .fd-drawer.clip-drawer,
+  .fd-drawer.ports-drawer {
+    max-width: calc(100vw - 16px);
+  }
+
+  .fd-settings-item,
+  .fd-relay-card,
+  .fd-clip-status-bar,
+  .fd-home-filter-strength,
+  .fd-join-actions,
+  .fd-perm-modal-actions {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .fd-relay-add-grid {
+    grid-template-columns: 1fr;
+  }
+
   .fd-header {
     position: relative;
     flex-direction: column-reverse;
     align-items: stretch;
     gap: 4px;
+    padding-top: 6px;
   }
 
   .fd-header-actions {
@@ -3649,6 +3781,8 @@ select {
 
   .fd-header-left {
     padding-bottom: 6px;
+    flex-wrap: wrap;
+    row-gap: 4px;
   }
 
   .fd-route-picker-anchor {
@@ -3657,14 +3791,20 @@ select {
 
   .fd-header .fd-route-popover {
     left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: calc(100vw - 32px);
   }
 
   .fd-content {
     padding: 12px;
   }
 
-  .fd-action-strip {
-    height: 76px;
+  .fd-action-strip,
+  .fd-local-stage .fd-action-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    height: auto;
+    min-height: 76px;
   }
 
   .fd-action-tools-layer {
@@ -3719,7 +3859,8 @@ select {
   position: absolute;
   top: calc(100% + 7px);
   left: 0;
-  width: min(316px, 100vw - 280px);
+  width: min(316px, calc(100vw - var(--sidebar-width) - 48px));
+  max-width: calc(100vw - 32px);
   max-height: calc(100vh - 128px);
   overflow-y: auto;
   padding: 6px;
@@ -3954,6 +4095,25 @@ select {
   font-size: var(--fs-xs);
   color: var(--text-3);
   white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .route-upgrade-banner {
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    max-width: calc(100vw - 16px);
+  }
+
+  .route-upgrade-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .fd-trace {
+    --trace-row: 24px;
+    padding: 10px 12px 6px;
+  }
 }
 
 .route-upgrade-actions {
@@ -4247,7 +4407,7 @@ select {
 
 @media (max-width: 620px) {
   :root[data-os="windows"] .fd-header {
-    padding: 0 4px;
+    padding: 6px 4px 0;
   }
 
   :root[data-os="windows"] .fd-header-left {
@@ -5146,6 +5306,33 @@ select {
   .fd-remote-stage .fd-section-head { margin-bottom: 6px; }
 }
 
+@media (max-width: 900px) {
+  .fd-header {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    gap: 4px;
+    padding-top: 6px;
+  }
+  .fd-header-actions {
+    justify-content: flex-end;
+  }
+  .fd-header-left {
+    padding-bottom: 6px;
+  }
+}
+
+@media (max-height: 76px) {
+  .topbar-hover-tip {
+    display: none !important;
+  }
+}
+
+@media (max-height: 86px) {
+  .route-upgrade-banner {
+    display: none !important;
+  }
+}
+
 @media (max-width: 940px) {
   .fd-remote-stage .fd-quality-extra { display: none; }
   .fd-self-hero { padding: 16px; }
@@ -5501,7 +5688,7 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 
 /* Port forwarding */
 .fd-drawer.ports-drawer { width: 720px; }
-.fd-pf { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 16px; }
+.fd-pf { container-type: inline-size; display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 16px; }
 .fd-pf p, .fd-pf h4 { margin: 0; font-size: var(--fs-sm); line-height: 1.55; color: var(--text-2); font-weight: var(--fw-regular); }
 .fd-pf .fd-pf-error { color: var(--danger-strong); overflow-wrap: anywhere; }
 .fd-pf-devices { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -5536,10 +5723,20 @@ body.console-mode:has(.fd-sidebar[data-native-glass]),
 .fd-pf-state.retrying { color: var(--amber); }
 .fd-pf-route { font-size: var(--fs-sm); color: var(--text-2); overflow-wrap: anywhere; }
 .fd-pf-actions { display: flex; gap: 4px; flex: none; }
-@media (max-width: 900px) {
+@container (max-width: 560px) {
   .fd-pf { grid-template-columns: minmax(0, 1fr); }
   .fd-pf-devices { flex-direction: row; overflow-x: auto; }
   .fd-pf-device { flex: none; max-width: 180px; }
+}
+@container (max-width: 420px) {
+  .fd-pf-rules li { grid-template-columns: auto minmax(0, 1fr); }
+  .fd-pf-actions { grid-column: 2 / -1; flex-wrap: wrap; }
+}
+@container (max-width: 360px) {
+  .fd-pf-form { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 1800px) {
+  .fd-content > * { width: 100%; max-width: 1480px; margin-inline: auto; }
 }
 
 /* Native menus and disclosures share one chevron */

@@ -933,13 +933,13 @@ private final class TerminalController: ObservableObject {
     }
 
     func updateDimensions(size: CGSize) {
-        guard size.width > 80, size.height > 80 else { return }
+        guard size.width > 80, size.height > 40 else { return }
         let uiFont = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         let sampleSize = ("M" as NSString).size(withAttributes: [.font: uiFont])
         let charWidth = max(sampleSize.width, fontSize * 0.6)
         let lineHeight = max(uiFont.lineHeight + 1.5, fontSize * 1.28)
         let cols = UInt16(min(max(Int(floor((size.width - 16) / charWidth)), 32), 200))
-        let rows = UInt16(min(max(Int(floor((size.height - 14) / lineHeight)), 10), 80))
+        let rows = UInt16(min(max(Int(floor((size.height - 14) / lineHeight)), 4), 80))
         guard cols != lastCols || rows != lastRows else { return }
         lastCols = cols
         lastRows = rows

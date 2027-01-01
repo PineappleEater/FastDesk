@@ -16,7 +16,7 @@ internal data class MobileLayout(
         else (height * 0.62).toInt().coerceAtLeast(250)
     val columns = when {
         oneOnlineDevice -> 1
-        else -> ((contentWidth - 20) / (if (largeText) 492 else 344)).coerceIn(1, 4)
+        else -> ((contentWidth - 20) / (if (largeText) 492 else 312)).coerceIn(1, 4)
     }
 }
 

@@ -10,6 +10,8 @@ struct FileTransferSheet: View {
     var page = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var currentPath: String = "::desktop"
     @State private var listing: RemoteDirListing?
     @State private var isLoading: Bool = false
@@ -69,9 +71,8 @@ struct FileTransferSheet: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
-            // Quick directory shortcuts
-            ScrollView(.horizontal, showsIndicators: false) {
+        GeometryReader { geo in
+            let dirBar = ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     dirChip(mobileActionLabel("桌面", "Desktop"), path: "::desktop")
                     dirChip(mobileActionLabel("下载", "Downloads"), path: "::downloads")
@@ -88,44 +89,81 @@ struct FileTransferSheet: View {
                         .controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.horizontal, geo.size.height < 200 ? 0 : 16)
+                .padding(.vertical, geo.size.height < 360 ? 6 : 10)
             }
-            .modifier(BarSurface(on: !page))
+            VStack(spacing: 0) {
+            if geo.size.height >= 200 {
+                // Quick directory shortcuts
+                dirBar
+                    .modifier(BarSurface(on: !page))
+                    .dynamicTypeSize(geo.size.height < 360 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
+            }
 
-            if !page {
+            if !page && geo.size.height >= 460 && !typeSize.isAccessibilitySize {
                 // Quick upload action bar (Photos Album + iOS Files)
-                HStack(spacing: 10) {
-                    PhotosPicker(
-                        selection: $selectedPhotoItems,
-                        maxSelectionCount: 10,
-                        matching: .images
-                    ) {
-                        Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .mobileButton(prominent: true)
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 10,
+                            matching: .images
+                        ) {
+                            Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton(prominent: true)
+                        .controlSize(.small)
+                        .disabled(isUploading)
 
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton()
+                        .controlSize(.small)
+                        .disabled(isUploading)
                     }
-                    .mobileButton()
-                    .controlSize(.small)
-                    .disabled(isUploading)
+                    VStack(spacing: 8) {
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 10,
+                            matching: .images
+                        ) {
+                            Label(mobileActionLabel("上传相册图片", "Upload photos"), systemImage: "photo.on.rectangle.angled")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton(prominent: true)
+                        .controlSize(.small)
+                        .disabled(isUploading)
+
+                        Button {
+                            showImporter = true
+                        } label: {
+                            Label(mobileActionLabel("上传手机文件", "Upload files"), systemImage: "doc.badge.plus")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .mobileButton()
+                        .controlSize(.small)
+                        .disabled(isUploading)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .remoteSurface(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
             }
 
-            if isUploading {
+            if isUploading && geo.size.height >= 460 {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         ProgressView()
@@ -144,9 +182,10 @@ struct FileTransferSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Color.accentColor.opacity(0.08))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
 
-            if let cur = listing?.current_dir {
+            if let cur = listing?.current_dir, geo.size.height >= 460 {
                 HStack {
                     Text(cur)
                         .font(.system(.caption, design: .monospaced))
@@ -157,6 +196,7 @@ struct FileTransferSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
 
             if isLoading {
@@ -165,6 +205,48 @@ struct FileTransferSheet: View {
                 Spacer()
             } else {
                 List {
+                    if geo.size.height < 200 {
+                        Section {
+                            dirBar
+                                .dynamicTypeSize(...DynamicTypeSize.large)
+                                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                        }
+                    }
+                    if isUploading && geo.size.height < 460 {
+                        Section {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    Text(uploadLabel)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(Int(uploadProgress * 100))%")
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
+                                ProgressView(value: uploadProgress)
+                                    .tint(.accentColor)
+                            }
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        }
+                    }
+                    if let statusText {
+                        Section {
+                            Text(statusText)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if let cur = listing?.current_dir, geo.size.height < 460 {
+                        Section {
+                            Text(cur)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
                     ForEach(listing?.entries ?? []) { entry in
                         Button {
                             if entry.is_dir {
@@ -194,14 +276,7 @@ struct FileTransferSheet: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-            }
-
-            if let statusText {
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                .dynamicTypeSize(geo.size.height < 200 ? ...DynamicTypeSize.accessibility3 : ...DynamicTypeSize.accessibility5)
             }
         }
         .task {
@@ -227,12 +302,14 @@ struct FileTransferSheet: View {
                 ShareFileActivityView(fileURL: url)
             }
         }
+        }
     }
 
     private func dirChip(_ title: String, path: String) -> some View {
         Button(title) {
             Task { await loadDir(path) }
         }
+        .font(.caption.weight(.medium))
         .mobileButton()
         .controlSize(.small)
         .tint(currentPath == path ? .accentColor : .secondary)
@@ -421,6 +498,8 @@ struct ClipboardSyncSheet: View {
     var sessionReady = true
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var composeText: String = ""
     @State private var history: [ClipHistoryRecord] = []
     @State private var statusText: String?
@@ -435,26 +514,51 @@ struct ClipboardSyncSheet: View {
                     } else if busy {
                         ProgressView(mobileActionLabel("正在同步…", "Syncing…"))
                     }
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await pushFromPasteboard() }
-                        } label: {
-                            Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
-                                .font(.caption.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .mobileButton(prominent: true)
-                        .controlSize(.small)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await pushFromPasteboard() }
+                            } label: {
+                                Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
 
-                        Button {
-                            Task { await pullFromHost() }
-                        } label: {
-                            Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
-                                .font(.caption.weight(.medium))
-                                .frame(maxWidth: .infinity)
+                            Button {
+                                Task { await pullFromHost() }
+                            } label: {
+                                Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton()
+                            .controlSize(.small)
                         }
-                        .mobileButton()
-                        .controlSize(.small)
+                        VStack(spacing: 8) {
+                            Button {
+                                Task { await pushFromPasteboard() }
+                            } label: {
+                                Label(mobileActionLabel("发送到电脑", "Send to computer"), systemImage: "arrow.up.doc")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton(prominent: true)
+                            .controlSize(.small)
+
+                            Button {
+                                Task { await pullFromHost() }
+                            } label: {
+                                Label(mobileActionLabel("复制电脑的剪贴板", "Copy from computer"), systemImage: "arrow.down.doc")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .mobileButton()
+                            .controlSize(.small)
+                        }
                     }
                     .padding(.vertical, 4)
 

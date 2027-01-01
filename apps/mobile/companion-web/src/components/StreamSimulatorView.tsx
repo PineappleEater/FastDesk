@@ -180,10 +180,11 @@ export function StreamSimulatorView({
           </button>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 600 }}>
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
                 {peer.hostname}
               </span>
               <span
+                className="hud-link-badge"
                 style={{
                   fontSize: 9,
                   padding: "1px 6px",
@@ -196,7 +197,7 @@ export function StreamSimulatorView({
                 {peer.link_mode === "relay" ? "加密中继" : "P2P 直连"}{peer.rtt_ms != null ? ` ${peer.rtt_ms}ms` : ""}
               </span>
             </div>
-            <div className="mono" style={{ fontSize: 9.5, opacity: 0.72 }}>
+            <div className="mono hud-sub-meta" style={{ fontSize: 9.5, opacity: 0.72, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
               {options.resolution} · {options.fps}Hz · {options.chroma444 ? "4:4:4 10-bit" : "4:2:0"}
             </div>
           </div>

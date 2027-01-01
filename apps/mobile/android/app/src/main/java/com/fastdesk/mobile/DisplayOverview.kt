@@ -277,7 +277,8 @@ internal fun DisplayOverview(
             Row(Modifier.fillMaxWidth().graphicsLayer { alpha = open.value.coerceIn(0f, 1f) }.padding(start = 18.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.mobile_all_displays), Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium)
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(
                     onClick = { zoom = 1f; pan = Offset.Zero },
                     modifier = Modifier.onGloballyPositioned { coords ->
@@ -377,7 +378,7 @@ internal fun DisplayOverview(
                         val shown = stage.shown == screen.id
                         val tileShape = RoundedCornerShape(4.dp)
                         val activeShape = if (moving && shown) androidx.compose.ui.graphics.RectangleShape else tileShape
-                        Box(Modifier.absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
+                        Box(Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { IntOffset(x.roundToInt(), y.roundToInt()) }.zIndex(if (shown) 1f else 0f)
                             .graphicsLayer { alpha = if (shown) 1f else open.value.coerceIn(0f, 1f) }
                             .size(tileWidth, tileHeight)
                             .padding(if (moving && shown) 0.dp else 2.dp)
@@ -405,15 +406,25 @@ internal fun DisplayOverview(
             val fit = fitBoundsDp
             val cc = closeCenterDp
             if (cc != null) {
-                val minLeft = fit?.right?.plus(4f) ?: 0f
-                val hitLeft = (cc.x - 30f).coerceAtLeast(minLeft)
+                val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                val hitLeft: Float
+                val hitW: Float
+                if (isRtl) {
+                    val maxRight = fit?.left?.minus(4f) ?: Float.MAX_VALUE
+                    val rawRight = (cc.x + 30f).coerceAtMost(maxRight)
+                    hitLeft = (cc.x - 40f).coerceAtLeast(0f)
+                    hitW = (rawRight - hitLeft).coerceAtLeast(48f)
+                } else {
+                    val minLeft = fit?.right?.plus(4f) ?: 0f
+                    hitLeft = (cc.x - 30f).coerceAtLeast(minLeft)
+                    hitW = (cc.x + 40f - hitLeft).coerceAtLeast(48f)
+                }
                 val hitTop = (cc.y - 30f).coerceAtLeast(0f)
-                val hitW = (cc.x + 40f - hitLeft).coerceAtLeast(48f)
                 val hitH = 64f
                 Box(
                     Modifier
                         .align(AbsoluteAlignment.TopLeft)
-                        .offset(x = hitLeft.dp, y = hitTop.dp)
+                        .absoluteOffset(x = hitLeft.dp, y = hitTop.dp)
                         .size(hitW.dp, hitH.dp)
                         .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
                 )
@@ -438,7 +449,7 @@ internal fun DisplayOverview(
                     Box(
                         Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .offset(x = spotLeft.dp, y = spotTop.dp)
+                            .absoluteOffset(x = spotLeft.dp, y = spotTop.dp)
                             .size((spotRight - spotLeft).dp, (spotBottom - spotTop).dp)
                             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = dismiss)
                     )

@@ -19,11 +19,14 @@ enum AppInstallChannel: Equatable {
         #if targetEnvironment(simulator)
         return .sideloaded
         #else
-        guard let receiptURL = Bundle.main.appStoreReceiptURL else { return .sideloaded }
-        if receiptURL.lastPathComponent == "sandboxReceipt" {
-            return .testFlight
+        guard let receiptURL = Bundle.main.appStoreReceiptURL,
+              FileManager.default.fileExists(atPath: receiptURL.path) else {
+            return .sideloaded
         }
-        return FileManager.default.fileExists(atPath: receiptURL.path) ? .appStore : .sideloaded
+        // App Store Review executes store builds against a sandbox receipt, so
+        // treat every receipt-backed install as store-managed without exposing
+        // TestFlight or external download prompts inside the binary.
+        return .appStore
         #endif
     }
 }
@@ -46,7 +49,7 @@ struct AppReleaseManifest: Equatable {
 final class AppUpdateMonitor: ObservableObject {
     static let releasesURL = URL(string: "https://github.com/PineappleEater/FastDesk/releases/latest")!
     static let testFlightAppURL = URL(string: "itms-beta://")!
-    static let appStoreURL = URL(string: "itms-apps://apps.apple.com")!
+    static let appStoreURL = URL(string: "https://apps.apple.com/app/id6853079641")!
 
     private struct RawManifest: Decodable {
         let version: String
@@ -100,6 +103,7 @@ final class AppUpdateMonitor: ObservableObject {
     }
 
     func checkIfNeeded(force: Bool = false) async {
+        guard channel == .sideloaded else { return }
         if checking { return }
         let now = Date()
         if !force {
@@ -162,49 +166,61 @@ struct UpdateAction: View {
     @State private var showingSheet = false
 
     var body: some View {
-        Button {
-            showingSheet = true
-            if updates.latest == nil || !updates.updateAvailable {
-                Task { await updates.checkIfNeeded(force: true) }
-            }
-        } label: {
+        if updates.channel != .sideloaded {
             if row {
                 HStack(spacing: 8) {
-                    Label(mobileActionLabel("检查更新", "Check for updates"), systemImage: "arrow.up.circle")
+                    Label(mobileActionLabel("版本", "Version"), systemImage: "info.circle")
                     Spacer()
-                    if updates.checking && updates.latest == nil {
-                        ProgressView()
-                    } else if updates.updateAvailable, let latest = updates.latest {
-                        HStack(spacing: 6) {
-                            UpdateBadgeDot()
-                            Text(verbatim: "v\(latest.version)")
-                                .font(.subheadline.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    } else {
-                        Text(verbatim: updates.currentVersion)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(verbatim: "v\(updates.currentVersion)")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "arrow.up.circle")
-                    if updates.updateAvailable {
-                        UpdateBadgeDot()
-                            .offset(x: 3, y: -2)
+            }
+        } else {
+            Button {
+                showingSheet = true
+                if updates.latest == nil || !updates.updateAvailable {
+                    Task { await updates.checkIfNeeded(force: true) }
+                }
+            } label: {
+                if row {
+                    HStack(spacing: 8) {
+                        Label(mobileActionLabel("检查更新", "Check for updates"), systemImage: "arrow.up.circle")
+                        Spacer()
+                        if updates.checking && updates.latest == nil {
+                            ProgressView()
+                        } else if updates.updateAvailable, let latest = updates.latest {
+                            HStack(spacing: 6) {
+                                UpdateBadgeDot()
+                                Text(verbatim: "v\(latest.version)")
+                                    .font(.subheadline.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        } else {
+                            Text(verbatim: updates.currentVersion)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "arrow.up.circle")
+                        if updates.updateAvailable {
+                            UpdateBadgeDot()
+                                .offset(x: 3, y: -2)
+                        }
                     }
                 }
             }
-        }
-        .accessibilityLabel(updates.updateAvailable && updates.latest != nil
-            ? mobileActionLabel("发现新版本 \(updates.latest!.version)", "Update available: \(updates.latest!.version)")
-            : mobileActionLabel("检查更新", "Check for updates"))
-        .sheet(isPresented: $showingSheet) {
-            UpdateDetailSheet(updates: updates, openURL: openURL)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            .accessibilityLabel(updates.updateAvailable && updates.latest != nil
+                ? mobileActionLabel("发现新版本 \(updates.latest!.version)", "Update available: \(updates.latest!.version)")
+                : mobileActionLabel("检查更新", "Check for updates"))
+            .sheet(isPresented: $showingSheet) {
+                UpdateDetailSheet(updates: updates, openURL: openURL)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 }
@@ -469,7 +485,7 @@ struct HomeTitle: ToolbarContent {
             }
         }
         .lineLimit(1)
-        .fixedSize()
+        .minimumScaleFactor(0.75)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }

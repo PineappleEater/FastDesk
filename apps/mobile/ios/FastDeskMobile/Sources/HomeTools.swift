@@ -75,22 +75,27 @@ struct ComputerState: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            if computer.peer == nil {
-                Text(mobileActionLabel("先在「设备」页添加一台电脑。", "Add a computer on the Devices page first."))
-            } else if computer.peer?.online == false {
-                Text(mobileActionLabel("这台电脑离线。可以在「设备」页唤醒它。", "This computer is offline. You can wake it on the Devices page."))
-            } else if !computer.problem.isEmpty {
-                Text(verbatim: computer.problem)
-                Button(mobileActionLabel("重试", "Try again"), action: retry).mobileButton()
-            } else {
-                ProgressView()
+        GeometryReader { geo in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: geo.size.height < 180 ? 10 : 14) {
+                    if computer.peer == nil {
+                        Text(mobileActionLabel("先在「设备」页添加一台电脑。", "Add a computer on the Devices page first."))
+                    } else if computer.peer?.online == false {
+                        Text(mobileActionLabel("这台电脑离线。可以在「设备」页唤醒它。", "This computer is offline. You can wake it on the Devices page."))
+                    } else if !computer.problem.isEmpty {
+                        Text(verbatim: computer.problem)
+                        Button(mobileActionLabel("重试", "Try again"), action: retry).mobileButton()
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(geo.size.height < 180 ? 12 : 24)
+                .frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
+            .dynamicTypeSize(geo.size.height < 190 ? ...DynamicTypeSize.accessibility1 : ...DynamicTypeSize.accessibility5)
         }
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -102,14 +107,18 @@ struct FilesPage: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ComputerPicker(peers: peers).padding(.horizontal, 20)
-                Divider()
-                if let tunnel = computer.tunnel, let peer = computer.peer {
-                    FileTransferSheet(hostName: peer.hostname, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, page: true)
-                        .id(tunnel.session_id)
-                } else {
-                    ComputerState(computer: computer, retry: retry)
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    ComputerPicker(peers: peers)
+                        .padding(.horizontal, 20)
+                        .dynamicTypeSize(geo.size.height < 380 ? ...DynamicTypeSize.large : ...DynamicTypeSize.accessibility1)
+                    Divider()
+                    if let tunnel = computer.tunnel, let peer = computer.peer {
+                        FileTransferSheet(hostName: peer.hostname, baseURL: tunnel.sidecarBaseURL, trustToken: config.trustToken, page: true)
+                            .id(tunnel.session_id)
+                    } else {
+                        ComputerState(computer: computer, retry: retry)
+                    }
                 }
             }
             .navigationTitle(mobileActionLabel("文件", "Files"))
@@ -165,12 +174,13 @@ struct ToolsPage: View {
                             PanelTile(icon: "arrow.clockwise", title: mobileActionLabel("重启", "Restart")) { asking = .reboot }
                         }
                     }
-                    .overlay(alignment: .bottomLeading) {
+                    if !notice.isEmpty {
                         Text(verbatim: notice).font(.footnote).foregroundStyle(.secondary)
-                            .opacity(notice.isEmpty ? 0 : 1).offset(y: 26)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
                     }
                 }
-                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 40)
+                .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 24)
                 .frame(maxWidth: 640).frame(maxWidth: .infinity)
                 .animation(.easeInOut(duration: 0.25), value: tunnel?.session_id)
                 .animation(.easeInOut(duration: 0.2), value: notice)
@@ -205,26 +215,37 @@ struct ToolsPage: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Corner.medium, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
-                if picture == nil {
-                    Group {
-                        if peer?.online == true, tunnel == nil, computer.problem.isEmpty { ProgressView() }
-                        else { Image(systemName: peer?.osSymbolName ?? "desktopcomputer").font(.title).foregroundStyle(.secondary) }
-                    }
-                    .transition(.opacity)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                headerThumb
+                VStack(alignment: .leading, spacing: 2) {
+                    ComputerPicker(peers: peers)
+                    status.font(.subheadline).foregroundStyle(.secondary)
                 }
-                FadingImage(image: picture)
             }
-            .frame(width: 152, height: 95)
-            .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 10) {
+                headerThumb
                 ComputerPicker(peers: peers)
                 status.font(.subheadline).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var headerThumb: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Corner.medium, style: .continuous).fill(Color(uiColor: .tertiarySystemFill))
+            if picture == nil {
+                Group {
+                    if peer?.online == true, tunnel == nil, computer.problem.isEmpty { ProgressView() }
+                    else { Image(systemName: peer?.osSymbolName ?? "desktopcomputer").font(.title).foregroundStyle(.secondary) }
+                }
+                .transition(.opacity)
+            }
+            FadingImage(image: picture)
+        }
+        .frame(width: 132, height: 82)
+        .clipShape(RoundedRectangle(cornerRadius: Corner.medium, style: .continuous))
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private var status: some View {

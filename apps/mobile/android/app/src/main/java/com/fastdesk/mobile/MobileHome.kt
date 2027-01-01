@@ -103,7 +103,9 @@ private fun HomeSettings(
     var showTutorial by remember { mutableStateOf(false) }
     var showTutorialNext by remember { mutableStateOf(!prefs.getBoolean(RemoteTutorialPrefs.KEY_COMPLETED, false)) }
     var history by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()),
+    Column(Modifier.fillMaxSize().statusBarsPadding()
+        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+        .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(Modifier.heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically,
@@ -266,21 +268,19 @@ internal fun HomePreferences() {
             }
             ed.apply()
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-            Box(Modifier.weight(1f)) {
-                Segments(
-                    StreamQualityChoices.fpsOptions.map { "$it" },
-                    StreamQualityChoices.fpsOptions.indexOf(defaultFps).coerceAtLeast(0)
-                ) { index ->
-                    val nextFps = StreamQualityChoices.fpsOptions[index]
-                    defaultFps = nextFps
-                    quality = StreamPreset.CUSTOM.name
-                    prefs.edit()
-                        .putString("remote.quality", quality)
-                        .putInt("remote.fps", nextFps)
-                        .apply()
-                }
+            Segments(
+                StreamQualityChoices.fpsOptions.map { "$it" },
+                StreamQualityChoices.fpsOptions.indexOf(defaultFps).coerceAtLeast(0)
+            ) { index ->
+                val nextFps = StreamQualityChoices.fpsOptions[index]
+                defaultFps = nextFps
+                quality = StreamPreset.CUSTOM.name
+                prefs.edit()
+                    .putString("remote.quality", quality)
+                    .putInt("remote.fps", nextFps)
+                    .apply()
             }
         }
         PanelMenu(

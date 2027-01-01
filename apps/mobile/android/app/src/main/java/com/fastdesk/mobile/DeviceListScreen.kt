@@ -16,6 +16,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -728,44 +730,56 @@ fun DeviceListScreen(
     if (pendingConnection == null && notice != null) {
         val isError = errorMsg != null
         val dismiss = { if (isError) errorMsg = null else infoMsg = null }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = dismiss
-                ),
-            contentAlignment = Alignment.Center
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = dismiss,
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .padding(horizontal = 32.dp)
-                    .widthIn(max = 380.dp)
-                    .remoteSurface(Corner.large)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    if (isError) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
-                    contentDescription = null,
-                    tint = if (isError) Color(0xFFF59E0B) else Color(0xFF22C55E),
-                    modifier = Modifier.size(28.dp)
-                )
-                Text(
-                    if (isError) localizeStreamError(notice) else notice,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
-                )
-                Button(onClick = dismiss) {
-                    Text(words("知道了", "OK"))
+                        indication = null,
+                        onClick = dismiss
+                    )
+                                .statusBarsPadding()
+                                .navigationBarsPadding(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .displayCutoutPadding()
+                                    .padding(horizontal = 32.dp, vertical = 12.dp)
+                                    .widthIn(max = 380.dp)
+                                    .remoteSurface(Corner.large)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {}
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    if (isError) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (isError) Color(0xFFF59E0B) else Color(0xFF22C55E),
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Text(
+                                    if (isError) localizeStreamError(notice) else notice,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center
+                                )
+                    Button(onClick = dismiss) {
+                        Text(words("知道了", "OK"))
+                    }
                 }
             }
         }
@@ -942,7 +956,7 @@ fun UnlockDesktopDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     words("通过加密连接发送 Windows 登录密码，解锁电脑。", "Sends the Windows password over the encrypted connection."),
                     style = MaterialTheme.typography.bodySmall,
@@ -1046,25 +1060,35 @@ private fun PeerCard(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
-                    null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OnlineDot(peer.online)
-                        Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val routeText = if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else stringResource(R.string.mobile_device_offline)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stackRoute = maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.3f
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (peer.isMacOs()) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows,
+                        null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OnlineDot(peer.online)
+                            Text(peer.hostname, fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(if (peer.device_id.startsWith("qr-")) peer.os + " · " + stringResource(R.string.mobile_device_paired) else peer.os,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (stackRoute) {
+                            Text(routeText, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    Text(if (peer.device_id.startsWith("qr-")) peer.os + " · " + stringResource(R.string.mobile_device_paired) else peer.os,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    IconButton(onClick = onMore, modifier = Modifier.size(48.dp, 36.dp)) {
-                        Icon(Icons.Outlined.MoreHoriz, words("${peer.hostname} 的更多工具", "More tools for ${peer.hostname}"))
+                    Column(horizontalAlignment = Alignment.End) {
+                        IconButton(onClick = onMore, modifier = Modifier.size(48.dp, 36.dp)) {
+                            Icon(Icons.Outlined.MoreHoriz, words("${peer.hostname} 的更多工具", "More tools for ${peer.hostname}"))
+                        }
+                        if (!stackRoute) {
+                            Text(routeText, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    Text(if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else stringResource(R.string.mobile_device_offline),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (!peer.online && peer.macAddrs.isNotEmpty()) {
@@ -1230,11 +1254,14 @@ private fun PeerActions(
         } else null
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = LocalDensity.current.fontScale >= 1.5f
+        val fs = LocalDensity.current.fontScale
+        val stacked = fs >= 1.5f
+        val effW = maxWidth.value / fs.coerceAtLeast(1f)
         val columns = when {
             stacked && maxWidth < 270.dp -> 1
             stacked -> 2
-            maxWidth < 300.dp && actions.size == 4 -> 2
+            (effW < 260f || maxWidth < 300.dp) && actions.size == 4 -> 2
+            fs >= 1.3f && maxWidth < 340.dp && actions.size >= 3 -> 2
             else -> actions.size
         }
         Column {

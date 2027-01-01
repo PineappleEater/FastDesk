@@ -55,25 +55,29 @@ internal fun PeerTools(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(136.dp, 85.dp).clip(Corner.medium).background(scheme.onSurface.copy(alpha = .08f)),
-                    contentAlignment = Alignment.Center) {
-                    Crossfade(picture, animationSpec = tween(250), label = "Picture") { image ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                            else Icon(if (mac) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows, null,
-                                Modifier.size(28.dp), tint = scheme.onSurfaceVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val thumbW = minOf(136.dp, maxWidth * 0.36f)
+                val thumbH = thumbW * 0.625f
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Box(Modifier.size(thumbW, thumbH).clip(Corner.medium).background(scheme.onSurface.copy(alpha = .08f)),
+                        contentAlignment = Alignment.Center) {
+                        Crossfade(picture, animationSpec = tween(250), label = "Picture") { image ->
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                if (image != null) Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                else Icon(if (mac) Icons.Outlined.LaptopMac else Icons.Outlined.DesktopWindows, null,
+                                    Modifier.size(28.dp), tint = scheme.onSurfaceVariant)
+                            }
                         }
                     }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OnlineDot(peer.online)
-                        Text(peer.hostname, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OnlineDot(peer.online)
+                            Text(peer.hostname, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(peer.os + " · " + if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else words("离线", "Offline"),
+                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     }
-                    Text(peer.os + " · " + if (peer.online) mobileRouteLabel(peer.link_mode, peer.rtt_ms) else words("离线", "Offline"),
-                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
             }
             Section(words("打开", "Open"), peer.online) {
@@ -119,7 +123,8 @@ internal fun PeerTools(
 internal fun PowerQuestion(action: PowerAction, dismiss: () -> Unit, confirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = dismiss, shape = Corner.large,
-        title = { Text(action.question) }, text = { Text(action.message) },
+        title = { Text(action.question) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Text(action.message) } },
         confirmButton = { TextButton(onClick = confirm) { Text(action.button, color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = dismiss) { Text(words("取消", "Cancel")) } }
     )

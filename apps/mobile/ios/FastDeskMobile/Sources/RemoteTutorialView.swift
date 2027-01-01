@@ -291,6 +291,7 @@ struct RemoteTutorialOverlay: View {
 
     private var step: TutorialStep { TutorialStep(rawValue: stepIndex) ?? .welcome }
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var hasBezels: Bool { liveDock.map { $0.leftBezel > 0 || $0.rightBezel > 0 } ?? landscape }
 
     var body: some View {
         // CRITICAL: Never wrap live mode in GeometryReader — SwiftUI shifts GeometryReader by
@@ -543,37 +544,33 @@ struct RemoteTutorialOverlay: View {
         if step == .orbDisplaysAndDone && ctx.showingOverview {
             return AnyView(
                 VStack {
-                    HStack {
-                        Spacer()
-                        Button {
-                            stepCompleted = true
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        } label: {
-                            Label(mobileActionLabel("已完成，关闭后继续", "Done"), systemImage: "checkmark")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 34)
-                                .remoteSurface(Capsule(), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, max(edges.top, 8) + 6)
-                        .padding(.trailing, max(edges.trailing, 14))
-                    }
                     Spacer()
+                    Label(mobileActionLabel("已完成，关闭总览后继续", "Done — close overview to continue"), systemImage: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 34)
+                        .remoteSurface(Capsule(), interactive: false)
+                        .padding(.bottom, max(edges.bottom, 14))
+                        .allowsHitTesting(false)
                 }
+                .frame(width: size.width, height: size.height)
             )
         }
 
         let targets = liveTargets(dock: dock, ctx: ctx, size: size, edges: edges)
         let arrowTargets = targets.filter { !$0.isCanvas && $0.showArrow }
+        let isOpenPanelStep = ctx.panel != nil && (
+            step == .modeTrackpadSwitch || step == .modeFullSwitch ||
+            step == .displayQuality || step == .displayFilter || step == .controlCenter
+        )
         var avoidRects = targets.map(\.rect)
-        if step == .modeTrackpadTry && landscape {
+        if landscape && (step == .modeTrackpadTry || isOpenPanelStep) {
             if let bar = dock.bar { avoidRects.append(bar) }
             if let fold = dock.fold { avoidRects.append(fold) }
         }
         let wantsTop = step.prefersTop(panel: ctx.panel)
         let preferred = preferredLiveCardSize(step: step, ctx: ctx, size: size, landscape: landscape)
-        let cardRect = TutorialCardLayout.place(
+        let rawCardRect = TutorialCardLayout.place(
             in: size,
             safeTop: edges.top,
             safeBottom: edges.bottom,
@@ -584,6 +581,18 @@ struct RemoteTutorialOverlay: View {
             preferredSize: preferred,
             preferTop: wantsTop
         )
+        let cardRect: CGRect = {
+            if step == .modeTrackpadTry,
+               let padTarget = arrowTargets.first?.rect,
+               rawCardRect.intersects(padTarget),
+               rawCardRect.minX < padTarget.minX {
+                let trimmedW = padTarget.minX - rawCardRect.minX - 14
+                if trimmedW >= 164 && rawCardRect.maxX - padTarget.minX <= 16 {
+                    return CGRect(x: rawCardRect.minX, y: rawCardRect.minY, width: trimmedW, height: rawCardRect.height)
+                }
+            }
+            return rawCardRect
+        }()
         let arrowCardRect: CGRect = {
             if let m = measuredCardRect, m.width > 10, m.height > 10,
                cardRect.insetBy(dx: -4, dy: -4).contains(CGPoint(x: m.midX, y: m.midY)) {
@@ -591,6 +600,127 @@ struct RemoteTutorialOverlay: View {
             }
             return cardRect
         }()
+        let openPanelOverlaps = ctx.panel != nil && (
+            targets.contains(where: { !$0.isCanvas && cardRect.intersects($0.rect) }) ||
+            (isOpenPanelStep && avoidRects.contains(where: { cardRect.intersects($0) }))
+        )
+        let trackpadHitsDock = step == .modeTrackpadTry && landscape &&
+            [dock.bar, dock.fold].compactMap { $0 }.contains(where: { cardRect.intersects($0) })
+        if trackpadHitsDock {
+            let copy = stepCopy(ctx: ctx, isLive: true)
+            let controls = [dock.bar, dock.fold].compactMap { $0 }
+            let ctrlMidY = controls.map(\.midY).reduce(0, +) / CGFloat(max(1, controls.count))
+            let bannerAtTop = ctrlMidY > size.height * 0.5
+            let safeLead = max(edges.leading, 8)
+            let padLeft = arrowTargets.first?.rect.minX ?? (size.width - max(edges.trailing, 8))
+            let maxBannerW = max(140, padLeft - 8 - safeLead)
+            return AnyView(
+                VStack(spacing: 0) {
+                    if !bannerAtTop { Spacer(minLength: 0) }
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
+                            Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                        Button(mobileActionLabel("继续", "Next")) {
+                            completeCurrentStep(closePanelOnAdvance: false)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: maxBannerW)
+                    .padding(.leading, safeLead)
+                    .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
+                    .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if bannerAtTop { Spacer(minLength: 0) }
+                }
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(true)
+            )
+        }
+        if openPanelOverlaps && (
+            step == .modeTrackpadSwitch || step == .modeFullSwitch ||
+            step == .displayQuality || step == .displayFilter || step == .controlCenter
+        ) {
+            let copy = stepCopy(ctx: ctx, isLive: true)
+            let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
+            let sideControls = [dock.bar, dock.fold].compactMap { $0 }
+            let leftEdge = ([dock.panel] + sideControls.filter { $0.maxX <= dock.panel.minX + 16 }).map(\.minX).min() ?? dock.panel.minX
+            let rightEdge = ([dock.panel] + sideControls.filter { $0.minX >= dock.panel.maxX - 16 }).map(\.maxX).max() ?? dock.panel.maxX
+            let leftCorridor = leftEdge - max(edges.leading, 8) - 16
+            let rightCorridor = size.width - max(edges.trailing, 8) - 16 - rightEdge
+            let useSideBanner = hasBezels && max(leftCorridor, rightCorridor) >= 120
+            let controlsMinX = sideControls.map(\.minX).min() ?? size.width
+            let controlsMaxX = sideControls.map(\.maxX).max() ?? 0
+            let orbLeftCorr = controlsMinX - max(edges.leading, 8) - 16
+            let orbRightCorr = size.width - max(edges.trailing, 8) - 16 - controlsMaxX
+            let useOrbSideBanner = hasBezels && !useSideBanner && dock.panel.height < 145 && max(orbLeftCorr, orbRightCorr) >= 160
+            let bannerAtTop = useOrbSideBanner
+                ? (dock.panel.midY > size.height * 0.5)
+                : (!hasBezels || (dock.fold.map { $0.minY >= dock.panel.maxY } ?? true))
+            let orbSideLeft = orbLeftCorr >= orbRightCorr
+            return AnyView(
+                VStack(spacing: 0) {
+                    if !bannerAtTop { Spacer(minLength: 0) }
+                    HStack(spacing: 8) {
+                        if useSideBanner {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(copy.title).font(.caption.weight(.semibold)).lineLimit(2)
+                                Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(3)
+                                HStack(spacing: 8) {
+                                    Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Button(mobileActionLabel("继续", "Next")) {
+                                        completeCurrentStep(closePanelOnAdvance: shouldClose)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10).padding(.vertical, 4)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(maxWidth: max(leftCorridor, rightCorridor), alignment: .leading)
+                        } else {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(copy.title).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(copy.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Button(mobileActionLabel("跳过", "Skip")) { onFinish() }
+                                .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                            Button(mobileActionLabel("继续", "Next")) {
+                                completeCurrentStep(closePanelOnAdvance: shouldClose)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.accentColor, in: Capsule())
+                            .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .remoteSurface(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(maxWidth: useSideBanner ? max(leftCorridor, rightCorridor) : (useOrbSideBanner ? max(orbLeftCorr, orbRightCorr) : dock.panel.width))
+                    .padding(.leading, useSideBanner ? (leftCorridor >= rightCorridor ? max(edges.leading, 8) : 0) : (useOrbSideBanner ? (orbSideLeft ? max(edges.leading, 8) : 0) : dock.panel.minX))
+                    .padding(.trailing, useSideBanner ? (leftCorridor >= rightCorridor ? 0 : max(edges.trailing, 8)) : (useOrbSideBanner ? (orbSideLeft ? 0 : max(edges.trailing, 8)) : max(0, size.width - dock.panel.maxX)))
+                    .padding(.top, bannerAtTop ? max(edges.top, 6) : 0)
+                    .padding(.bottom, bannerAtTop ? 0 : max(edges.bottom, 6))
+                    .frame(maxWidth: .infinity, alignment: useSideBanner ? (leftCorridor >= rightCorridor ? .leading : .trailing) : (useOrbSideBanner ? (orbSideLeft ? .leading : .trailing) : .leading))
+                    if bannerAtTop { Spacer(minLength: 0) }
+                }
+                .frame(width: size.width, height: size.height)
+                .allowsHitTesting(true)
+            )
+        }
         let arrows = arrowTargets.map {
             TutorialCardLayout.arrowAnchor(from: arrowCardRect, toward: $0.rect, slotOffset: $0.slotOffset)
         }
@@ -599,7 +729,7 @@ struct RemoteTutorialOverlay: View {
         return AnyView(
             ZStack(alignment: .topLeading) {
                 // Zero-dimming on open-canvas gesture steps so the main desktop picture stays 100% clear!
-                if !step.isOpenCanvas(landscape: landscape) {
+                if !step.isOpenCanvas(landscape: hasBezels) {
                     if !cutoutRects.isEmpty {
                         EvenOddCutoutShape(rects: cutoutRects)
                             .fill(Color.black.opacity(0.40), style: FillStyle(eoFill: true))
@@ -689,7 +819,8 @@ struct RemoteTutorialOverlay: View {
 
                 // Content-hugging Apple TipKit popover card (centered unless step operates/alters the screen).
                 let cardAlign: Alignment = wantsTop ? .top : .center
-                guideCard(ctx: ctx, compact: landscape, isLive: true)
+                let isTinyCard = cardRect.width < 205 || cardRect.height < 165
+                guideCard(ctx: ctx, compact: landscape || cardRect.width < 236 || cardRect.height < 185, isLive: true, tiny: isTinyCard)
                     .frame(width: cardRect.width)
                     .frame(maxHeight: cardRect.height, alignment: cardAlign)
                     .frame(width: cardRect.width, height: cardRect.height, alignment: cardAlign)
@@ -758,6 +889,7 @@ struct RemoteTutorialOverlay: View {
         let w = size.width
         let h = size.height
         let m = ctx.measuredFrames
+        let hasLandscapeBezels = dock.leftBezel > 0 || dock.rightBezel > 0
         func rectTarget(_ key: String, fallback: CGRect?, inset: CGFloat = -2, radius: CGFloat = 14, showArrow: Bool = true) -> [TutorialTarget] {
             guard let r = m[key] ?? fallback else { return [] }
             return [TutorialTarget(rect: r.insetBy(dx: inset, dy: inset), cornerRadius: radius, slotOffset: 0, showScrollDot: false, isCanvas: false, showArrow: showArrow)]
@@ -809,39 +941,36 @@ struct RemoteTutorialOverlay: View {
             return list
         case .modeTrackpadSwitch, .modeFullSwitch:
             if ctx.panel == .input { return panelTarget(isDisplay: false, isInput: true) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return rectTarget("dock.input", fallback: dock.barItemRect(index: landscape ? 2 : 3, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.input", fallback: dock.barItemRect(index: hasLandscapeBezels ? 2 : 3, landscape: hasLandscapeBezels))
         case .rotateLandscape:
             if landscape { return [] }
             return rectTarget("dock.rotate", fallback: dock.barItemRect(index: 1, landscape: false))
         case .landscapeLeftKey:
-            guard landscape else { return [] }
-            let r = m["bezel.leftKey"] ?? dock.leftKey ?? CGRect(x: 0, y: 0, width: max(44, dock.leftBezel), height: h * 0.5)
+            guard hasLandscapeBezels, let r = m["bezel.leftKey"] ?? dock.leftKey else { return [] }
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: -10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightKey:
-            guard landscape else { return [] }
-            let r = m["bezel.rightKey"] ?? dock.rightKey ?? CGRect(x: 0, y: h * 0.5, width: max(44, dock.leftBezel), height: h * 0.5)
+            guard hasLandscapeBezels, let r = m["bezel.rightKey"] ?? dock.rightKey else { return [] }
             return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 10, showScrollDot: false, isCanvas: false)]
         case .landscapeRightScroll:
-            if landscape {
-                let r = m["bezel.rightScroll"] ?? dock.rightScroll ?? CGRect(x: w - max(44, dock.rightBezel), y: 0, width: max(44, dock.rightBezel), height: h)
+            if hasLandscapeBezels, let r = m["bezel.rightScroll"] ?? dock.rightScroll {
                 return [TutorialTarget(rect: r, cornerRadius: 10, slotOffset: 0, showScrollDot: true, isCanvas: false)]
             }
             let r = CGRect(x: dock.canvas.maxX - 48, y: dock.canvas.minY + 6, width: 44, height: max(80, dock.canvas.height - 12))
             return [TutorialTarget(rect: r, cornerRadius: 12, slotOffset: 0, showScrollDot: true, isCanvas: false)]
         case .displayQuality, .displayFilter:
             if ctx.panel == .display { return panelTarget(isDisplay: true, isInput: false) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return rectTarget("dock.display", fallback: dock.barItemRect(index: 0, landscape: hasLandscapeBezels))
         case .controlCenter:
             if ctx.panel == .controls { return panelTarget(isDisplay: false, isInput: false) }
-            if landscape && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
-            return circleTarget("dock.controls", fallback: dock.barItemRect(index: landscape ? 1 : 2, landscape: landscape))
+            if hasLandscapeBezels && ctx.dockFolded { return circleTarget("dock.orb", fallback: dock.fold) }
+            return circleTarget("dock.controls", fallback: dock.barItemRect(index: hasLandscapeBezels ? 1 : 2, landscape: hasLandscapeBezels))
         case .orbDisplaysAndDone:
             if let all = m["dock.allDisplays"] ?? dock.allDisplays {
                 return circleTarget("dock.allDisplays", fallback: all)
             }
-            if landscape, let fold = m["dock.orb"] ?? dock.fold {
+            if hasLandscapeBezels, let fold = m["dock.orb"] ?? dock.fold {
                 return circleTarget("dock.orb", fallback: fold)
             }
             return []
@@ -850,26 +979,26 @@ struct RemoteTutorialOverlay: View {
 
     // MARK: - Content-Hugging Apple TipKit Card (Integrated Progress Bar)
 
-    private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+    private func guideCard(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, tiny: Bool = false) -> some View {
         let copy = stepCopy(ctx: ctx, isLive: isLive)
         let isWaitingAction = isInteractiveWaiting(ctx: ctx, isLive: isLive)
         let tightPanel = isLive && !compact && ctx?.panel != nil
-        let pad: CGFloat = tightPanel ? 12 : (compact ? 14 : 16)
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let pad: CGFloat = tiny ? 9 : (tightPanel ? 12 : (compact ? 14 : 16))
+        let shape = RoundedRectangle(cornerRadius: tiny ? 16 : 20, style: .continuous)
         let progress = Double(stepIndex + 1) / Double(TutorialStep.total)
-        let bodyStack = VStack(alignment: .leading, spacing: tightPanel ? 6 : 9) {
+        let bodyStack = VStack(alignment: .leading, spacing: tiny ? 5 : (tightPanel ? 6 : 9)) {
             Text(copy.detail)
-                .font(tightPanel || compact ? .system(size: 13.5) : .system(size: 14.5))
-                .lineSpacing(tightPanel ? 2.0 : 3.0)
+                .font(tiny ? .system(size: 12.5) : (tightPanel || compact ? .system(size: 13.5) : .system(size: 14.5)))
+                .lineSpacing(tiny ? 1.5 : (tightPanel ? 2.0 : 3.0))
                 .foregroundStyle(Color.primary.opacity(0.76))
                 .fixedSize(horizontal: false, vertical: true)
 
-            stepAuxiliaryContent(ctx: ctx, compact: compact, isLive: isLive)
+            stepAuxiliaryContent(ctx: ctx, compact: compact, isLive: isLive, tiny: tiny)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        return VStack(alignment: .leading, spacing: tightPanel ? 7 : (compact ? 9 : 11)) {
-            VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: tiny ? 5 : (tightPanel ? 7 : (compact ? 9 : 11))) {
+            VStack(alignment: .leading, spacing: tiny ? 3 : 5) {
                 HStack(spacing: 6) {
                     Text(step.chapterLabel)
                         .font(.system(size: 11, weight: .semibold))
@@ -909,20 +1038,21 @@ struct RemoteTutorialOverlay: View {
                 }
                 .frame(height: 3)
                 Text(copy.title)
-                    .font(.system(size: compact ? 15.5 : 17, weight: .semibold))
+                    .font(.system(size: tiny ? 13.5 : (compact ? 15.5 : 17), weight: .semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .padding(.top, 1)
+                    .lineLimit(tiny ? 1 : 2)
+                    .minimumScaleFactor(tiny ? 0.8 : 1.0)
+                    .padding(.top, tiny ? 0 : 1)
             }
 
             ViewThatFits(in: .vertical) {
                 bodyStack
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical, showsIndicators: tiny || compact) {
                     bodyStack
                 }
             }
 
-            footerRow(ctx: ctx, compact: compact, isLive: isLive, isWaitingAction: isWaitingAction)
+            footerRow(ctx: ctx, compact: compact, isLive: isLive, isWaitingAction: isWaitingAction, tiny: tiny)
         }
         .padding(pad)
         .remoteSurface(shape)
@@ -1011,7 +1141,7 @@ struct RemoteTutorialOverlay: View {
     }
 
     @ViewBuilder
-    private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool) -> some View {
+    private func stepAuxiliaryContent(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, tiny: Bool = false) -> some View {
         switch step {
         case .welcome:
             let items = [
@@ -1036,14 +1166,23 @@ struct RemoteTutorialOverlay: View {
                 }
             }
         case .modeTrackpadTry:
-            VStack(spacing: 6) {
-                HStack(spacing: 6) {
+            if tiny {
+                VStack(spacing: 4) {
                     gestureChip(mobileActionLabel("轻点 (Tap)", "Tap"), mobileActionLabel("单击", "Click"))
                     gestureChip(mobileActionLabel("连点两下", "2× tap"), mobileActionLabel("双击", "Double"))
-                }
-                HStack(spacing: 6) {
                     gestureChip(mobileActionLabel("双指轻点", "2-finger"), mobileActionLabel("右键", "Right"))
                     gestureChip(mobileActionLabel("单指滑动", "Slide"), mobileActionLabel("移指针/滚页", "Move/Scroll"))
+                }
+            } else {
+                VStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        gestureChip(mobileActionLabel("轻点 (Tap)", "Tap"), mobileActionLabel("单击", "Click"))
+                        gestureChip(mobileActionLabel("连点两下", "2× tap"), mobileActionLabel("双击", "Double"))
+                    }
+                    HStack(spacing: 6) {
+                        gestureChip(mobileActionLabel("双指轻点", "2-finger"), mobileActionLabel("右键", "Right"))
+                        gestureChip(mobileActionLabel("单指滑动", "Slide"), mobileActionLabel("移指针/滚页", "Move/Scroll"))
+                    }
                 }
             }
         case .modeFullSwitch:
@@ -1062,7 +1201,7 @@ struct RemoteTutorialOverlay: View {
                 .buttonStyle(.plain)
             }
         case .landscapeLeftKey, .landscapeRightKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 VStack(alignment: .leading, spacing: 8) {
                     landscapeBezelDiagram(highlightTop: step == .landscapeLeftKey)
                     Button(action: onRotate) {
@@ -1092,12 +1231,12 @@ struct RemoteTutorialOverlay: View {
             }
         case .gestureThreeFinger:
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(mobileActionLabel("三指轻点", "3-finger tap")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).frame(width: 60, alignment: .leading)
+                HStack(alignment: .top, spacing: 6) {
+                    Text(mobileActionLabel("三指轻点", "3-finger tap")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: true, vertical: false)
                     Text(mobileActionLabel("随时呼出 / 收起键盘", "Toggle keyboard")).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 HStack(alignment: .top, spacing: 6) {
-                    Text(mobileActionLabel("三指滑动", "3-finger swipe")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).frame(width: 60, alignment: .leading)
+                    Text(mobileActionLabel("三指滑动", "3-finger swipe")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: true, vertical: false)
                     Text(mobileActionLabel("上滑多任务；Mac 切桌面 / Win 切窗口（手机四指切桌面）", "Overview; spaces & windows")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
@@ -1163,15 +1302,16 @@ struct RemoteTutorialOverlay: View {
         }
     }
 
-    private func footerRow(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, isWaitingAction: Bool) -> some View {
+    private func footerRow(ctx: TutorialLiveContext?, compact: Bool, isLive: Bool, isWaitingAction: Bool, tiny: Bool = false) -> some View {
         let shouldClose = step == .modeTrackpadSwitch || step == .modeFullSwitch || step == .displayFilter || step == .controlCenter
-        return HStack(spacing: 8) {
+        let btnH: CGFloat = tiny ? 26 : 32
+        return HStack(spacing: tiny ? 5 : 8) {
             if stepIndex > 0 {
                 Button(action: goToBack) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: tiny ? 12 : 13, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: btnH, height: btnH)
                         .background(Color.primary.opacity(0.07), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -1185,41 +1325,44 @@ struct RemoteTutorialOverlay: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onFinish()
                 } label: {
-                    Text(mobileActionLabel("完成并开始使用", "Done"))
+                    Text(tiny ? mobileActionLabel("完成", "Done") : mobileActionLabel("完成并开始使用", "Done"))
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, 18)
-                        .frame(minHeight: 34)
+                        .padding(.horizontal, tiny ? 12 : 18)
+                        .frame(minHeight: tiny ? 26 : 34)
                         .background(Color.accentColor, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.done")
             } else {
                 Button(action: onFinish) {
-                    Text(mobileActionLabel("跳过教程", "Skip tour"))
+                    Text(compact ? mobileActionLabel("跳过", "Skip") : mobileActionLabel("跳过教程", "Skip tour"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, compact ? 6 : 8)
-                        .frame(minHeight: 32)
+                        .minimumScaleFactor(0.8)
+                        .padding(.horizontal, tiny ? 3 : (compact ? 4 : 8))
+                        .frame(minHeight: btnH)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.skip")
 
                 let nextLabel: String = {
                     if step == .welcome { return mobileActionLabel("开始体验", "Start") }
-                    if step == .displayQuality && ctx?.panel == .display { return mobileActionLabel("继续 · 试滤镜", "Continue · Filters") }
-                    return mobileActionLabel("继续", "Continue")
+                    if step == .displayQuality && ctx?.panel == .display {
+                        return compact ? mobileActionLabel("滤镜", "Filters") : mobileActionLabel("继续 · 试滤镜", "Continue · Filters")
+                    }
+                    return tiny ? mobileActionLabel("继续", "Next") : mobileActionLabel("继续", "Continue")
                 }()
                 Button { goToNext(closePanel: shouldClose) } label: {
                     Text(nextLabel)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Color.white)
-                        .padding(.horizontal, compact ? 14 : 16)
-                        .frame(minHeight: 32)
+                        .padding(.horizontal, tiny ? 9 : (compact ? 10 : 16))
+                        .frame(minHeight: btnH)
                         .background(Color.accentColor, in: Capsule())
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tutorial.next")
@@ -1295,7 +1438,7 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeLeftKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 return (
                     mobileActionLabel("左键单击（竖屏 / 横屏）", "Left Click"),
                     mobileActionLabel(
@@ -1312,7 +1455,7 @@ struct RemoteTutorialOverlay: View {
                 )
             )
         case .landscapeRightKey:
-            if isLive && !landscape {
+            if isLive && !hasBezels {
                 return (
                     mobileActionLabel("右键单击（竖屏 / 横屏）", "Right Click"),
                     mobileActionLabel(
@@ -1331,7 +1474,7 @@ struct RemoteTutorialOverlay: View {
         case .landscapeRightScroll:
             return (
                 mobileActionLabel("右侧 · 惯性滚轮", "Right Edge · Scroll"),
-                isLive && !landscape
+                isLive && !hasBezels
                     ? mobileActionLabel(
                         "沿画面右侧边缘上下滑即可 120 Hz 惯性滚动，轻触即停；横屏时扩展至右侧边框。",
                         "Slide along the right side of the picture for 120 Hz inertia scrolling; expands to the bezel in landscape."
@@ -1420,33 +1563,46 @@ struct RemoteTutorialOverlay: View {
 
     private func previewBody(in bounds: CGSize, edges: EdgeInsets) -> some View {
         let wide = bounds.width > bounds.height
+        let short = bounds.height < 420
         return ZStack {
             Color(red: 0.07, green: 0.08, blue: 0.10).ignoresSafeArea()
-            VStack(spacing: 12) {
-                Spacer(minLength: max(8, edges.top))
-
-                if step == .welcome || step == .orbDisplaysAndDone {
-                    Spacer(minLength: 4)
-                    guideCard(ctx: nil, compact: wide, isLive: false)
-                        .frame(maxWidth: 340)
-                        .padding(.horizontal, 18)
-                    Spacer(minLength: 8)
-                } else if wide {
-                    HStack(alignment: .center, spacing: 18) {
-                        interactivePreviewStage(maxW: max(220, bounds.width * 0.50), maxH: max(180, bounds.height - 96))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        guideCard(ctx: nil, compact: true, isLive: false)
-                            .frame(maxWidth: min(320, bounds.width * 0.42))
+            if step == .welcome || step == .orbDisplaysAndDone {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 12) {
+                        Spacer(minLength: short ? 8 : 12)
+                        guideCard(ctx: nil, compact: wide || short, isLive: false)
+                            .frame(maxWidth: 340)
+                            .padding(.horizontal, 18)
+                        Spacer(minLength: short ? 8 : 12)
                     }
-                    .padding(.horizontal, max(16, edges.leading + 10))
-                    .padding(.bottom, max(12, edges.bottom + 8))
-                } else {
-                    guideCard(ctx: nil, compact: false, isLive: false)
-                        .frame(maxWidth: 340)
+                    .frame(minHeight: bounds.height)
+                    .frame(maxWidth: .infinity)
+                }
+            } else if wide && bounds.width >= 520 {
+                HStack(alignment: .center, spacing: short ? 14 : 18) {
+                    interactivePreviewStage(maxW: min(bounds.width * 0.46, 390), maxH: max(104, bounds.height - (short ? 40 : 84)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    guideCard(ctx: nil, compact: bounds.width < 680 || short, isLive: false)
+                        .frame(maxWidth: min(320, bounds.width * 0.44))
+                }
+                .padding(.vertical, short ? 8 : 10)
+                .padding(.horizontal, 16)
+            } else {
+                ScrollView(.vertical, showsIndicators: short) {
+                    VStack(spacing: short ? 8 : 12) {
+                        Spacer(minLength: short ? 8 : 12)
+                        guideCard(ctx: nil, compact: short, isLive: false)
+                            .frame(maxWidth: 340)
+                            .padding(.horizontal, 18)
+                        interactivePreviewStage(
+                            maxW: max(220, bounds.width - 36),
+                            maxH: short ? max(104, min(140, bounds.height * 0.44)) : max(180, bounds.height * 0.38)
+                        )
                         .padding(.horizontal, 18)
-                    interactivePreviewStage(maxW: max(240, bounds.width - 36), maxH: max(180, bounds.height * 0.38))
-                        .padding(.horizontal, 18)
-                    Spacer(minLength: max(10, edges.bottom + 6))
+                        Spacer(minLength: short ? 8 : 12)
+                    }
+                    .frame(minHeight: bounds.height)
+                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -1495,19 +1651,21 @@ struct RemoteTutorialOverlay: View {
             } else if step == .modeTrackpadTry {
                 let totalW = stageW - bezel * 2 - 16
                 let scrollW: CGFloat = 24
-                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: totalW, height: stageH * 0.40 - 30)
+                let padRect = CGRect(x: bezel + 8, y: stageH * 0.52, width: totalW, height: max(24, stageH * 0.40 - 30))
                 let scrollMidX = padRect.maxX - scrollW * 0.5
                 Button { completeCurrentStep(closePanelOnAdvance: false) } label: {
                     HStack(spacing: 0) {
                         VStack(spacing: 0) {
                             Spacer()
-                            Divider().background(Color.white.opacity(0.28))
-                            HStack(spacing: 0) {
-                                Text(mobileActionLabel("左键", "L")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
-                                Divider().background(Color.white.opacity(0.28)).frame(height: 14)
-                                Text(mobileActionLabel("右键", "R")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                            if padRect.height >= 42 {
+                                Divider().background(Color.white.opacity(0.28))
+                                HStack(spacing: 0) {
+                                    Text(mobileActionLabel("左键", "L")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                                    Divider().background(Color.white.opacity(0.28)).frame(height: 14)
+                                    Text(mobileActionLabel("右键", "R")).font(.system(size: 8.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(maxWidth: .infinity)
+                                }
+                                .frame(height: 20)
                             }
-                            .frame(height: 20)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 

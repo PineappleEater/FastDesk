@@ -107,7 +107,9 @@ internal class DockLayout(
                     else -> 56f
                 }
                 val symmetricBezel = minOf(maxOf(cutoutDepth, baseBezel), w * 0.14f)
-                val lb: Float = if (mouseKey) symmetricBezel else housingLeft
+                // Reserve the unobstructed left bezel in Landscape-Right for DirectTouch too so
+                // default controls stay strictly off the desktop canvas and clear of the cutout.
+                val lb: Float = if (mouseKey || (housingRight > 0f && housingLeft == 0f)) symmetricBezel else housingLeft
                 val rb: Float = symmetricBezel
                 leftBezel = lb
                 rightBezel = rb
@@ -119,12 +121,18 @@ internal class DockLayout(
                 val cutout = cutoutExclusion(w, h, housingLeft, housingRight, cutoutTop, cutoutBottom)
                 cutoutRect = cutout
 
-                val bottomPad = if (bottom > 0f) 10f else 8f
+                val bottomPad = if (bottom > 0f) 10f else if (h < 340f) 6f else 8f
+                val localCollapseGap = if (h < 340f) 4f else COLLAPSE_GAP
                 val tabH = landscapeTabHeight(h)
-                val usableH = (h - TOP_PAD - bottomPad - tabH - COLLAPSE_GAP).coerceAtLeast(1f)
+                val minBarH = if (h < 360f) 114f else 128f
+                val usableH = (h - TOP_PAD - bottomPad - tabH - localCollapseGap).coerceAtLeast(1f)
                 // Landscape expanded capsule holds 3 buttons (Display, Controls, Input); Rotate & Keyboard live in the right column.
-                val preferredBarH = (h * 0.34f).coerceIn(128f, 150f)
-                val barH = if (usableH >= 128f) minOf(preferredBarH, usableH) else maxOf(116f, usableH)
+                val preferredBarH = when {
+                    h < 360f -> 114f
+                    h < 385f -> 132f
+                    else -> (h * 0.34f).coerceIn(132f, 150f)
+                }
+                val barH = if (usableH >= minBarH) minOf(preferredBarH, usableH) else maxOf(114f, usableH)
 
                 // Shared column centerlines align 44dp circles/tabs and the 48dp bar with 0.0dp drift across modes.
                 val rightColMidX = minOf(
@@ -147,9 +155,15 @@ internal class DockLayout(
                     rawOrbX = bounds.minX + (bounds.maxX - bounds.minX) * orbXFraction.coerceIn(0f, 1f)
                     rawOrbY = bounds.minY + (bounds.maxY - bounds.minY) * orbYFraction.coerceIn(0f, 1f)
                 } else {
-                    // Default all landscape controls to the right edge with the tall control tab anchored bottom-right.
-                    rawOrbX = rightRawX
-                    rawOrbY = bounds.maxY
+                    // When the right edge holds a physical cutout in a two-bezel trackpad mode,
+                    // default the orb stack to the unobstructed left bezel so controls stay off canvas.
+                    if (housingRight > 0f && housingLeft == 0f && lb >= LANDSCAPE_BAR_WIDTH) {
+                        rawOrbX = leftRawX
+                        rawOrbY = bounds.maxY
+                    } else {
+                        rawOrbX = rightRawX
+                        rawOrbY = bounds.maxY
+                    }
                 }
                 val orbOrigin = resolveOrbOrigin(rawOrbX, rawOrbY, w, h, bottom, cutout, tabH)
                 val foldFrame = Rect(orbOrigin.x, orbOrigin.y, orbOrigin.x + ORB_SIZE, orbOrigin.y + tabH)
@@ -159,8 +173,8 @@ internal class DockLayout(
                 val minBarX = EDGE_PAD
                 val maxBarX = maxOf(minBarX, w - EDGE_PAD - LANDSCAPE_BAR_WIDTH)
                 val alignedX = (foldFrame.center.x - LANDSCAPE_BAR_WIDTH * 0.5f).coerceIn(minBarX, maxBarX)
-                val belowY = foldFrame.bottom + COLLAPSE_GAP
-                val aboveY = foldFrame.top - COLLAPSE_GAP - barH
+                val belowY = foldFrame.bottom + localCollapseGap
+                val aboveY = foldFrame.top - localCollapseGap - barH
                 val belowRect = Rect(alignedX, belowY, alignedX + LANDSCAPE_BAR_WIDTH, belowY + barH)
                 val aboveRect = Rect(alignedX, aboveY, alignedX + LANDSCAPE_BAR_WIDTH, aboveY + barH)
                 fun clearsCutout(rect: Rect) = cutout == null || !rect.overlaps(cutout)
@@ -190,16 +204,36 @@ internal class DockLayout(
                 val rightLimit = w - maxOf(rb, 12f) - 8f
                 val anchorMidX = (controlsLeft + controlsRight) * 0.5f
                 val panelGap = 10f
-                val px: Float
-                val pw: Float
-                if (anchorMidX <= w * 0.5f) {
-                    px = controlsRight + panelGap
-                    pw = minOf(rightLimit - px, 400f).coerceAtLeast(1f)
+                val sideRightW = rightLimit - (controlsRight + panelGap)
+                val sideLeftW = (controlsLeft - panelGap) - leftLimit
+                val bestSideW = if (anchorMidX <= w * 0.5f) sideRightW else sideLeftW
+                val interiorHoriz = (controlsLeft > leftLimit + 16f) && (controlsRight < rightLimit - 16f)
+                val controlsTop = minOf(foldFrame.top, if (folded) foldFrame.top else barFrame.top)
+                val controlsBottom = maxOf(foldFrame.bottom, if (folded) foldFrame.bottom else barFrame.bottom)
+                val roomAbove = controlsTop - 8f - 12f
+                val roomBelow = (h - 12f) - (controlsBottom + 8f)
+                val minFullBand = if (maxOf(sideLeftW, sideRightW) < 260f) 88f else 140f
+                panel = if (interiorHoriz && bestSideW < 300f && maxOf(roomAbove, roomBelow) >= minFullBand) {
+                    val fullW = minOf(rightLimit - leftLimit, 400f).coerceAtLeast(1f)
+                    val cx = maxOf(leftLimit, (leftLimit + rightLimit - fullW) * 0.5f)
+                    if (roomBelow >= roomAbove) {
+                        val py = controlsBottom + 8f
+                        Rect(cx, py, cx + fullW, (h - 12f).coerceAtLeast(py + 1f))
+                    } else {
+                        Rect(cx, 12f, cx + fullW, (12f + roomAbove).coerceAtLeast(13f))
+                    }
                 } else {
-                    pw = minOf(controlsLeft - panelGap - leftLimit, 400f).coerceAtLeast(1f)
-                    px = maxOf(leftLimit, controlsLeft - panelGap - pw)
+                    val px: Float
+                    val pw: Float
+                    if (anchorMidX <= w * 0.5f) {
+                        px = controlsRight + panelGap
+                        pw = minOf(sideRightW, 400f).coerceAtLeast(1f)
+                    } else {
+                        pw = minOf(sideLeftW, 400f).coerceAtLeast(1f)
+                        px = maxOf(leftLimit, controlsLeft - panelGap - pw)
+                    }
+                    Rect(px, 12f, px + pw, (h - 12f).coerceAtLeast(13f))
                 }
-                panel = Rect(px, 12f, px + pw, (h - 12f).coerceAtLeast(13f))
 
                 fold = foldFrame
                 bar = if (folded) null else barFrame
@@ -269,8 +303,15 @@ internal class DockLayout(
                 val cutoutLeftX = if (cutout != null && cutout.left >= w * 0.5f) cutout.left - 6f - ORB_SIZE else null
                 val rotFrame: Rect = if (allDisplays != null) {
                     val pass1 = buildList {
-                        add(Offset(allDisplays.left, allDisplays.bottom + 10f) to false)
-                        add(Offset(allDisplays.left, allDisplays.bottom + 8f) to false)
+                        if (h < 340f) {
+                            add(Offset(allDisplays.left, allDisplays.bottom + 4f) to false)
+                        } else {
+                            add(Offset(allDisplays.left, allDisplays.bottom + 10f) to false)
+                            add(Offset(allDisplays.left, allDisplays.bottom + 8f) to false)
+                        }
+                        if (housingRight > 0f && housingLeft == 0f && lb >= LANDSCAPE_BAR_WIDTH) {
+                            add(Offset(leftRawX, topY) to false)
+                        }
                         if (cutoutLeftX != null) add(Offset(cutoutLeftX, allDisplays.bottom + 10f) to false)
                         add(Offset(rightInwardX, allDisplays.bottom + 10f) to false)
                         add(Offset(rightRawX, (cutout?.bottom ?: (allDisplays.bottom + 10f)) + 8f) to false)
@@ -279,13 +320,15 @@ internal class DockLayout(
                     }
                     val pass2 = buildList {
                         add(Offset(allDisplays.left, allDisplays.bottom + 6f) to false)
+                        add(Offset(allDisplays.left, allDisplays.bottom + 4f) to false)
+                        add(Offset(allDisplays.left, allDisplays.bottom + 2f) to false)
                         if (cutoutLeftX != null) add(Offset(cutoutLeftX, allDisplays.bottom + 8f) to false)
                         add(Offset(rightInwardX, topY) to true)
                         add(Offset(rightInwardX, circleBounds.maxY) to true)
                         add(Offset(leftRawX, topY) to true)
                         add(Offset(leftRawX, circleBounds.maxY) to true)
                     }
-                    pickSpot(pass1, ORB_SIZE, usedAfterAll, 6f)
+                    pickSpot(pass1, ORB_SIZE, usedAfterAll, if (h < 340f) 2f else 6f)
                         ?: pickSpot(pass2, ORB_SIZE, usedAfterAll, 0f)
                         ?: run {
                             val fb = resolveOrbOrigin(leftRawX, topY, w, h, bottom, cutout, ORB_SIZE)
@@ -332,6 +375,9 @@ internal class DockLayout(
                     Offset(foldFrame.left, primaryTopY - 10f - ORB_SIZE) to false,
                     Offset(foldFrame.left, foldFrame.top - 10f - ORB_SIZE) to false,
                     Offset(foldFrame.left, primaryTopY - 6f - ORB_SIZE) to false,
+                    Offset(foldFrame.left, primaryTopY - 4f - ORB_SIZE) to false,
+                    Offset(foldFrame.left, primaryTopY - 2f - ORB_SIZE) to false,
+                    Offset(foldFrame.left, primaryTopY - ORB_SIZE) to false,
                     Offset(barAlignedX, barFrame.top - 10f - ORB_SIZE) to false,
                     Offset(inwardX, primaryTopY) to false,
                     Offset(inwardX, foldFrame.top) to false,
@@ -361,8 +407,8 @@ internal class DockLayout(
         if (index !in 0 until count) return null
         val left = if (landscape) b.left else b.left + 4f
         val right = if (landscape) b.right else b.right - 4f
-        val top = if (landscape) b.top + 4f else b.top
-        val bottom = if (landscape) b.bottom - 4f else b.bottom
+        val top = if (landscape) b.top + 2f else b.top
+        val bottom = if (landscape) b.bottom - 2f else b.bottom
         val w = right - left
         val h = bottom - top
         if (w <= 0f || h <= 0f) return null
@@ -389,7 +435,8 @@ internal class DockLayout(
         fun landscapeTabHeight(height: Float): Float = when {
             height >= 420f -> 68f
             height >= 385f -> 60f
-            else -> 54f
+            height >= 360f -> 48f
+            else -> 44f
         }
 
         fun orbBounds(width: Float, height: Float, bottom: Float, orbHeight: Float = ORB_SIZE): OrbBounds {
@@ -425,7 +472,7 @@ internal class DockLayout(
             } else {
                 val half = when {
                     cutoutDepth >= 54f -> minOf(h * 0.22f, 70f)
-                    cutoutDepth >= 36f -> minOf(h * 0.27f, 106f)
+                    cutoutDepth >= 36f -> minOf(h * 0.28f, 108f)
                     else -> minOf(h * 0.15f, 36f)
                 }
                 minY = (h * 0.5f - half).coerceAtLeast(0f)
@@ -656,8 +703,8 @@ internal object TutorialCardLayout {
         for ((passIdx, scale) in scales.withIndex()) {
             val (sw, sh) = scale
             val isUltraCompact = passIdx == scales.lastIndex
-            val minCardW = minOf(if (isUltraCompact) 136f else 180f, safe.width)
-            val minCardH = minOf(if (isUltraCompact) 84f else 110f, safe.height)
+            val minCardW = minOf(if (isUltraCompact) 188f else 220f, safe.width)
+            val minCardH = minOf(if (isUltraCompact) 124f else 134f, safe.height)
             val cw = (baseW * sw).coerceIn(minCardW, safe.width)
             val ch = (baseH * sh).coerceIn(minCardH, safe.height)
 

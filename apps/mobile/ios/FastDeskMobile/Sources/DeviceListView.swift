@@ -235,33 +235,41 @@ struct DeviceListView: View {
                         .transition(.opacity)
                 } else if let notice = errorBanner ?? infoBanner {
                     let isError = errorBanner != nil
-                    ZStack {
-                        Color.black.opacity(0.28)
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                if isError { self.errorBanner = nil } else { self.infoBanner = nil }
+                    GeometryReader { geo in
+                        ZStack {
+                            Color.black.opacity(0.28)
+                                .ignoresSafeArea()
+                                .onTapGesture {
+                                    if isError { self.errorBanner = nil } else { self.infoBanner = nil }
+                                }
+                            VStack(spacing: 12) {
+                                ScrollView(.vertical, showsIndicators: true) {
+                                    VStack(spacing: 10) {
+                                        Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                            .font(.title2)
+                                            .foregroundColor(isError ? .orange : .green)
+                                        Text(isError ? StreamView.localizeStreamError(notice) : notice)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                            .multilineTextAlignment(.center)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .frame(maxHeight: max(60, geo.size.height - 140))
+                                Button(mobileActionLabel("知道了", "OK")) {
+                                    if isError { self.errorBanner = nil } else { self.infoBanner = nil }
+                                }
+                                .mobileButton(prominent: true)
+                                .controlSize(.small)
                             }
-                        VStack(spacing: 12) {
-                            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.title2)
-                                .foregroundColor(isError ? .orange : .green)
-                            Text(isError ? StreamView.localizeStreamError(notice) : notice)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.center)
-                            Button(mobileActionLabel("知道了", "OK")) {
-                                if isError { self.errorBanner = nil } else { self.infoBanner = nil }
-                            }
-                            .mobileButton(prominent: true)
-                            .controlSize(.small)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 20)
+                            .frame(maxWidth: 360, maxHeight: max(140, geo.size.height - 32))
+                            .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
+                            .padding(.horizontal, 32)
                         }
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: 360)
-                        .remoteSurface(RoundedRectangle(cornerRadius: Corner.large, style: .continuous))
-                        .padding(.horizontal, 32)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .transition(.opacity)
                 }
             }
@@ -327,7 +335,8 @@ struct DeviceListView: View {
             }
 
             if dynamicTypeSize.isAccessibilitySize {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 8, alignment: .leading)], spacing: 4) {
+                let minCol: CGFloat = dynamicTypeSize >= .accessibility2 ? 220 : 128
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: minCol), spacing: 8, alignment: .leading)], spacing: 4) {
                     deviceUtilities(for: peer, expanded: true)
                 }
             } else {
@@ -345,9 +354,10 @@ struct DeviceListView: View {
     /// The dot says online. At the right, More stands above how the computer is reached.
     private func deviceHeader(for peer: PeerDevice) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: peer.osSymbolName).font(.title2)
+            Image(systemName: peer.osSymbolName)
+                .font(dynamicTypeSize.isAccessibilitySize ? .body : .title2)
                 .foregroundStyle(peer.online ? Color.accentColor : Color.secondary)
-                .frame(width: 28).accessibilityHidden(true)
+                .frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     OnlineDot(online: peer.online)
@@ -355,6 +365,9 @@ struct DeviceListView: View {
                 }
                 Text(peer.device_id.hasPrefix("qr-") ? peer.os + " · " + mobileActionLabel("已配对", "Paired") : peer.os)
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if dynamicTypeSize >= .xLarge {
+                    Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 4)
@@ -370,7 +383,9 @@ struct DeviceListView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(mobileActionLabel("\(peer.hostname) 的更多工具", "More tools for \(peer.hostname)"))
                 .accessibilityIdentifier("device.more")
-                Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                if dynamicTypeSize < .xLarge {
+                    Text(peer.linkBadgeText).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
+                }
             }
         }
     }
@@ -1165,7 +1180,7 @@ private struct DesktopPreview: View {
             .disabled(busy || refreshing)
             .padding(8)
         }
-        .frame(maxWidth: maxHeight * ratio)
+        .frame(minWidth: 132, maxWidth: max(132, maxHeight * ratio))
         .frame(maxWidth: .infinity)
         .animation(.easeInOut(duration: 0.35), value: image == nil)
     }

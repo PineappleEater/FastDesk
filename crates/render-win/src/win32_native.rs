@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Gdi::{
     BLACK_BRUSH, HBRUSH, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -33,13 +33,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindowAsync, TranslateMessage,
     CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HTCLIENT, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_APP,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    HWND_TOPMOST, IDC_ARROW, MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_ASYNCWINDOWPOS,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+    WINDOWPLACEMENT, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NCDESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -179,6 +180,74 @@ fn monitor_rect_for_window(hwnd: HWND) -> RECT {
             right: sw as i32,
             bottom: sh as i32,
         }
+    }
+}
+
+fn monitor_work_rect_for_window(hwnd: HWND) -> RECT {
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return mi.rcWork;
+        }
+        let (sw, sh) = primary_screen_pixels();
+        RECT {
+            left: 0,
+            top: 0,
+            right: sw as i32,
+            bottom: sh as i32,
+        }
+    }
+}
+
+fn clamp_outer_rect_to_work(w: i32, h: i32, work: RECT) -> RECT {
+    let work_w = (work.right - work.left).max(320);
+    let work_h = (work.bottom - work.top).max(240);
+    let max_w = ((work_w as f64) * 0.92).floor() as i32;
+    let max_h = ((work_h as f64) * 0.92).floor() as i32;
+    let cw = w.min(max_w.max(320.min(work_w))).min(work_w).max(64);
+    let ch = h.min(max_h.max(240.min(work_h))).min(work_h).max(64);
+    let left = work.left + (work_w - cw) / 2;
+    let top = work.top + (work_h - ch) / 2;
+    RECT {
+        left,
+        top,
+        right: left + cw,
+        bottom: top + ch,
+    }
+}
+
+fn clamp_existing_rect_to_work(r: RECT, work: RECT, min_w: i32, min_h: i32) -> RECT {
+    let work_w = (work.right - work.left).max(64);
+    let work_h = (work.bottom - work.top).max(64);
+    let rw = (r.right - r.left).max(min_w.min(work_w)).min(work_w);
+    let rh = (r.bottom - r.top).max(min_h.min(work_h)).min(work_h);
+    let left = r.left.max(work.left).min(work.right - rw);
+    let top = r.top.max(work.top).min(work.bottom - rh);
+    RECT {
+        left,
+        top,
+        right: left + rw,
+        bottom: top + rh,
+    }
+}
+
+pub fn window_screen_pixels(hwnd_raw: usize) -> (u32, u32) {
+    if hwnd_raw == 0 {
+        return primary_screen_pixels();
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return primary_screen_pixels();
+        }
+        let mr = monitor_rect_for_window(hwnd);
+        let w = (mr.right - mr.left).max(640) as u32;
+        let h = (mr.bottom - mr.top).max(480) as u32;
+        (w - (w % 2), h - (h % 2))
     }
 }
 
@@ -504,26 +573,37 @@ impl NativeWinHost {
                 return;
             }
 
-            // Scale initial window size by per-monitor DPI so logical 1280x820 looks crisp on 150%/200% displays
-            let scale = window_dpi_scale(hwnd);
-            if (scale - 1.0).abs() > 0.05 {
-                let mut dpi_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: ((width.max(900.0) * scale).round() as i32),
-                    bottom: ((height.max(580.0) * scale).round() as i32),
-                };
-                let _ = AdjustWindowRectEx(&mut dpi_rect, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    dpi_rect.right - dpi_rect.left,
-                    dpi_rect.bottom - dpi_rect.top,
-                    SWP_NOMOVE | SWP_NOACTIVATE,
-                );
-            }
+            // Scale initial window size by per-monitor DPI and clamp + center inside monitor work area
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let scale = (dpi as f64) / 96.0;
+            let mut dpi_rect = RECT {
+                left: 0,
+                top: 0,
+                right: ((width.max(520.0) * scale).round() as i32),
+                bottom: ((height.max(340.0) * scale).round() as i32),
+            };
+            let _ = AdjustWindowRectExForDpi(
+                &mut dpi_rect,
+                WS_OVERLAPPEDWINDOW,
+                false,
+                WS_EX_APPWINDOW,
+                dpi,
+            );
+            let work = monitor_work_rect_for_window(hwnd);
+            let clamped = clamp_outer_rect_to_work(
+                dpi_rect.right - dpi_rect.left,
+                dpi_rect.bottom - dpi_rect.top,
+                work,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                clamped.left,
+                clamped.top,
+                clamped.right - clamped.left,
+                clamped.bottom - clamped.top,
+                SWP_NOACTIVATE,
+            );
 
             let mut cr = RECT::default();
             let _ = GetClientRect(hwnd, &mut cr);
@@ -577,7 +657,7 @@ impl NativeWinHost {
         unsafe {
             if self.hwnd_raw != 0 && IsWindow(Some(self.hwnd())).as_bool() {
                 let _ = PostMessageW(Some(self.hwnd()), WM_FD_LAYOUT, WPARAM(0), LPARAM(0));
-                if was_full_menu && (!expanded || (h as i32) <= 96) {
+                if was_full_menu && (!expanded || (h as i32) <= 120) {
                     let _ = PostMessageW(Some(self.hwnd()), WM_FD_FOCUS_STREAM, WPARAM(0), LPARAM(0));
                 }
             }
@@ -614,6 +694,10 @@ impl NativeWinHost {
 
     pub fn set_appearance(&self, theme_mode: i32) {
         apply_dwm_appearance(self.hwnd_raw as *mut c_void, theme_mode);
+    }
+
+    pub fn current_monitor_pixels(&self) -> (u32, u32) {
+        window_screen_pixels(self.hwnd_raw)
     }
 
     pub fn set_topbar_hover(&self, hovered: bool) {
@@ -1161,9 +1245,25 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
                 l.saved_normal_rect = cur;
                 l.was_mini = true;
             }
-            let mw = (520.0 * scale).round() as i32;
-            let mh = (340.0 * scale).round() as i32;
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), cur.left, cur.top, mw, mh, SWP_NOACTIVATE);
+            let work = monitor_work_rect_for_window(hwnd);
+            let min_w = (520.0 * scale).round() as i32;
+            let min_h = (340.0 * scale).round() as i32;
+            let raw_mini = RECT {
+                left: cur.left,
+                top: cur.top,
+                right: cur.left + min_w,
+                bottom: cur.top + min_h,
+            };
+            let clamped_mini = clamp_existing_rect_to_work(raw_mini, work, min_w, min_h);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                clamped_mini.left,
+                clamped_mini.top,
+                clamped_mini.right - clamped_mini.left,
+                clamped_mini.bottom - clamped_mini.top,
+                SWP_NOACTIVATE,
+            );
         } else {
             let restore = ctx
                 .layout
@@ -1174,13 +1274,17 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
                 })
                 .unwrap_or_default();
             if restore.right - restore.left > 200 {
+                let work = monitor_work_rect_for_window(hwnd);
+                let min_w = (520.0 * scale).round() as i32;
+                let min_h = (340.0 * scale).round() as i32;
+                let clamped_restore = clamp_existing_rect_to_work(restore, work, min_w, min_h);
                 let _ = SetWindowPos(
                     hwnd,
                     Some(if top { HWND_TOPMOST } else { HWND_NOTOPMOST }),
-                    restore.left,
-                    restore.top,
-                    restore.right - restore.left,
-                    restore.bottom - restore.top,
+                    clamped_restore.left,
+                    clamped_restore.top,
+                    clamped_restore.right - clamped_restore.left,
+                    clamped_restore.bottom - clamped_restore.top,
                     SWP_NOACTIVATE,
                 );
             }
@@ -1264,21 +1368,48 @@ unsafe fn layout_orb(hwnd: HWND, ctx: &WindowCtx) {
 
         let mut pt = POINT { x: 0, y: 0 };
         let _ = ClientToScreen(hwnd, &mut pt);
-        let client_w = (cr.right - cr.left).max(400);
-        // Keep fullscreen orb_hwnd width fixed at full screen width (client_w, ox = pt.x) in both
-        // collapsed (74 logical px) and expanded states for zero horizontal jump and full submenu room.
+        let client_w = (cr.right - cr.left).max(64);
         let (ox, ow) = (pt.x, client_w);
+        let (oy, clamped_orb_h) = if fs {
+            let mon = monitor_rect_for_window(hwnd);
+            let avail_fs = (mon.bottom - pt.y).max(scaled_topbar);
+            (pt.y, scaled_orb_h.min(avail_fs))
+        } else {
+            let work = monitor_work_rect_for_window(hwnd);
+            let margin = (8.0 * scale).round() as i32;
+            let min_h = (240.0 * scale).round() as i32;
+            let max_h = (work.bottom - work.top - 2 * margin).max(min_h);
+            let avail_below = work.bottom - pt.y - margin;
+            let ch = if orb_expanded {
+                if orb_logical_h < 200 {
+                    // Hover tooltips and slim banners never jump upward out from under the cursor.
+                    scaled_orb_h.min(avail_below.max(scaled_topbar))
+                } else {
+                    // Explicit Control Center opens with >= 240 logical px scrollable height even near taskbar.
+                    scaled_orb_h.min(max_h).min(avail_below.max(min_h))
+                }
+            } else {
+                scaled_orb_h
+            };
+            let cy = if orb_expanded && orb_logical_h >= 200 {
+                pt.y.min(work.bottom - margin - ch).max(work.top)
+            } else {
+                pt.y
+            };
+            (cy, ch)
+        };
         // CRITICAL: Use HWND_NOTOPMOST when returning to normal windowed mode so WS_EX_TOPMOST is cleared!
         let z_insert = if fs || top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-        let _ = SetWindowPos(
-            ctx.orb_hwnd,
-            Some(z_insert),
-            ox,
-            pt.y,
-            ow,
-            scaled_orb_h,
-            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
-        );
+        let dpi_differs = GetDpiForWindow(ctx.orb_hwnd) != GetDpiForWindow(hwnd);
+        let flags = if dpi_differs {
+            SWP_NOACTIVATE
+        } else {
+            SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE
+        };
+        let _ = SetWindowPos(ctx.orb_hwnd, Some(z_insert), ox, oy, ow, clamped_orb_h, flags);
+        if dpi_differs {
+            let _ = SetWindowPos(ctx.orb_hwnd, Some(z_insert), ox, oy, ow, clamped_orb_h, SWP_NOACTIVATE);
+        }
         let _ = ShowWindowAsync(ctx.orb_hwnd, SW_SHOWNOACTIVATE);
         emit_orb_state_if_changed(ctx, fs, true);
         // Keep the controls reachable on entry even before the first mouse move.
@@ -1368,6 +1499,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     WND_LOCAL_CORE_INPUT.with(|cell| *cell.borrow_mut() = wnd_cb);
 
     match msg {
+        WM_GETMINMAXINFO => {
+            let mmi = lparam.0 as *mut MINMAXINFO;
+            if !mmi.is_null() {
+                let scale = window_dpi_scale(hwnd);
+                let work = monitor_work_rect_for_window(hwnd);
+                let work_w = (work.right - work.left).max(200);
+                let work_h = (work.bottom - work.top).max(160);
+                (*mmi).ptMinTrackSize.x = ((520.0 * scale).round() as i32).min(work_w);
+                (*mmi).ptMinTrackSize.y = ((340.0 * scale).round() as i32).min(work_h);
+            }
+            LRESULT(0)
+        }
         WM_SIZE | WM_MOVE | WM_FD_LAYOUT => {
             layout_orb(hwnd, ctx);
             LRESULT(0)

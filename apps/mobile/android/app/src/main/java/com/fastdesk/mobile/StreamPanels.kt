@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -109,7 +110,7 @@ internal fun StreamDock(
     val density = LocalDensity.current
     CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1f))) {
         if (landscape) {
-            Column(modifier.glass(CircleShape).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(modifier.glass(CircleShape).padding(vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 items(Modifier.fillMaxWidth().weight(1f))
             }
         } else {
@@ -120,24 +121,42 @@ internal fun StreamDock(
     }
 }
 
+private val LocalFilterAnchorReporter = staticCompositionLocalOf<((LayoutCoordinates) -> Unit)?> { null }
+
 /** One layer beside the bar. It is as tall as its content and scrolls only when the window is short. */
 @Composable
 internal fun PanelSurface(
     title: String,
     scrollToEndToken: Int = 0,
+    bottomClearanceDp: Float = 0f,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scrollState = rememberScrollState()
-    LaunchedEffect(scrollToEndToken) {
+    val density = LocalDensity.current
+    var contentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var filterCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    LaunchedEffect(scrollToEndToken, bottomClearanceDp) {
         if (scrollToEndToken > 0) {
             delay(80)
-            scrollState.animateScrollTo(scrollState.maxValue)
+            val root = contentCoords
+            val target = filterCoords
+            if (root != null && target != null && root.isAttached && target.isAttached) {
+                val relTop = root.localBoundingBoxOf(target, clipBounds = false).top
+                val padPx = with(density) { 12.dp.roundToPx() }
+                scrollState.animateScrollTo((relTop.roundToInt() - padPx).coerceIn(0, scrollState.maxValue))
+            }
         }
     }
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+    val onReportFilter = remember { { coords: LayoutCoordinates -> filterCoords = coords } }
+    CompositionLocalProvider(
+        LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        LocalFilterAnchorReporter provides onReportFilter
+    ) {
         Column(modifier.fillMaxWidth().remoteSurface(Corner.large).semantics { paneTitle = title }
-            .verticalScroll(scrollState).padding(16.dp),
+            .verticalScroll(scrollState)
+            .onGloballyPositioned { contentCoords = it }
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + bottomClearanceDp.coerceAtLeast(0f).dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
 }
@@ -182,19 +201,7 @@ internal fun ControlPanel(
     }
     if (core) {
         val red = Color(0xFFDB3630)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(Corner.medium)
-                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                .clickable(enabled = !micBusy, role = Role.Button) {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    toggleMic()
-                }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        val micIcon: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -214,23 +221,8 @@ internal fun ControlPanel(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
-                    else words("接管电脑麦克风", "Use phone as computer mic"),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
-                    else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        }
+        val micPill: @Composable () -> Unit = {
             if (micBusy) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             } else {
@@ -244,8 +236,78 @@ internal fun ControlPanel(
                     Text(
                         if (micActive) words("关闭", "Stop") else words("开启", "Start"),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface
+                        color = if (micActive) Color.White else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Corner.medium)
+                .background(if (micActive) red.copy(alpha = 0.14f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                .clickable(enabled = !micBusy, role = Role.Button) {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    toggleMic()
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            val cardMaxW = maxWidth
+            val micFs = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (cardMaxW.value / micFs < 280f) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (cardMaxW < 120.dp) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            micIcon()
+                            micPill()
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            micIcon()
+                            micPill()
+                        }
+                    }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                            else words("接管电脑麦克风", "Use phone as computer mic"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                        )
+                        Text(
+                            if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                            else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    micIcon()
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (micActive) words("正在接管电脑麦克风", "Using phone as computer mic")
+                            else words("接管电脑麦克风", "Use phone as computer mic"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                        )
+                        Text(
+                            if (micActive) micDevice.ifBlank { words("点击关闭并恢复原麦克风", "Tap to stop and restore") }
+                            else words("打开后对手机说话即输入到电脑", "Speak into phone as the computer's mic"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    micPill()
                 }
             }
         }
@@ -271,22 +333,36 @@ internal fun ControlPanel(
         { PanelTile(Icons.Outlined.ContentPaste, words("剪贴板", "Clipboard"), it) { open(StreamTool.CLIPBOARD) } },
         { PanelTile(Icons.Outlined.Memory, if (mac) words("活动监视器", "Activity Monitor") else words("任务管理器", "Task Manager"), it, onClick = tasks) }
     )
-    // Four equal columns, so the row at the bottom lines up with the tiles.
-    val large = LocalDensity.current.fontScale >= 1.5f
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        tiles.chunked(if (large) 2 else 4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
-        }
-        val sleep: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.SLEEP.button, it) { power(PowerAction.SLEEP) } }
-        val restart: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.RESTART.button, it) { power(PowerAction.RESTART) } }
-        val end: @Composable (Modifier) -> Unit = { BottomButton(words("断开", "Disconnect"), it, red = true, onClick = disconnect) }
-        if (large) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
-            end(Modifier.fillMaxWidth())
-        } else BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val one = (maxWidth - 24.dp) / 4
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                sleep(Modifier.width(one)); end(Modifier.weight(1f)); restart(Modifier.width(one))
+    // Four equal columns when there is room, two on compact panels / large font, or one when ultra-narrow.
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gridMaxW = maxWidth
+        val effW = gridMaxW.value / fontScale.coerceAtLeast(1f)
+        val singleCol = effW < 180f
+        val large = fontScale >= 1.4f || effW < 260f
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (singleCol) {
+                tiles.forEach { it(Modifier.fillMaxWidth()) }
+            } else {
+                tiles.chunked(if (large) 2 else 4).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it(Modifier.weight(1f)) } }
+                }
+            }
+            val sleep: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.SLEEP.button, it) { power(PowerAction.SLEEP) } }
+            val restart: @Composable (Modifier) -> Unit = { BottomButton(PowerAction.RESTART.button, it) { power(PowerAction.RESTART) } }
+            val end: @Composable (Modifier) -> Unit = { BottomButton(words("断开", "Disconnect"), it, red = true, onClick = disconnect) }
+            if (singleCol) {
+                sleep(Modifier.fillMaxWidth())
+                restart(Modifier.fillMaxWidth())
+                end(Modifier.fillMaxWidth())
+            } else if (large) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
+                end(Modifier.fillMaxWidth())
+            } else {
+                val one = (gridMaxW - 24.dp) / 4
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sleep(Modifier.width(one)); end(Modifier.weight(1f)); restart(Modifier.width(one))
+                }
             }
         }
     }
@@ -316,9 +392,9 @@ internal fun InputPanel(
     Segments(modes.map { it.name(landscape) }, modes.indexOf(mode)) { choose(modes[it]) }
     if (mode != TouchControlMode.DIRECT_TOUCH) PointerSpeedRow(onChange = onPointerSpeed)
     ScrollSpeedRow(mode, onChange = onScrollSpeed)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        var styles by remember { mutableStateOf(false) }
-        Box(Modifier.weight(1f)) {
+    var styles by remember { mutableStateOf(false) }
+    val followTile: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
             PanelTile(Icons.Outlined.Mouse, follow?.title ?: words("跟随鼠标", "Follow the mouse"), on = follow != null,
                 onHold = { styles = true }) { onFollow(if (follow == null) lastFollow else null) }
             DropdownMenu(styles, onDismissRequest = { styles = false }) {
@@ -333,8 +409,29 @@ internal fun InputPanel(
                 }
             }
         }
-        PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
-        PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
+    }
+    val fs = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val effW = maxWidth.value / fs
+        when {
+            effW < 180f -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                followTile(Modifier.fillMaxWidth())
+                PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.fillMaxWidth(), onClick = showGestures)
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
+            }
+            fs >= 1.4f || effW < 260f -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    followTile(Modifier.weight(1f))
+                    PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+                }
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.fillMaxWidth(), onClick = showTutorial)
+            }
+            else -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                followTile(Modifier.weight(1f))
+                PanelTile(Icons.Outlined.Gesture, words("手势说明", "Gestures"), Modifier.weight(1f), onClick = showGestures)
+                PanelTile(Icons.Outlined.AutoAwesome, words("使用教程", "Tutorial"), Modifier.weight(1f), onClick = showTutorial)
+            }
+        }
     }
 }
 
@@ -548,32 +645,30 @@ internal fun DisplayPanel(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
-            Box(Modifier.weight(1f)) {
-                Segments(
-                    StreamQualityChoices.fpsOptions.map { "$it" },
-                    StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
-                ) { index ->
-                    val nextFps = StreamQualityChoices.fpsOptions[index]
-                    val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
-                    persist(next)
-                    onOptions { next }
-                    if (core) {
-                        val size = if (next.displayMode.isVirtualMode()) {
-                            fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
-                        } else {
-                            DesktopSize(next.width, next.height)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(words("帧率 (fps)", "Frame rate (fps)"), style = MaterialTheme.typography.bodyMedium)
+            Segments(
+                StreamQualityChoices.fpsOptions.map { "$it" },
+                StreamQualityChoices.fpsOptions.indexOf(options.fps).coerceAtLeast(0)
+            ) { index ->
+                val nextFps = StreamQualityChoices.fpsOptions[index]
+                val next = options.copy(preset = StreamPreset.CUSTOM, fps = nextFps)
+                persist(next)
+                onOptions { next }
+                if (core) {
+                    val size = if (next.displayMode.isVirtualMode()) {
+                        fittedSize?.takeIf { fitWindow } ?: DesktopSize(next.width, next.height)
+                    } else {
+                        DesktopSize(next.width, next.height)
+                    }
+                    val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
+                    val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
+                    scope.launch {
+                        val done = call {
+                            NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
                         }
-                        val safeTarget = if (next.displayMode.isVirtualMode()) "" else next.activeDisplayId
-                        val dpi = if (next.displayMode.isVirtualMode()) next.dpiPercent else 0
-                        scope.launch {
-                            val done = call {
-                                NativeCore.coreSetDisplay(next.displayMode.wireValue, safeTarget, size.width, size.height, nextFps, dpi)
-                            }
-                            if (done?.ok != true) {
-                                notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
-                            }
+                        if (done?.ok != true) {
+                            notice(done?.error ?: words("帧率没有切换", "Could not change the frame rate"))
                         }
                     }
                 }
@@ -591,10 +686,22 @@ internal fun DisplayPanel(
         }
     }
     ValueSlider(words("缩放", "Zoom"), String.format(java.util.Locale.ROOT, "%.1f×", zoom)) { spoken ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
-            Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.weight(1f))
-            IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth < 190.dp) {
+                Column(Modifier.fillMaxWidth()) {
+                    Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
+                        IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+                    }
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { setZoom(1f) }) { Icon(Icons.Outlined.ZoomInMap, words("显示完整画面", "Show the whole picture"), Modifier.size(20.dp)) }
+                    Slider(value = zoom.coerceIn(1f, 5f), onValueChange = setZoom, valueRange = 1f..5f, modifier = spoken.weight(1f))
+                    IconButton(onClick = fill) { Icon(Icons.Outlined.ZoomOutMap, words("填满", "Fill the screen"), Modifier.size(20.dp)) }
+                }
+            }
         }
     }
     HorizontalDivider()
@@ -654,7 +761,11 @@ internal fun DisplayPanel(
             }
         }
         if (PictureFilter.available) {
-            Column(Modifier.fillMaxWidth().onGloballyPositioned { onAnchor("display.filter", it) }) {
+            val reportFilter = LocalFilterAnchorReporter.current
+            Column(Modifier.fillMaxWidth().onGloballyPositioned {
+                reportFilter?.invoke(it)
+                onAnchor("display.filter", it)
+            }) {
                 FilterRows()
             }
         }

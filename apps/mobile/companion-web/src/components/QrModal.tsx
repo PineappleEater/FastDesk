@@ -91,7 +91,7 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
               }}
             >
               {qrDataUrl ? (
-                <img src={qrDataUrl} alt="FastDesk Join QR" style={{ width: 196, height: 196 }} />
+                <img src={qrDataUrl} alt="FastDesk Join QR" style={{ width: "min(196px, 42vh)", height: "min(196px, 42vh)", objectFit: "contain" }} />
               ) : (
                 <span style={{ color: "#595e69", fontSize: 12 }}>请先设置工作区密语</span>
               )}
@@ -110,7 +110,8 @@ export function QrModal({ mode, config, onImport, onClose }: QrModalProps) {
                   borderRadius: 9,
                   wordBreak: "break-all",
                   maxHeight: 58,
-                  overflow: "hidden",
+                  overflowY: "auto",
+                  flexShrink: 0,
                 }}
               >
                 {generatedUri}

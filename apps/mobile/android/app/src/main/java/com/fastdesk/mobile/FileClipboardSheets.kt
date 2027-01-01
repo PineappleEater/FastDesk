@@ -11,17 +11,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -123,28 +128,25 @@ fun FileTransferSheet(
 
     LaunchedEffect(Unit) { loadDir("::desktop") }
 
+    val cfg = LocalConfiguration.current
+    val shortSheet = cfg.screenHeightDp < 480
+    val maxSheetH = (cfg.screenHeightDp * 0.85f).dp
     GlassSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 620.dp)
+                .heightIn(max = maxSheetH)
+                .then(if (shortSheet) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(bottom = if (shortSheet) 12.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortSheet) 6.dp else 10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    words("文件传输 · $hostName", "Files · $hostName"),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val headerStack = cfg.screenWidthDp < 360 || (!shortSheet && cfg.fontScale >= 1.3f)
+            val uploadActions: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     FilledTonalButton(
                         onClick = {
                             mediaUploadLauncher.launch(
@@ -169,6 +171,34 @@ fun FileTransferSheet(
                     }
                 }
             }
+            if (headerStack) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        words("文件传输 · $hostName", "Files · $hostName"),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    uploadActions()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        words("文件传输 · $hostName", "Files · $hostName"),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    uploadActions()
+                }
+            }
 
             if (transferring && transferLabel != null) {
                 Surface(
@@ -190,7 +220,10 @@ fun FileTransferSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 listOf(words("桌面", "Desktop") to "::desktop", words("下载", "Downloads") to "::downloads", words("文档", "Documents") to "::documents").forEach { (lbl, p) ->
                     FilterChip(
                         selected = currentPath == p,
@@ -213,7 +246,8 @@ fun FileTransferSheet(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
 
@@ -221,16 +255,19 @@ fun FileTransferSheet(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp),
+                        .heightIn(min = 64.dp, max = if (shortSheet) 96.dp else 160.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator()
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                LazyColumn(
+                    modifier = if (shortSheet) Modifier.fillMaxWidth().heightIn(min = 88.dp, max = (cfg.screenHeightDp * 0.50f).dp)
+                    else Modifier.weight(1f, fill = false)
+                ) {
                     items(listing?.entries ?: emptyList(), key = { it.path }) { entry ->
                         ListItem(
-                            headlineContent = { Text(entry.name, maxLines = 1) },
+                            headlineContent = { Text(entry.name, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                             supportingContent = { Text(entry.formattedSize(), fontSize = 12.sp) },
                             leadingContent = {
                                 Icon(
@@ -360,6 +397,7 @@ fun ClipboardSyncSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -367,10 +405,9 @@ fun ClipboardSyncSheet(
             Text(words("剪贴板 · $hostName", "Clipboard · $hostName"), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
             if (!sessionReady) Text(words("等待连接…", "Waiting for the connection…"), style = MaterialTheme.typography.bodySmall)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            val clipCfg = LocalConfiguration.current
+            val clipStack = clipCfg.screenWidthDp < 360 || clipCfg.fontScale >= 1.3f
+            val sendBtn: @Composable (Modifier) -> Unit = { m ->
                 Button(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -380,11 +417,12 @@ fun ClipboardSyncSheet(
                         else sendText(text, fromEditor = false)
                     },
                     enabled = ready,
-                    modifier = Modifier.weight(1f)
+                    modifier = m
                 ) {
                     Text(words("发到电脑", "Send to the computer"), style = MaterialTheme.typography.labelLarge)
                 }
-
+            }
+            val getBtn: @Composable (Modifier) -> Unit = { m ->
                 OutlinedButton(
                     onClick = {
                         if (busy || !sessionReady) return@OutlinedButton
@@ -419,9 +457,20 @@ fun ClipboardSyncSheet(
                         }
                     },
                     enabled = ready,
-                    modifier = Modifier.weight(1f)
+                    modifier = m
                 ) {
                     Text(words("从电脑取回", "Get from the computer"), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            if (clipStack) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sendBtn(Modifier.fillMaxWidth())
+                    getBtn(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    sendBtn(Modifier.weight(1f))
+                    getBtn(Modifier.weight(1f))
                 }
             }
 

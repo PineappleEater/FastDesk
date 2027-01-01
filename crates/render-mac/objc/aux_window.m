@@ -758,6 +758,10 @@ void *fd_mac_aux_open(
             if (h > vis.size.height * 0.92) h = vis.size.height * 0.92;
             double x = vis.origin.x + (vis.size.width - w) * 0.5 + (screens.count > 1 ? 0.0 : 48.0);
             double y = vis.origin.y + (vis.size.height - h) * 0.5 - (screens.count > 1 ? 0.0 : 36.0);
+            if (x + w > NSMaxX(vis)) x = NSMaxX(vis) - w;
+            if (x < vis.origin.x) x = vis.origin.x;
+            if (y + h > NSMaxY(vis)) y = NSMaxY(vis) - h;
+            if (y < vis.origin.y) y = vis.origin.y;
 
             NSUInteger mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;

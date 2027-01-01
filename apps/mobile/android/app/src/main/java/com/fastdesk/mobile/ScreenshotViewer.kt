@@ -34,7 +34,7 @@ internal fun ScreenshotViewer(
     bitmap: Bitmap, host: String, refreshing: Boolean,
     refresh: () -> Unit, close: () -> Unit
 ) {
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
             val w = constraints.maxWidth.toFloat()
             val h = constraints.maxHeight.toFloat()
@@ -65,7 +65,7 @@ internal fun ScreenshotViewer(
                     translationX = offset.x
                     translationY = offset.y
                 }, contentScale = ContentScale.Fit)
-            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).systemBarsPadding().padding(12.dp),
+            Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).displayCutoutPadding().systemBarsPadding().padding(12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 IconButton(onClick = close, Modifier.remoteSurface(CircleShape)) {
                     Icon(Icons.Outlined.Close, stringResource(android.R.string.cancel), tint = MaterialTheme.colorScheme.onSurface)

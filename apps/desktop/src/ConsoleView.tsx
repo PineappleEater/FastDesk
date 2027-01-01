@@ -2948,6 +2948,8 @@ export default function ConsoleView({
                     sortedDevices.map((dev, idx) => (
                     <button
                       key={dev.id}
+                      title={getDeviceDisplayName(dev)}
+                      aria-label={getDeviceDisplayName(dev)}
                       style={{ ["--enter-delay" as string]: `${Math.min(idx, 6) * 42}ms` }}
                       className={`fd-nav-row fd-row-enter ${
                         navSection === "device" && selectedId === dev.id
@@ -3029,6 +3031,8 @@ export default function ConsoleView({
                   )}
 
                   <button
+                    title={tr("全部设备", "All Devices")}
+                    aria-label={tr("全部设备", "All Devices")}
                     className={`fd-nav-row ${
                       navSection === "all" ? "active" : ""
                     }`}
@@ -3065,6 +3069,8 @@ export default function ConsoleView({
               <div className="fd-collapse-inner">
                 <div className="fd-nav-items">
                   <button
+                    title={tr("文件传输", "File Transfer")}
+                    aria-label={tr("文件传输", "File Transfer")}
                     className={`fd-nav-row ${drawer === "files" ? "active" : ""}`}
                     onClick={() => {
                       const target = resolveRemoteTarget();
@@ -3083,6 +3089,8 @@ export default function ConsoleView({
                     <span className="fd-device-label">{tr("文件传输", "File Transfer")}</span>
                   </button>
                   <button
+                    title={tr("剪贴板", "Clipboard")}
+                    aria-label={tr("剪贴板", "Clipboard")}
                     className={`fd-nav-row ${drawer === "clipboard" ? "active" : ""}`}
                     onClick={() => {
                       setTerminalPopover(false);
@@ -3097,6 +3105,8 @@ export default function ConsoleView({
                     {clipPaused && <span className="fd-rtt-chip">{tr("已暂停", "Paused")}</span>}
                   </button>
                   <button
+                    title={tr("端口转发", "Port Forwarding")}
+                    aria-label={tr("端口转发", "Port Forwarding")}
                     className={`fd-nav-row ${drawer === "ports" ? "active" : ""}`}
                     onClick={() => {
                       const target = resolveRemoteTarget();
@@ -3118,6 +3128,8 @@ export default function ConsoleView({
                     )}
                   </button>
                   <button
+                    title={tr("添加设备", "Add Device")}
+                    aria-label={tr("添加设备", "Add Device")}
                     className={`fd-nav-row ${drawer === "workspace" ? "active" : ""}`}
                     onClick={() => {
                       setTerminalPopover(false);
@@ -3138,19 +3150,23 @@ export default function ConsoleView({
         <div className="fd-sidebar-footer">
           <button
             type="button"
+            title={tr("官网", "Website")}
+            aria-label={tr("官网", "Website")}
             className="fd-nav-row"
             onClick={() => invoke("open_external_url", { url: "https://fastdesk.pages.dev" }).catch((e) => showToast(String(e)))}
           >
             <Globe size={16} strokeWidth={1.7} />
-            {tr("官网", "Website")}
+            <span className="fd-device-label">{tr("官网", "Website")}</span>
           </button>
           <button
             type="button"
+            title={tr("设置", "Settings")}
+            aria-label={tr("设置", "Settings")}
             className={`fd-nav-row ${drawer === "settings" ? "active" : ""}`}
             onClick={() => drawer === "settings" ? setDrawer(null) : openSettings("stream")}
           >
             <Settings size={16} strokeWidth={1.7} />
-            {tr("设置", "Settings")}
+            <span className="fd-device-label">{tr("设置", "Settings")}</span>
           </button>
         </div>
       </aside>
@@ -5539,7 +5555,7 @@ export default function ConsoleView({
                             <div className="fd-settings-copy">
                               <span>{tr("设备名称", "Device Name")}</span>
                             </div>
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                               <input
                                 className="fd-input"
                                 style={{ flex: 1, minWidth: 0 }}
@@ -6248,7 +6264,7 @@ export default function ConsoleView({
                                 </span>
                               )}
                             </div>
-                            <div style={{ display: "flex", gap: 6 }}>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                               <input
                                 className="fd-input fd-mono"
                                 style={{ flex: 1, minWidth: 0 }}
@@ -6305,7 +6321,7 @@ export default function ConsoleView({
                             placeholder={tr("留空使用默认 http://39.108.69.118:3341", "Blank = default http://39.108.69.118:3341")}
                           />
                           <span className="fd-field-label">{tr("访问令牌（可选）", "Invite Token (Optional)")}</span>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             <input
                               className="fd-input fd-mono"
                               style={{ flex: 1, minWidth: 0 }}
@@ -6797,7 +6813,7 @@ export default function ConsoleView({
                     {!wsConfig.device_group_id && <div style={{ fontSize: "var(--fs-sm)", color: "var(--text-2)", textAlign: "center" }}>
                       {tr("旧版配对包含长期密钥，仅限自己的设备", "Legacy link includes a permanent key. Share only with your own devices.")}
                     </div>}
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "center" }}>
                       <button
                         className="fd-btn-primary"
                         disabled={!wsQrUri}

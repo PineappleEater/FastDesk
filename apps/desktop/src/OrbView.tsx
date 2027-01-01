@@ -401,7 +401,7 @@ export default function OrbView() {
 
   // A click can dismiss a tip and open a menu in the same render. Give the
   // native child window one size per commit, with the menu taking priority.
-  const overlayHeight = menuOpen ? (voicePicker || agentPicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 84 : 38;
+  const overlayHeight = menuOpen ? (voicePicker || agentPicker ? 252 : 620) : betterRouteOffer ? 136 : hoveredTip ? 108 : 38;
   useLayoutEffect(() => {
     void invoke("set_orb_expanded", {
       expanded: overlayHeight > 38, width: 0, height: overlayHeight,
@@ -1067,6 +1067,8 @@ export default function OrbView() {
       } else {
         setSubmenuSide(resolveSubmenuSide());
       }
+      const maxTop = Math.max(0, window.innerHeight - 56 - 148);
+      setSubmenuTop((prev) => (prev > maxTop ? maxTop : prev));
     };
     align();
     const observer = new ResizeObserver(align);
@@ -1111,7 +1113,7 @@ export default function OrbView() {
   function openSubmenuAt(key: Exclude<SubmenuKey, null>, el: HTMLElement) {
     cancelHoverIntent();
     setSubmenuSide(resolveSubmenuSide());
-    const maxBottom = 560;
+    const maxBottom = Math.max(0, window.innerHeight - 56);
     const h =
       key === "quality" && proCodecOpen
         ? 516
@@ -1119,7 +1121,7 @@ export default function OrbView() {
         ? 556
         : SUBMENU_HEIGHT[key];
     const desired = Math.max(0, el.offsetTop - 4);
-    const clamped = Math.max(0, Math.min(desired, maxBottom - h));
+    const clamped = Math.max(0, Math.min(desired, Math.max(0, maxBottom - Math.min(h, maxBottom))));
     setSubmenuTop(clamped);
     setSubmenu(key);
   }

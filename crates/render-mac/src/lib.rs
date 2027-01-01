@@ -146,6 +146,7 @@ extern "C" {
     fn fastdesk_mac_set_mouse_mode(handle: *mut c_void, locked_relative: bool);
     fn fastdesk_mac_send_special_combo(combo_id: i32);
     fn fastdesk_mac_get_main_screen_pixels(out_w: *mut i32, out_h: *mut i32);
+    fn fastdesk_mac_get_window_screen_pixels(handle: *mut c_void, out_w: *mut i32, out_h: *mut i32);
     fn fastdesk_mac_stop_moonlight_sync();
     fn fastdesk_mac_set_hud_meta(
         handle: *mut c_void,
@@ -806,6 +807,19 @@ impl MacStreamHandle {
         unsafe {
             fastdesk_mac_set_appearance(self.raw, theme_mode);
         }
+    }
+
+    pub fn current_monitor_pixels(&self) -> (u32, u32) {
+        #[cfg(target_os = "macos")]
+        if !self.raw.is_null() {
+            let mut w: i32 = 0;
+            let mut h: i32 = 0;
+            unsafe { fastdesk_mac_get_window_screen_pixels(self.raw, &mut w, &mut h) };
+            if w >= 640 && h >= 480 {
+                return (w as u32, h as u32);
+            }
+        }
+        get_main_screen_pixels()
     }
 
     pub fn set_window_options(

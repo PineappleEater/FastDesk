@@ -241,6 +241,15 @@ impl WinStreamHandle {
         let _ = theme_mode;
     }
 
+    pub fn current_monitor_pixels(&self) -> (u32, u32) {
+        #[cfg(target_os = "windows")]
+        {
+            return self.native.current_monitor_pixels();
+        }
+        #[cfg(not(target_os = "windows"))]
+        get_main_screen_pixels()
+    }
+
     pub fn set_window_options(
         &self,
         scale_mode: i32,

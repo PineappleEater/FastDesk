@@ -40,15 +40,15 @@ export function ControlCenterSheet({
       <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-handle" />
         <div className="sheet-header">
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 15 }}>控制中心 · {peer.hostname}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>控制中心 · {peer.hostname}</div>
             <div style={{ fontSize: 11, color: "var(--text-2)" }}>
               {peer.os} · {options.resolution} · {options.fps}Hz
             </div>
           </div>
           <button
             className="secondary-btn"
-            style={{ color: "var(--danger)", borderColor: "var(--danger)", padding: "6px 10px" }}
+            style={{ color: "var(--danger)", borderColor: "var(--danger)", padding: "6px 10px", flexShrink: 0, whiteSpace: "nowrap" }}
             onClick={() => {
               onClose();
               onDisconnect();
@@ -177,14 +177,14 @@ export function ControlCenterSheet({
 
         <div className="field-group">
           <span className="field-label">系统快捷指令</span>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
-            <button className="secondary-btn" onClick={() => { onShortcut("ctrl_alt_del"); onClose(); }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(84px, 1fr))", gap: 6 }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("ctrl_alt_del"); onClose(); }}>
               Ctrl+Alt+Del
             </button>
-            <button className="secondary-btn" onClick={() => { onShortcut("taskmgr"); onClose(); }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("taskmgr"); onClose(); }}>
               任务管理器
             </button>
-            <button className="secondary-btn" onClick={() => { onShortcut("win_l"); onClose(); }}>
+            <button className="secondary-btn" style={{ padding: "8px 6px", fontSize: 11 }} onClick={() => { onShortcut("win_l"); onClose(); }}>
               <Lock size={12} />
               <span>锁屏</span>
             </button>
@@ -220,7 +220,7 @@ export function FileTransferSheet({
         <div className="sheet-handle" />
         <div className="sheet-header">
           <div style={{ fontWeight: 700, fontSize: 15 }}>文件传输 · {peer.hostname}</div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, flexShrink: 0, alignItems: "center" }}>
             <input
               ref={inputRef}
               type="file"
@@ -234,7 +234,7 @@ export function FileTransferSheet({
                 e.target.value = "";
               }}
             />
-            <button className="primary-btn" style={{ width: "auto", padding: "6px 12px", fontSize: 12 }} onClick={() => inputRef.current?.click()}>
+            <button className="primary-btn" style={{ width: "auto", padding: "6px 12px", fontSize: 12, flexShrink: 0, whiteSpace: "nowrap" }} onClick={() => inputRef.current?.click()}>
               <Upload size={13} />
               <span>上传</span>
             </button>

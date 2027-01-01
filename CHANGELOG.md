@@ -4,6 +4,12 @@ All notable changes to FastDesk are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.34] - 2026-12-31
+
+### Changed
+
+- Prepared iOS/iPadOS build `0.3.34 (64)` for Apple App Store distribution: receipt-backed store installs (including App Store Review sandbox runs) now suppress external update polling, TestFlight prompts, and GitHub release links, displaying a clean static version row in Settings and linking `appStoreURL` directly to `id6853079641`.
+
 ## [0.3.33] - 2026-12-30
 
 ### Changed

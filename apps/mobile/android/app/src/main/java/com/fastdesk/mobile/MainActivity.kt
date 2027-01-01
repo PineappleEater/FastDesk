@@ -82,6 +82,19 @@ class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(base: Context) = super.attachBaseContext(AppLanguage.wrap(base))
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val language = AppLanguage.current(this)
+        val locale = if (language == AppLanguage.SYSTEM) newConfig.locales[0]
+            else java.util.Locale.forLanguageTag(language.tag)
+        java.util.Locale.setDefault(locale)
+        if (language != AppLanguage.SYSTEM) {
+            val fixed = android.content.res.Configuration(newConfig).apply { setLocale(locale) }
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(fixed, resources.displayMetrics)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIntent(intent)
@@ -296,8 +309,9 @@ class MainActivity : ComponentActivity() {
             val appUpdates = rememberAppUpdateState(this@MainActivity)
             val colors = if (darkTheme) FastDeskDarkColors else FastDeskLightColors
             val remoteCanvas = activePeer != null || activeTerminalPeer != null
+            var streamDarkBars by remember { mutableStateOf(false) }
             SideEffect {
-                applySystemBars(darkTheme || activeTerminalPeer != null)
+                applySystemBars(darkTheme || activeTerminalPeer != null || (activePeer != null && streamDarkBars))
             }
             CompositionLocalProvider(LocalAppUpdates provides appUpdates) {
             MaterialTheme(colorScheme = colors, shapes = androidx.compose.material3.Shapes(
@@ -314,12 +328,14 @@ class MainActivity : ComponentActivity() {
                         peer = activePeer!!,
                         tunnel = activeTunnel!!,
                         trace = checkNotNull(activeTrace),
+                        onDarkBarsChanged = { streamDarkBars = it },
                         onDisconnect = {
                             val sid = activeTunnel!!.session_id
                             temporaryConfig = null
                             activePeer = null
                             activeTunnel = null
                             activeTrace = null
+                            streamDarkBars = false
                             scope.launch(Dispatchers.IO) {
                                 NativeCore.disconnectPeer(sid)
                             }
@@ -341,8 +357,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
-                // In landscape, the camera can be at either side of the page.
-                } else Box(Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
+                // In landscape, camera cutout or 3-button nav bar can sit on either side of the page.
+                } else Box(
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                ) {
                     if (namespaceId != null && workspaceDraft == null) {
                         HomeScreen(
                             personal = personal,

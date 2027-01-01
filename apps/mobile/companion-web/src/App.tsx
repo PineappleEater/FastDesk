@@ -17,7 +17,24 @@ import type {
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>("light");
-  const [layout, setLayout] = useState<FrameLayout>("portrait");
+  const [layout, setLayout] = useState<FrameLayout>(() => {
+    if (typeof window === "undefined") return "portrait";
+    return window.innerWidth <= 520 ||
+      window.innerHeight <= 520 ||
+      window.matchMedia?.("(pointer: coarse)").matches
+      ? "responsive"
+      : "portrait";
+  });
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth <= 520 || window.innerHeight <= 520) {
+        setLayout("responsive");
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const [config, setConfig] = useState<WorkspaceConfig>({
     passphrase: "7K4QP-9MZ2X-H8RTV-3NW6D-B5YFC",

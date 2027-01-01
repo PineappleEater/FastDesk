@@ -105,7 +105,7 @@ struct DisplayOverview: View {
         ZStack(alignment: .topLeading) {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Text(mobileActionLabel("全部显示器", "All displays")).font(.headline)
+                    Text(mobileActionLabel("全部显示器", "All displays")).font(.headline).lineLimit(1)
                     Spacer()
                     Button { reset &+= 1 } label: {
                         Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
@@ -125,7 +125,7 @@ struct DisplayOverview: View {
                     .padding(.horizontal, max(8, edges.leading))
                     .padding(.bottom, max(8, edges.bottom))
             }
-            .background(Color(uiColor: .systemBackground).opacity(stage.open ? 1 : 0))
+            .background(Color(uiColor: .systemBackground).ignoresSafeArea().opacity(stage.open ? 1 : 0))
 
             Button(action: dismiss) {
                 Color.clear
@@ -146,6 +146,7 @@ struct DisplayOverview: View {
                 .buttonStyle(.plain)
                 .offset(x: spot.minX, y: spot.minY)
                 .accessibilityLabel(mobileActionLabel("关闭", "Close"))
+                .accessibilityHidden(spot.intersects(closeLayout.closeHitRect))
                 .accessibilityIdentifier("overview.close.hotspot")
             }
         }
