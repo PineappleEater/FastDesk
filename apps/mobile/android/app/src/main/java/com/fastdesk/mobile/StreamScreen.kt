@@ -1828,7 +1828,7 @@ fun StreamScreen(
     val safeIme = WindowInsets.ime.exclude(safeInsets).getBottom(density)
     val keyboardVisible = systemKeyboardActive && !showTerminal
     val typing = keyboardVisible && safeIme > 0
-    val canShowAllDisplays = controlsReady && isCoreEngine && liveLinkMode != "guest" &&
+    val canShowAllDisplays = pictureReady && streamGeneration != 0L && isCoreEngine && liveLinkMode != "guest" &&
         (displaySnapshot?.visibleDisplays?.size ?: 0) > 1
     SideEffect {
         onDarkBarsChanged(backdrop == StreamBackdrop.BLACK || showTerminal)

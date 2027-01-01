@@ -254,10 +254,11 @@ internal fun ControlPanel(
                 }
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            val cardMaxW = maxWidth
             val micFs = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            if (maxWidth.value / micFs < 280f) {
+            if (cardMaxW.value / micFs < 280f) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (maxWidth < 120.dp) {
+                    if (cardMaxW < 120.dp) {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             micIcon()
                             micPill()
@@ -335,7 +336,8 @@ internal fun ControlPanel(
     // Four equal columns when there is room, two on compact panels / large font, or one when ultra-narrow.
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val effW = maxWidth.value / fontScale.coerceAtLeast(1f)
+        val gridMaxW = maxWidth
+        val effW = gridMaxW.value / fontScale.coerceAtLeast(1f)
         val singleCol = effW < 180f
         val large = fontScale >= 1.4f || effW < 260f
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -357,7 +359,7 @@ internal fun ControlPanel(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { sleep(Modifier.weight(1f)); restart(Modifier.weight(1f)) }
                 end(Modifier.fillMaxWidth())
             } else {
-                val one = (maxWidth - 24.dp) / 4
+                val one = (gridMaxW - 24.dp) / 4
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     sleep(Modifier.width(one)); end(Modifier.weight(1f)); restart(Modifier.width(one))
                 }

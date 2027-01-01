@@ -154,7 +154,8 @@ internal fun PanelMenu(title: String, choices: List<String>, selected: Int, valu
     val scheme = MaterialTheme.colorScheme
     val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = maxWidth.value < 290f || fontScale >= 1.3f
+        val panelMaxW = maxWidth
+        val stacked = panelMaxW.value < 290f || fontScale >= 1.3f
         val rowContent: @Composable () -> Unit = {
             if (stacked) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -172,7 +173,7 @@ internal fun PanelMenu(title: String, choices: List<String>, selected: Int, valu
             } else {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Row(Modifier.widthIn(max = maxWidth * 0.56f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.widthIn(max = panelMaxW * 0.56f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(value, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(18.dp), tint = scheme.onSurfaceVariant)
                     }
