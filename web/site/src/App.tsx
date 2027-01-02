@@ -77,6 +77,10 @@ export default function App() {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
     document.title = page === "privacy" ? copy.privacy.pageTitle : page === "docs" ? `${DOCS[lang].title} · FastDesk` : copy.pageTitle;
     document.querySelector('meta[name="description"]')?.setAttribute("content", copy.pageDescription);
+    const canonicalPath = page === "privacy" ? "/privacy" : page === "docs" ? "/docs" : "/";
+    const canonicalUrl = `${window.location.origin}${canonicalPath}`;
+    document.querySelector('link[rel="canonical"]')?.setAttribute("href", canonicalUrl);
+    document.querySelector('meta[property="og:url"]')?.setAttribute("content", canonicalUrl);
     try {
       localStorage.setItem("fastdesk_lang", lang);
     } catch {}
